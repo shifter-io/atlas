@@ -88,6 +88,18 @@ async def test_a_busy_exit_is_recorded_as_a_skip():
     assert result == {"skipped": "another calculation is running"}
 
 
+async def test_the_calculation_keeps_glibc_s_own_malloc_arenas(monkeypatch):
+    """ORCH-MEM-3: the orchestrator unit's MALLOC_ARENA_MAX is not passed on; the rest is."""
+    monkeypatch.setenv(jobs.ARENA_ENV, "4")
+    monkeypatch.setenv("ATLAS_TEST_PASSED", "yes")
+    code = (
+        "import json, os; print(json.dumps({'snapshot_id': os.environ.get('MALLOC_ARENA_MAX',"
+        " 'unset'), 'as_of': os.environ.get('ATLAS_TEST_PASSED')}))"
+    )
+    result = await jobs.run_calculation([sys.executable, "-c", code], 30)
+    assert result == {"snapshot_id": "unset", "as_of": "yes", "exit_code": 0}
+
+
 def systemctl(tmp_path, monkeypatch, exit_code):
     """A stand-in systemctl on PATH answering is-active with exit_code."""
     tool = tmp_path / "bin" / "systemctl"

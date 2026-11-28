@@ -118,6 +118,7 @@ SCOPE_UNIT = "atlas-calculate"
 # MANAGER-HOST-1: on an existing server the orchestrator is a user unit that names its
 # environment's scope here (atlas-calculate, atlas-staging-calculate), a scope of the user's.
 SCOPE_ENV = "ATLAS_CALCULATE_SCOPE"
+ARENA_ENV = "MALLOC_ARENA_MAX"  # the orchestrator unit's, not the calculation's
 SCOPE_RE = re.compile(r"atlas(-staging)?-calculate")
 
 
@@ -237,9 +238,13 @@ def calculation_argv(
 
 async def run_calculation(argv: list[str], limit_s: float) -> dict[str, Any]:
     """Run the calculation; its stdout JSON gives the snapshot. A non-zero exit or the timeout
-    (the whole process group is killed) raises CalculationFailed, which the job records."""
+    (the whole process group is killed) raises CalculationFailed, which the job records. It
+    runs with glibc's own malloc arenas: the orchestrator unit's MALLOC_ARENA_MAX (ORCH-MEM-3)
+    was measured for the upload imports only, not for the calculation's read threads."""
+    env = {k: v for k, v in os.environ.items() if k != ARENA_ENV}
     process = await asyncio.create_subprocess_exec(
         *argv,
+        env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
