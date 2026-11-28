@@ -66,6 +66,7 @@ def test_heaps_split_the_main_heap_from_the_thread_arenas(tmp_path):
         + mapping(arena, 30 * 1024, 20 * 1024)
         + mapping(arena + 30 * 1024 * 1024, 34 * 1024, 0, perms="---p")  # the reserved rest
         + mapping(arena + 64 * 1024 * 1024, 10 * 1024, 5 * 1024 + 512)
+        + "\n"  # a blank line is skipped
         + mapping(0x7F10_0000_1000, 1024, 1024)  # Python's arenas, mmapped blocks
         + mapping(arena + 128 * 1024 * 1024, 1_300_000, 900_000, "/srv/dbip-full.mmdb", "r--s")
     )

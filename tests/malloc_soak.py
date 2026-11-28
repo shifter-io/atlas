@@ -65,16 +65,26 @@ def rich(country: str, n: int) -> dict:
     return {
         "city": {"geoname_id": 5368361 + n, "names": names(f"Los Angeles {n}")},
         "continent": {"code": "NA", "geoname_id": 6255149, "names": names("North America")},
-        "country": {"geoname_id": 6252001 + n, "is_in_european_union": False,
-                    "iso_code": country, "names": names(f"Country {country}")},
+        "country": {
+            "geoname_id": 6252001 + n,
+            "is_in_european_union": False,
+            "iso_code": country,
+            "names": names(f"Country {country}"),
+        },
         "location": {"latitude": 34.0522, "longitude": -118.2437, "time_zone": "America/LA"},
         "postal": {"code": "90001"},
-        "subdivisions": [{"iso_code": "CA", "names": names("California")},
-                         {"iso_code": "LA", "names": names("Los Angeles County")}],
-        "traits": {"autonomous_system_number": 7922 + n,
-                   "autonomous_system_organization": "Comcast Cable Communications, LLC",
-                   "connection_type": "Cable/DSL", "isp": "Comcast Cable Communications",
-                   "organization": "Comcast Cable Communications, LLC", "user_type": "residential"},
+        "subdivisions": [
+            {"iso_code": "CA", "names": names("California")},
+            {"iso_code": "LA", "names": names("Los Angeles County")},
+        ],
+        "traits": {
+            "autonomous_system_number": 7922 + n,
+            "autonomous_system_organization": "Comcast Cable Communications, LLC",
+            "connection_type": "Cable/DSL",
+            "isp": "Comcast Cable Communications",
+            "organization": "Comcast Cable Communications, LLC",
+            "user_type": "residential",
+        },
     }
 
 
@@ -266,9 +276,16 @@ async def soak(args) -> None:
                 found = await control(base_url, "POST", "/soak/trim")
                 trims.append(found.get("trimmed_mb"))
             after = await control(base_url, "GET", "/soak/stats")
-            line = {"hour": hour} | result | {"peak_anon_mb": peak.get("anon_mb"),
-                                              "peak_used_mb": peak.get("malloc_used_mb"),
-                                              "trimmed": trims} | after
+            line = (
+                {"hour": hour}
+                | result
+                | {
+                    "peak_anon_mb": peak.get("anon_mb"),
+                    "peak_used_mb": peak.get("malloc_used_mb"),
+                    "trimmed": trims,
+                }
+                | after
+            )
             print(json.dumps(line), flush=True)
     finally:
         pool.shutdown()
