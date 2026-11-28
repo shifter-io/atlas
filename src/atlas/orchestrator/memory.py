@@ -13,6 +13,9 @@ ORCH-MEM-2: the measure also has what glibc's malloc holds in use and free (mall
 while `orchestrator.memory_trim` is on (the default) the job then gives malloc's free pages back
 to the system (malloc.trim, in a thread of its own), logs the anonymous memory that freed and
 logs and alerts on the resident sizes measured after it.
+
+ORCH-MEM-3: the measure and the sizes after the trim also have the resident part of malloc's
+main heap and of its thread arenas, and how many thread-arena heaps there are (malloc.heaps).
 """
 
 from __future__ import annotations
@@ -76,7 +79,7 @@ class MemoryGauge:
             except Exception as exc:  # boundary: a gauge must never fail its job
                 name = getattr(source, "__qualname__", "source")
                 structures[name] = f"unreadable ({type(exc).__name__})"
-        found = resident() | malloc.stats()
+        found = resident() | malloc.stats() | malloc.heaps()
         return found | {
             "threads": threading.active_count(),
             "python_blocks": sys.getallocatedblocks(),
@@ -113,7 +116,7 @@ class MemoryGauge:
         """malloc.trim in the gauge's thread: the resident sizes after it, and the anonymous MB
         it gave back (trimmed_mb; 0 when unknown)."""
         await asyncio.get_running_loop().run_in_executor(self._trimmer, malloc.trim)
-        after = resident()
+        after = resident() | malloc.heaps()
         now = after.get("anon_mb")
         gave = max(0, anon_mb - now) if anon_mb is not None and now is not None else 0
         return after | {"trimmed_mb": gave}

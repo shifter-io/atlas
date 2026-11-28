@@ -18,6 +18,9 @@ EnvironmentFile=/opt/atlas-campaign/.secrets/orchestrator.env
 Environment=ATLAS_CALCULATE_MEMORY_MAX=auto
 # The one DB-IP file the dbip_update job replaces atomically (setting dbip.dir is its folder).
 Environment=DBIP_MMDB=/opt/atlas-campaign/db-ip/dbip-full.mmdb
+# ORCH-MEM-3: 4 malloc arenas, not one per default-executor thread (31): the memory left after
+# the hourly upload bursts levels off within hours (the host unit says why).
+Environment=MALLOC_ARENA_MAX=4
 # The database file installed on the manager is read in place, never copied (root-only 0600).
 # Browser hosts use 8444 with a client certificate of the browser CA (BROWSER-MTLS-1) that its
 # revocation list does not revoke (SEC-MINI-KEYS-1, installed by `browser-trust`).

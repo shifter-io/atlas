@@ -296,6 +296,7 @@ def test_the_unit_files_hold_the_environments_names_and_ports(environment, prefi
     orchestrator = units[f"{prefix}-orchestrator.service"]
     assert f"--port {ports[0]} " in orchestrator and f"--browser-port {ports[1]} " in orchestrator
     assert f"ATLAS_CALCULATE_SCOPE={prefix}-calculate" in orchestrator
+    assert "Environment=MALLOC_ARENA_MAX=4\n" in orchestrator  # ORCH-MEM-3
     assert f"%h/.config/atlas/{environment}/database.toml" in orchestrator
     assert f"WorkingDirectory=%h/atlas/{environment}\n" in orchestrator
     assert f"WantedBy={prefix}-manager.target" in orchestrator

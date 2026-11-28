@@ -19,6 +19,11 @@ Environment=@MEMORY_ENV@=auto
 Environment=@SCOPE_ENV@=@PREFIX@-calculate
 Environment=@MMDB_ENV@=@MMDB@
 Environment=@ROOT_ENV@=@ROOT@
+# ORCH-MEM-3: glibc gives each new thread a malloc arena of its own, up to 8 per CPU; the 32
+# default-executor threads of the upload imports got 31, each keeping its own fragments, so the
+# memory left after the hourly bursts grew for days. With 4 arenas it levels off within hours
+# and imports are no slower (a 72-hour soak). Without the line, glibc's default applies.
+Environment=MALLOC_ARENA_MAX=4
 ExecStart=@CLI@ orchestrator --host 0.0.0.0 --port @NODE_PORT@ --database-file @DATABASE@ --tls-cert @CERT@ --tls-key @KEY@ --browser-port @BROWSER_PORT@ --client-ca @CLIENT_CA@ --client-crl @CLIENT_CRL@
 WorkingDirectory=@ROOT@
 Restart=on-failure
