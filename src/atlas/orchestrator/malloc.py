@@ -95,7 +95,9 @@ def heaps(smaps: Path = SMAPS) -> dict[str, int]:
     main arena's ([heap], the main thread's: the event loop's TLS and requests) and the thread
     arenas' (anonymous mappings that start at a 64 MB boundary: the default executor's imports),
     and how many thread-arena heaps there are. malloc_free_mb counts pages a trim gave back;
-    these count only what the process still holds."""
+    these count only what the process still holds. A large block malloc mmapped on its own can
+    also start at 64 MB (it is unmapped when freed, so only a reading during a burst can count
+    it); glibc's heaps carry no flag of their own in smaps (no `nr` on production's)."""
     try:
         text = smaps.read_text()
     except OSError:

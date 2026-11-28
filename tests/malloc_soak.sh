@@ -4,11 +4,12 @@
 set -eu
 if [ "$(id -u)" = 0 ]; then  # initdb refuses root: the same job as an unprivileged user
   id soak >/dev/null 2>&1 || useradd -m soak
-  rm -rf /home/soak/work && cp -r . /home/soak/work && chown -R soak /home/soak/work
-  cd /home/soak/work
+  home=$(getent passwd soak | cut -d: -f6)
+  rm -rf "$home/work" && cp -r . "$home/work" && chown -R soak "$home/work"
+  cd "$home/work"
   out="$OLDPWD/soak-out.txt"
   runuser -u soak -- env PATH="$PATH" PG_BIN="$PG_BIN" UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-}" \
-    UV_PYTHON_PREFERENCE="${UV_PYTHON_PREFERENCE:-}" HOME=/home/soak sh tests/malloc_soak.sh "$@" 2>&1 | tee "$out"
+    UV_PYTHON_PREFERENCE="${UV_PYTHON_PREFERENCE:-}" HOME="$home" sh tests/malloc_soak.sh "$@" 2>&1 | tee "$out"
   exit 0
 fi
 export UV_PROJECT_ENVIRONMENT="$HOME/soak-venv"
