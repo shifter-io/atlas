@@ -161,11 +161,58 @@ def test_expected_conditions_never_page_and_reach_the_digest(world: World) -> No
     assert world.run(cover, "sweep\tmanager:") == []  # once a day
 
 
+OLD = "Open for more than 24 hours: "
+DAYS_AGO_10 = T0 - 10 * 86400  # 05 Jan 08:00 UTC
+
+
 def test_the_digest_names_what_is_open_for_more_than_a_day(world: World) -> None:
     world.run(opened("manager:coverage_missing:soax", kind="coverage_missing"))
     world.now = T0 + 44 * 3600  # the second 04:00 UTC
     [(_, text, _)] = world.run()
-    assert "Open for more than 24 hours: coverage_missing since 15 Jan 08:00 UTC" in text
+    assert f"{OLD}coverage_missing: 1 item(s), the oldest since 15 Jan 08:00 UTC" in text
+
+
+def digest_of(world: World, items: list[tuple[str, str, float]]) -> list[str]:
+    """The digest at the next 04:00 UTC of a state with these (object, kind, since) open rows."""
+    r = router.Router(world.state, TITLE, world.slack, T0 + 20 * 3600)
+    for obj, kind, since in items:
+        name = obj if obj.startswith("manager:") else f"{kind}:{obj}"
+        r.open[obj] = {"object": obj, "kind": kind, "since": since, "name": name, "paged": None}
+    return r.digest_text().splitlines()
+
+
+def test_120_old_rows_of_one_kind_are_one_line_with_their_count_and_oldest_date(world) -> None:
+    rows = [f"manager:pulse_runs_open:20261119T{i:03}:net" for i in range(120)]
+    since = [str(DAYS_AGO_10 + i * 60) for i in range(120)]
+    world.run(*[opened(o, "pulse_runs_open", since=t) for o, t in zip(rows, since, strict=True)])
+    world.now = T0 + 20 * 3600
+    [(kind, text, _)] = world.run(*[opened(o, "pulse_runs_open") for o in rows])
+    lines = text.splitlines()
+    assert kind == "digest" and len(lines) == 3
+    assert lines[1].startswith("- pulse_runs_open: 120 time(s)")
+    assert lines[2] == f"{OLD}pulse_runs_open: 120 item(s), the oldest since 05 Jan 08:00 UTC"
+
+
+def test_old_rows_are_one_line_per_group_the_biggest_group_first(world: World) -> None:
+    items = [("h1", "check-failed", DAYS_AGO_10 + 3600), ("disk", "check-failed", DAYS_AGO_10)]
+    items += [(f"manager:job_failed:a{i}", "job_failed", DAYS_AGO_10 + 60) for i in range(4)]
+    assert digest_of(world, items)[1:] == [
+        f"{OLD}job_failed: 4 item(s), the oldest since 05 Jan 08:01 UTC",
+        f"{OLD}disk (check failed): 1 item(s), the oldest since 05 Jan 08:00 UTC",
+        f"{OLD}h1 (check failed): 1 item(s), the oldest since 05 Jan 09:00 UTC",
+    ]
+
+
+def test_40_old_groups_show_10_lines_and_how_many_more(world: World) -> None:
+    lines = digest_of(world, [(f"h{i:02}", "check-failed", DAYS_AGO_10 + i) for i in range(40)])
+    assert len(lines) == 12 and lines[1].startswith(f"{OLD}h00 (check failed): 1 item(s)")
+    assert lines[-1] == "... and 30 more groups"
+
+
+def test_a_digest_is_never_longer_than_25_lines(world: World) -> None:
+    items = [(f"manager:coverage_k{i:02}", f"coverage_k{i:02}", DAYS_AGO_10) for i in range(40)]
+    lines = digest_of(world, items)  # 1 + 40 counts + 10 old + 1 more = 52 lines
+    assert len(lines) == 25 and lines[-1] == "... and 28 more lines left out"
 
 
 def test_an_empty_digest_says_all_good_or_is_quiet_on_a_mini(world: World) -> None:
