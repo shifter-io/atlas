@@ -31,6 +31,8 @@ POLICY = Path(__file__).resolve().parent / "policy.txt"
 GENERIC = ("check-failed", "could-not-restart", "restarted", "network-down", "event", "info")
 KEEP = 2 * 86400  # digest events older than this are dropped
 CLOSED_KEEP = 30 * 86400  # how long the router remembers when it closed an object
+DIGEST_LINES = 25  # a digest is never longer, whatever is open (DIGEST-QUIET-1)
+OLD_GROUPS = 10  # at most this many "open for more than 24 hours" lines, one per group
 POST_FAILED = 3  # exit code: a message could not be posted (it is tried again next run)
 
 
@@ -317,13 +319,31 @@ class Router:
         lines = [f"{self.title}: daily digest of the last 24 hours (healed by itself or expected)."]
         for name, spans in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"- {name}: {len(spans)} time(s), the longest {span(max(spans))}")
-        old = [i for i in self.open.values() if self.now - i["since"] > 86400]
-        for item in old:
-            since = time.strftime("%d %b %H:%M", time.gmtime(item["since"]))
-            lines.append(f"Open for more than 24 hours: {group(item)} since {since} UTC")
+        lines += self.old_lines()
         if len(lines) == 1:
             lines[0] = f"{self.title}: daily digest: all good, nothing in the last 24 hours."
+        if len(lines) > DIGEST_LINES:  # the last line says how many were left out
+            left = len(lines) - DIGEST_LINES + 1
+            lines = lines[: DIGEST_LINES - 1] + [f"... and {left} more lines left out"]
         return "\n".join(lines)
+
+    def old_lines(self) -> list[str]:
+        """One line per group open for more than 24 hours, the biggest groups first."""
+        starts: dict[str, list[float]] = {}
+        for item in self.open.values():
+            if self.now - item["since"] > 86400:
+                starts.setdefault(group(item), []).append(item["since"])
+        ranked = sorted(starts.items(), key=lambda kv: (-len(kv[1]), min(kv[1])))
+        lines = []
+        for name, since in ranked[:OLD_GROUPS]:
+            oldest = time.strftime("%d %b %H:%M", time.gmtime(min(since)))
+            lines.append(
+                f"Open for more than 24 hours: {name}: {len(since)} item(s), "
+                f"the oldest since {oldest} UTC"
+            )
+        if len(ranked) > OLD_GROUPS:
+            lines.append(f"... and {len(ranked) - OLD_GROUPS} more groups")
+        return lines
 
     def digest(self, quiet_when_empty: bool) -> None:
         day = time.strftime("%Y-%m-%d", time.gmtime(self.now))
