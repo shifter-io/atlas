@@ -136,6 +136,7 @@ keep such rows in an `after` answer. No `at` is after the moment the row was wri
 | `recovered` | The outage's end: the start of the run or batch that got through. |
 | `pulse_finished`, `success_drop`, `latency_spike`, `block_spike` | The pulse run's own finish (the batch's finish without a report). |
 | `pulse_down`, `pulse_recovered` | The network outage's start (the down window's start) and end (the first healthy window's start). |
+| `pulse_end_not_measured`, `end_not_measured` | The end of an outage closed as not measured (TAPE-NOTMEASURED-1): a network outage's at the first window without its pulse data, a per-country one's at its own start or its network's last test there. Neutral (signal 0, severity `info`): no recovery is claimed. |
 | `latency_rise` | The finish of the streak's newest pulse run. |
 | `daily_test_started`, `daily_test_finished` | The daily test's own start and finish. |
 | `hour_released` (`estimate_hour_released`) | The end of the released UTC hour. |
