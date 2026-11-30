@@ -93,7 +93,7 @@ func rankAllTargets(rows []RankingRow) {
 	for i := range rows {
 		r := &rows[i]
 		published[r.Kind] = published[r.Kind] || r.valueRanked > 0
-		if r.CostPer1kAllTargets.OK() {
+		if r.CostPer1kAllTargets.OK() && !r.MeasurementState.held() { // a held row has no rank (held_ranks.go)
 			byKind[r.Kind] = append(byKind[r.Kind], r)
 		}
 	}

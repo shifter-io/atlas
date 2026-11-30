@@ -274,6 +274,7 @@ func newBuilder(in *store.Inputs) (*builder, error) {
 			return nil, fmt.Errorf("published snapshot %d: %w", in.Snapshot.BuildID, err)
 		}
 		shiftSuccessScores(s)
+		unmixHeldRanks(s)
 	}
 	ds := &model.Dataset{SchemaVersion: DatasetSchemaVersion, Seed: nan, WindowHours: 24}
 	ds.GeneratedAt = JSISO(in.ReadAt)

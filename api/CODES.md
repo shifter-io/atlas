@@ -145,6 +145,17 @@ Used in: `/v1/networks/{slug} requestedCountryStatus[].status`
 | `no_exits` |  | No exits: its latest daily test there found no unique IP at all: the country's data is left out. |
 | `no_daily_test` |  | No daily test there yet: the country's data is left out. |
 
+### `current_fields`
+
+Used in: `* **.measurementState.currentFields[]`
+
+| Code | Parameters | Meaning |
+|---|---|---|
+| `pool` |  | The IP pool and its estimates: uniqueIps, churnRate, recurringShare, claimShare, the pool chart. |
+| `places` |  | The place counts and lists: countries, regions, cities, asns, the datacenter share and IPs, the place rows. |
+| `overlap` |  | The overlap: the exclusive and shared shares and IPs, the pool basis, label, upstream and peers. |
+| `outages` |  | The outages: incidentCount, incidents and the chart bands. |
+
 ### `discount_source`
 
 Used in: `* **.pricing.plans[].catalog.discountSource`
@@ -359,6 +370,7 @@ Used in: `* **.naReason`, `* **.naReasons.<id>`, `/v1/coverage fields.<id>.reaso
 | `no_successes` |  | Tries but no success. |
 | `incomplete_targets` |  | A target of the bill has no cost. |
 | `no_cheaper_peer` |  | No cheaper network of the kind with a success rate close enough. |
+| `held` |  | The range is held (not measured now): it has no rank among the measured networks. |
 | `no_pulse_fleet` |  | No pulse batch in the published snapshot. |
 | `not_named_by_provider` |  | The provider names no plan or pool. |
 | `methodology_file_unknown` |  | The API holds no rules file for this methodology id. |

@@ -82,11 +82,11 @@ func (l *NAList) listBy(entity any, declared []string, code func(string) string,
 	}
 	codes := make([]string, len(na))
 	for i, p := range na {
-		if c, ok := status[p]; ok {
-			codes[i] = c
-			continue
+		c := code(p)
+		if s, ok := status[p]; ok && c != NAHeld { // a held rank's reason is held, whatever its score's status
+			c = s
 		}
-		codes[i] = code(p)
+		codes[i] = c
 	}
 	l.set(na, codes)
 	return nil
@@ -186,6 +186,8 @@ type naFacts struct {
 	// latencyWhy is the reason of a null latencyDeltaPct (and its
 	// latencyDeltaBasis) when its rule gives one (WindowStats.latencyWhy).
 	latencyWhy string
+	// held: the range is held (FREEZE-HELD-2): its ranks are null (NAHeld).
+	held bool
 }
 
 // Figures by the reason their null has (keys: a path's figure, see figure).
@@ -248,6 +250,8 @@ func figure(p string) string {
 func (f naFacts) code(p string) string {
 	key := figure(p)
 	switch {
+	case f.heldCode(p) != "":
+		return f.heldCode(p)
 	case key == "ipSamples":
 		return NANotPublished
 	case untestedFigures[key]:
@@ -318,7 +322,7 @@ func (a *RankingsAnswer) listNA() error {
 // facts is a ranking row's naFacts.
 func (r *RankingRow) facts() naFacts {
 	return naFacts{measured: r.Source == model.SourceMeasured, ran: r.Requests.OK() && r.Requests > 0, priced: r.ListRate.OK(), why: r.why,
-		latencyWhy: r.latencyWhy}
+		latencyWhy: r.latencyWhy, held: r.MeasurementState.held()}
 }
 
 // listNA lists a network answer's own N/A paths, its profile's and each
@@ -345,10 +349,10 @@ func (a *NetworkAnswer) listNA(e *entry) error {
 			return err
 		}
 	}
-	for _, s := range a.Stats {
+	for r, s := range a.Stats {
 		sf := f
 		sf.ran = s.Requests.OK() && s.Requests > 0
-		sf.why, sf.latencyWhy = scoreWhy{}, s.latencyWhy
+		sf.why, sf.latencyWhy, sf.held = scoreWhy{}, s.latencyWhy, a.rangeHeld(r)
 		if err := s.NAList.list(s, nil, s.altCode(sf.code)); err != nil {
 			return err
 		}
@@ -458,12 +462,22 @@ func (a *NetworkAnswer) windowCode(f naFacts, rangeOf func(string) string) func(
 		if r := rangeOf(p); r != "" {
 			t := a.Ranges[r]
 			wf.ran = wf.ran && t != nil && t.Requests.OK() && t.Requests > 0
+			wf.held = a.rangeHeld(r)
 		}
 		if wf.ran && strings.Contains(p, ".countries[].") {
 			return NANotMeasuredPerPlace // an exit country no test requested
 		}
+		if r, ok := strings.CutPrefix(p, "tileRanks."); ok { // a range's tile ranks
+			wf.held = a.rangeHeld(strings.SplitN(r, ".", 2)[0])
+		}
 		return wf.code(p)
 	}
+}
+
+// rangeHeld is whether the answer's range rangeID is held (FREEZE-HELD-2).
+func (a *NetworkAnswer) rangeHeld(rangeID string) bool {
+	t := a.Ranges[rangeID]
+	return t != nil && t.MeasurementState.held()
 }
 
 // totalsRange is the range of a network answer path under ranges.<range>.
@@ -542,6 +556,13 @@ func (a *OverlapAnswer) listNA() error {
 		n, code := &a.Networks[i], insufficient
 		if !n.ran {
 			code = func(string) string { return NANoRun }
+		}
+		base, f := code, naFacts{held: n.MeasurementState.held()}
+		code = func(p string) string {
+			if c := f.heldCode(p); c != "" {
+				return c
+			}
+			return base(p)
 		}
 		if err := n.NAList.list(n, []string{"peers"}, code); err != nil {
 			return err
