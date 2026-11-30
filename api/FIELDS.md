@@ -648,6 +648,23 @@ ISO code; UNREAD-TEXT-1, #977), so the charts shade real outages.
 For a v1 snapshot `incidentCount` and `downtimeMinutes` are null and `bands` is
 empty.
 
+**Capped incident lists** (CAP-INCIDENTS-1). The snapshot lists only the newest 50
+outages overlapping the 30d window (`profile.incidents[]`), so in a window that reaches
+back past the oldest listed one, older outages are missing from the list.
+`incidentsTruncated` (`true`/`false`, every `stats.<r>` and its copies) is `true` when
+the list is at its cap of 50 and its oldest outage started inside the window; then
+`incidentCount` counts the listed outages only (at least that many happened), and
+`incidentsTotal` is null with `not_published`. Otherwise `incidentsTotal` equals
+`incidentCount`, the window's total. It is null with `no_evidence` where `incidentCount` is
+(a v1 snapshot). The exact total of a truncated window needs the snapshot to publish it,
+a calculator change left for the next planned recount; until then no answer has it.
+In a truncated window the chart's `bands` also cover the part older than the oldest
+listed outage: one band per run of adjacent series points (UTC hours for 24h, days
+otherwise) whose `availability` is under 1, from the point's start to the next point's,
+cut at the window's start and at the oldest listed outage's start; such a band has
+`severity` `major` and `country` null (a point holds every country's outage time). The
+window's partial oldest hour or day has no series point, so no band covers it.
+
 Per-range figures of the same window (WINDOW-FIGURES-1; every one null for a
 network without a snapshot product, and wherever the window has no value):
 
