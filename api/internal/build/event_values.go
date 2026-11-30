@@ -109,6 +109,9 @@ var valueMakers = map[string]func(d map[string]any) EventValues{
 			"windowMinutes": num(d, "window_minutes"), "regions": num(d, "regions")}
 	},
 	"pulse_recovered": durationValues,
+	// The end of an outage closed as not measured (TAPE-NOTMEASURED-1).
+	"pulse_end_not_measured": durationValues,
+	"end_not_measured":       durationValues,
 	"latency_rise": func(d map[string]any) EventValues {
 		return EventValues{"p50": num(d, "p50"), "baseline": num(d, "baseline")}
 	},

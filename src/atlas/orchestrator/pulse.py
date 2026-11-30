@@ -11,10 +11,12 @@ then opens as one outages row per enabled country it was pulsed in by its last p
 (source 'pulse', batch_id NULL, which is how a network outage is told apart from a per-batch
 one) and a pulse_down event lists them. After pulse.recover_windows healthy windows the rows
 close and pulse_recovered lists them. A window without pulse data for the network ends its open
-outage there, not measured (pulse_unmeasured.py, OUTAGE-NOT-MEASURED-1). The two events are
-at the outage's start (the down window's start) and end (the first healthy window's start), not
-at the evaluation. Each evaluation also closes the per-country pulse outages (detect.py) the
-data says are over (pulse_stale.py, PULSE-OUTAGE-CLOSE-1). A window whose requests were mostly
+outage there, not measured (pulse_unmeasured.py, OUTAGE-NOT-MEASURED-1), and the tape gets
+pulse_end_not_measured instead of pulse_recovered (tape_unmeasured.py, TAPE-NOTMEASURED-1). The
+events are at the outage's start (the down window's start) and end (the first healthy window's
+start, or the first one without data), not at the evaluation. Each evaluation also closes the
+per-country pulse outages (detect.py) the data says are over (pulse_stale.py,
+PULSE-OUTAGE-CLOSE-1). A window whose requests were mostly
 refused at login (proxy_login.py) is not judged for the network, neither down nor healthy (an
 open outage stays as it is), and raises proxy_login_refused instead (pulse_login.py,
 PROXY-AUTH-ALERT-1). The runs that got only the network's own "no exit" answers

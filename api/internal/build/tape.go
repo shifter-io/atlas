@@ -125,6 +125,8 @@ func describeOutage(e *store.EventJSON, d map[string]any, inWhere string) (tapeT
 			detail = "down " + runTime(n)
 		}
 		return tapeText{"Pulse recovered" + inWhere, detail, "Recovered"}, true
+	case "pulse_end_not_measured", "end_not_measured":
+		return describeEndNotMeasured(e, d, inWhere), true
 	case "latency_rise":
 		detail := ""
 		if b, ok := numOf(d["baseline"]); ok {
@@ -137,6 +139,21 @@ func describeOutage(e *store.EventJSON, d map[string]any, inWhere string) (tapeT
 		return tapeText{"Latency rose to " + jsnum.Ms(p50) + inWhere, detail, jsnum.Ms(p50)}, true
 	}
 	return tapeText{}, false
+}
+
+// describeEndNotMeasured is the end of an outage closed as not measured
+// (TAPE-NOTMEASURED-1): neutral, it claims no recovery; the detail is the time
+// it was measured down.
+func describeEndNotMeasured(e *store.EventJSON, d map[string]any, inWhere string) tapeText {
+	title := "Outage end not measured"
+	if e.Kind == "pulse_end_not_measured" {
+		title = "Pulse outage end not measured"
+	}
+	detail := ""
+	if n, ok := numOf(d["duration_s"]); ok {
+		detail = "measured down " + runTime(n)
+	}
+	return tapeText{title + inWhere, detail, "Not measured"}
 }
 
 // tapeFacts holds what describe reads for more than one event kind.
