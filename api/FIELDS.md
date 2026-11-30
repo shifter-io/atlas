@@ -524,8 +524,8 @@ and `pricing-history` follow the catalog load.
 | `performance.latencyP50`/`P90`/`P99` | the latency target's (`generic_http`, product rule: the only target with a latency) headline latency: its `latency_ms`, the latency of normal requests (the pulses, concurrency 25; HEADLINE-PULSE-1, was the latency under load when the window had a daily test); older snapshots their only `latency_ms`. The latency under load is display only (`underLoadLatencyP50/P90/P99`). Null without a `generic_http` target; the window's own latency (a mix of targets) is never used | data | ✱ |
 | `performance.latencyMean` *(added)* | the `mean` key (milliseconds, framework #161) of the same headline latency object as `latencyP50`, by the same rule (the mean of the same equal-weight mix of slot histograms the percentiles read). Like the percentiles it comes from the 1 ms ceiling histograms, so it can be up to about 1 ms above the mean of the raw latencies. Per-row lists and `series` latency points carry no mean | data: `latencyP50`'s cases, or a snapshot written before the mean | |
 | `performance.timeoutRate` | `w.metrics.timeout_rate` | data | ✱ |
-| `performance.uptimePct` | `w.metrics.uptime × 100`: uptime over the measured time (`[uptime] basis = "measured_time"`): 1 − the countries' downtime, each clipped to its measured span (its first tested run's start to its last one's end, inside the window) and, with the methodology's `country_verdicts`, to the time the country counted for the network (COUNTRY-MIN-IPS-1), ÷ the sum of those spans; null when the window has no measured time | data | ✱ |
-| `performance.downtimeMinutes24h` | `day.uptime.downtime_s / day.uptime.countries / 60`, 1 dp, when `basis` is `"outage time"` (the capacity-weighted downtime of the whole window, not clipped to the measured time; unchanged by the measured-time uptime) | data (always for a v1 snapshot) | ✱ |
+| `performance.uptimePct` | `w.metrics.uptime × 100`: uptime over the measured time (`[uptime] basis = "measured_time"`): 1 − the countries' downtime, each clipped to its measured span (its first tested run's start to its last one's end, inside the window) and, with the methodology's `country_verdicts`, to the time the country counted for the network (COUNTRY-MIN-IPS-1), ÷ the sum of those spans; null when the window has no measured time. Not 1 − `downtimeMinutes` ÷ window minutes ("uptimePct and downtimeMinutes" below) | data | ✱ |
+| `performance.downtimeMinutes24h` | `day.uptime.downtime_s / day.uptime.countries / 60`, 1 dp, when `basis` is `"outage time"` (the window's whole downtime averaged over the countries tested in it, not clipped to the measured time; unchanged by the measured-time uptime, so it does not reconcile with `uptimePct`: "uptimePct and downtimeMinutes" below) | data (always for a v1 snapshot) | ✱ |
 | `performance.bandwidthMb24h` | `(day.metrics.bytes_up + bytes_down) ÷ 10⁶`: the 24h window's wire traffic in MB (see "Bandwidth" below) | data: no bytes in the 24h window | ✱ |
 | `performance.requests24h` | `day.metrics.completed` | data | |
 | `pricing.model` | `site.pricing.model`; `"per_gb"` when the snapshot publishes prices (`costBasis` was removed on 2026-11-13, item 14; the `trial` text on 2026-11-14, #991: `site.pricing.trial` is read only for `trialKind`) | catalog (TS used `"per_gb"`) | |
@@ -640,7 +640,7 @@ the `latency` series only where the window's latency is that target's alone, `co
 `uptimePct = metrics.uptime × 100` (over the measured time, as `performance.uptimePct`
 above: a 7d window with 2 measured days and 13.2 min down is 1 − 13.2 ÷ 2,880 = 99.54%, not
 1 − 13.2 ÷ 10,080) and `downtimeMinutes` as `performance.downtimeMinutes24h` above, for that
-window.
+window; the two do not reconcile ("uptimePct and downtimeMinutes" below).
 With outages published (v2), `bands` and `incidentCount` come from `incidents`
 (each outage's overlap with the window, as a
 fraction of it, with its `severity`, an `incident_severity` code, and its `country`, an
@@ -664,6 +664,41 @@ otherwise) whose `availability` is under 1, from the point's start to the next p
 cut at the window's start and at the oldest listed outage's start; such a band has
 `severity` `major` and `country` null (a point holds every country's outage time). The
 window's partial oldest hour or day has no series point, so no band covers it.
+
+### uptimePct and downtimeMinutes
+
+The two figures of a window (`stats.<range>`, `/v1/rankings` rows, `performance.uptimePct`
+and `downtimeMinutes24h`) answer two different questions and do not reconcile
+(UPTIME-RECON-1): `uptimePct` is not 1 − `downtimeMinutes` ÷ the window's minutes. Over a
+window [start, end), with N the countries tested in it (a started run, other than load and
+browser, whose latest run ends at or after `start`), a country's *measured span* the start of
+its first such run to the end of its last one inside the window (cut, with `country_verdicts`,
+to the time the country counted for the network), and a country's downtime the union of its
+outages in the window (`outage_time.py`):
+
+- `uptimePct` = 100 × (1 − Σ downtime inside each country's measured span ÷ Σ measured spans):
+  the share of the time we measured that the network was up.
+- `downtimeMinutes` = Σ downtime in the window ÷ N ÷ 60, 1 dp: the minutes an average tested
+  country was down in the window, measured or not.
+
+They part ways in two cases. Downtime outside a country's measured span (an outage that began
+before the window, in a country with no run until it ended) counts in `downtimeMinutes` but
+not in the uptime: 4 countries, one down for the first 32.5 min with its first run only
+then, and 91.9 min down inside the others' spans, give `downtimeMinutes` 124.4 ÷ 4 = 31.1 and
+`uptimePct` 1 − 91.9 ÷ 40,287.5 = 99.772%, where 1 − 31.1 ÷ 10,080 would be 99.691%. Countries
+measured for part of the window divide the uptime by less than N × the window: one country
+measured all week and one for 7,187 min, 3,431 min down inside their spans, give
+`downtimeMinutes` 1,715.5 and `uptimePct` 1 − 3,431 ÷ 17,267 = 80.13%, where 1 − 1,715.5 ÷
+10,080 would be 82.98% (`tests/test_uptime_reconcile.py`). A frozen window
+(`measurementState` `status` `frozen`, STANDING-FREEZE-1) keeps both figures from its
+`valuesAsOf`, so a frozen 7d can show more downtime than the current 30d window that contains
+it.
+
+A range longer than the data behind it is not padded: in a 30d window with `observedDays` 17
+(its history starts 17 days before its end), no country has a measured span over 17 days, so
+the uptime is over at most those days and `downtimeMinutes` sums their downtime; neither
+assumes the other 13 days were up. `observedDays` is the field that says the window is
+shorter than its range (null when the history covers the range).
 
 Per-range figures of the same window (WINDOW-FIGURES-1; every one null for a
 network without a snapshot product, and wherever the window has no value):
