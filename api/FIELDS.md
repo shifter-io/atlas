@@ -1669,7 +1669,9 @@ the API does not have are `null`, as everywhere else.
 Every point of every spark or series has its time as a number next to its value, in the
 same order: **minutes before the build's as-of time** (the range windows' `period.end`,
 which is `generatedAt` when a snapshot is published, the reference of the tape's
-`agoSeconds`), oldest first. No series has English point labels: the chart answers'
+`agoSeconds`), oldest first. A held range's chart points are counted from `generatedAt`
+too, not from the as-of time of the build their values are from (CHART-HELD-1,
+`/v1/networks/{slug}/chart`). No series has English point labels: the chart answers'
 went with UNREAD-TEXT-1 (#977), the home's and the dataset file's with
 TIME-LABELS-REMOVE-1 (#988, "Removed on 2026-11-14 (time labels)").
 
@@ -1864,7 +1866,14 @@ score and no rank. A range lifts once the network is measured again in at least
 `lift_coverage` (90%) of the range's hours since the earlier of its first
 request in the range and the stop. `/v1/networks` rows carry the 30-day
 `measurementState`, `/v1/networks/{slug}` each `ranges.<range>.measurementState`
-(all null on the all-networks answer). Every field is null for a network without
+(all null on the all-networks answer). The cards that compare networks carry the range's
+`measurementState` on every row too (CHART-HELD-1): `/v1/overlap` `networks[]`,
+`/v1/home` `networks[]` and `insights.exclusivity[]`, and `/v1/targets` `networks[]`, so
+a site marks a held network's figures "held, values as of `valuesAsOf`" wherever they
+stand next to the measured networks' current ones. A held network keeps its place in
+those cards' ranks (as in `/v1/rankings`): leaving it out would move every measured
+network's exclusive score and rank. The chart answers of a held range are drawn on
+the days their values cover (`/v1/networks/{slug}/chart`, below). Every field is null for a network without
 a snapshot product, or a snapshot from before it.
 
 Row fields, from that range's `windowStats` (see "Window statistics of a
@@ -2184,7 +2193,16 @@ bucket has none or the window's latency is not `generic_http`'s alone),
 `pool` (`{t, v}` distinct IPs) and `bands` (outages: `{from, to, severity, country}`,
 `from` and `to` fractions of the range, `severity` an `incident_severity` code, `country`
 an ISO code or null).
-`t` is minutes before the build's as-of time; there is one point per UTC hour
+`t` is minutes before the build's as-of time (`generatedAt`), a held range's too
+(CHART-HELD-1): a frozen range keeps the series of the build its values are from
+(`measurementState.valuesAsOf`), counted back from that build's own as-of time, so the
+answer adds the freeze age (`generatedAt` − that as-of time) to every `t` of `success`,
+`availability`, `latency`, `latencyUnderLoad` and `pool`. Each held point is drawn on the
+hour or day it covers, and the time since `valuesAsOf` has no point (not a zero):
+a 7d range with values as of 26 Nov 16:10, read on 30 Nov, serves its points on 20-26 Nov
+and none on 27-30 Nov. `partialLast` and `poolPartialLast` are read on these times, so
+a held range's last day, long over, is not partial. A measured range's points are
+unchanged. `bands` are the current outages, already on this time base. There is one point per UTC hour
 for 24h (at most 24) and one per UTC day for 7d and 30d (at most 7 and 30), the newest
 partial: the calculator's series rows, each hour's or day's requests merged, its latency
 percentiles from the merged histograms and its distinct IPs counted over it
