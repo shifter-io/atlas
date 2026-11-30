@@ -33,6 +33,7 @@ from atlas.no_exit_answers import (
     strip,
     targets,
 )
+from atlas.orchestrator.db import put_setting
 from atlas.outcome import NO_EXIT, TARGET_404, Verdict, echo_404
 from atlas.regions import CONFIGS
 from atlas.storage import connect, seed
@@ -277,6 +278,13 @@ async def test_a_404_page_of_the_target_side_stays_a_failure(database, tmp_path)
         assert judged(conn, 8) == (events, [(alpha, "DE", True)])
 
 
+async def keep_untested(db):
+    """These outages' pulses are days before the evaluation: keep the untested-country rule
+    (OUTAGE-STALE-1, pulse.untested_close_hours) out of the counts of the rule tested here."""
+    async with db.transaction() as conn:
+        await put_setting(conn, "pulse.untested_close_hours", 24 * 30)
+
+
 async def test_the_cleanup_closes_an_outage_a_gateway_404_opened(database, db, tmp_path):
     """Outages opened before the rule: the one whose opening pulse was all the gateway's 404 ends
     at its start ('not_measured', no downtime); the one opened by timeouts stays open."""
@@ -292,6 +300,7 @@ async def test_the_cleanup_closes_an_outage_a_gateway_404_opened(database, db, t
             "SELECT %s,b.country_code,'pulse',b.batch_id,b.scheduled_for FROM test_batches b",
             (alpha,),
         )
+    await keep_untested(db)
     assert (await evaluated(db, 0))["closed"] == 1
     found = query(
         database,
@@ -376,6 +385,7 @@ async def test_the_stale_cleanup_counts_a_pulse_by_its_other_answers(
             "ORDER BY b.scheduled_for LIMIT 1",
             (alpha,),
         )
+    await keep_untested(db)
     assert (await evaluated(db, 0))["closed"] == closed
     found = query(database, "SELECT ended_at IS NULL FROM outages")
     assert found == [(not closed,)]

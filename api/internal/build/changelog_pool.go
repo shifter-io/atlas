@@ -19,9 +19,9 @@ type poolSlot struct {
 // in percent, their two means, and the end of the newest slot compared (ms).
 // The move is NaN when fewer than two slots count, the two sides were not
 // sampled alike (sameSampling) or the opening side has no IPs.
-func poolChange(w snap.Window, rangeID string) (pct float64, edges trendEdges, at float64) {
+func poolChange(w, days snap.Window, rangeID string) (pct float64, edges trendEdges, at float64) {
 	none := trendEdges{nan, nan}
-	slots := countedDays(w)
+	slots := countedDays(w, days)
 	if rangeID == "24h" {
 		slots = countedHours(w)
 	}
@@ -43,14 +43,15 @@ func poolChange(w snap.Window, rangeID string) (pct float64, edges trendEdges, a
 // not the day measurement started in: a new network, a gap, a database
 // copy), and that ends before the window's end (the day ending at the
 // cutoff misses the runs still running then: a run is stored when it ends).
-func countedDays(w snap.Window) []poolSlot {
+// A day's IPs take window days' scale, as the range's chart (dayWindow).
+func countedDays(w, days snap.Window) []poolSlot {
 	out := []poolSlot{}
 	cutoff := snap.Ms(w.Period.End)
 	if !ranIn(w) {
 		return out
 	}
 	for i := 1; i < len(w.Series); i++ {
-		r, ips := w.Series[i], dayIps(w, w.Series[i])
+		r, ips := w.Series[i], dayIps(days, w.Series[i])
 		end := snap.Ms(r.At) + dayMs
 		if !sentRequests(w.Series[i-1]) || !sentRequests(r) || !(ips > 0) || !(end < cutoff) {
 			continue

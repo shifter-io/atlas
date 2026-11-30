@@ -29,9 +29,12 @@ API's group bests of the build its values are from (standing_shift.py). A held w
 network is measured again and lift_coverage of the window's hours since the earlier of its first
 request there and the stop hold one of its network requests (hours(), _covered()), so a network
 measured again for one hour does not rank on that hour, even after a stop longer than the window,
-and a young network is not held for a window it never filled. Every window carries `standing`: its
-status (STATUSES), the network's last measurement, when the freeze began and the cutoff its values
-are from.
+and a young network is not held for a window it never filled. An hour an operator removed as not
+measured (not_measured_hours: its data measured our own setup, not the network) counts as covered,
+so a window held only by such hours lifts at the next build of a measured network and shows that
+build's values, computed from the corrected data (FREEZE-FAULT-1). Every window carries
+`standing`: its status (STATUSES), the network's last measurement, when the freeze began and the
+cutoff its values are from.
 """
 
 from __future__ import annotations
@@ -155,10 +158,12 @@ def bests(peers, label):
     )
 
 
-def hours(rows, end):
-    """(the hours holding one of rows, the hours from the first one's to end) of a window's
-    network rows: what mark() compares with lift_coverage."""
+def hours(rows, end, removed=()):
+    """(the hours holding one of rows or in removed, the hours from the first of them to end) of
+    a window's network rows and its hours an operator removed as not measured (removed, their
+    starts: not_measured_hours), which count as covered: what mark() compares with lift_coverage."""
     found = {int(r["bucket_start"].timestamp()) // 3600 for r in rows}
+    found |= {int(hour.timestamp()) // 3600 for hour in removed}
     return len(found), (math.ceil(end.timestamp() / 3600) - min(found)) if found else 0
 
 

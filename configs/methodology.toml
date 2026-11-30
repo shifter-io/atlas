@@ -184,6 +184,9 @@ penalty = "slowest_network"
 # down (a done run without a success, from its last healthy pulse there) or a census stalls (no
 # success for census.stall_seconds after it had some; from its last success), and close with the
 # next healthy pulse or census in the country. Load runs never count for uptime.
+# The published downtime (uptime.downtime_s, the API's downtimeMinutes = downtime_s / countries /
+# 60) is the window's whole downtime of the countries tested, not clipped to their measured spans,
+# so uptime is not 1 - downtimeMinutes / window minutes (UPTIME-RECON-1, api/FIELDS.md).
 # min_successes still defines an "up" pulse batch for the reference counts (uptime.batches/up).
 # Uptime feeds the uptime score component once min_batches pulse batches finished in the window;
 # until then uptime_pct evidence, if any, is used instead.

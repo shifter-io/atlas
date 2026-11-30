@@ -141,6 +141,7 @@ async def _settings(conn: psycopg.AsyncConnection) -> dict[str, Any]:
         "latency_windows",
         "settle_seconds",
         "evaluated_until",
+        "untested_close_hours",
     )
     cfg = {key: await setting(conn, f"pulse.{key}") for key in keys}
     grace = timedelta(seconds=float(await setting(conn, "batch.start_grace_seconds")))
@@ -430,6 +431,8 @@ async def evaluate(db: Database, now: datetime | None = None) -> dict[str, Any]:
             start += WINDOW
         totals["closed"] += await pulse_stale.close_stale(conn, now)
         totals["closed"] += await pulse_stale.close_not_measured(conn)
+        hours = cfg["untested_close_hours"]
+        totals["closed"] += await pulse_stale.close_untested(conn, now, hours)
         if cfg["verdicts"]:
             totals["closed"] += await pulse_stale.close_ignored(conn, now, cfg["verdicts"])
     return totals

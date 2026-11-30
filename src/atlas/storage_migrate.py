@@ -117,7 +117,7 @@ def migrate_base(conn, start, layered, from_v2, schema_version):
     if start == 6:
         checks |= V6_CHECKS
         conn.execute(V6_SNAPSHOT)
-    for step in range(max(start, 5), schema_version):  # migrate_v5_v6.sql .. v21_v22.sql
+    for step in range(max(start, 5), schema_version):  # migrate_v5_v6.sql .. v22_v23.sql
         conn.execute((ROOT / f"migrate_v{step}_v{step + 1}.sql").read_text())
     if start < 9:
         checks |= names.V8_CHECKS
@@ -179,8 +179,8 @@ def compacted(start, layered, upgraded):
     calculated v22 → v23 drops two foreign keys and calculated v23 → v24 adds a nullable column
     and an empty table: no rewrite. v18 → v19 updates some rows of the
     small country_verdicts table (one row a daily test): nothing worth compacting. v19 → v20
-    drops a column of that small table, v20 → v21 swaps a check constraint and v21 → v22 adds a
-    nullable column: no rewrite.
+    drops a column of that small table, v20 → v21 swaps a check constraint, v21 → v22 adds a
+    nullable column and v22 → v23 an empty table: no rewrite.
     """
     tables = ["enrichment_locations", "enrichment_networks"] if start < 9 else []
     if start == 4:

@@ -19,6 +19,17 @@ A gateway's "no exit" 404 is no request (NO-EXIT-404-1, no_exit_answers.py): a p
 its other requests, and an open per-country pulse outage whose opening pulse had fewer than
 min_requests of them, so detect would not judge it now, is closed at its own start with
 end_reason 'not_measured' and no tape event (close_not_measured()): it adds no downtime.
+
+OUTAGE-STALE-1: a network that is no longer tested in a country (its daily test stopped early, so
+its pulses there were never opened again) never gets the pulse that would end its outage there,
+which then counted as downtime for weeks. So an open per-country outage (pulse or census) whose
+network has had no test of the outage's kind in its country for pulse.untested_close_hours
+(default 48, longer than any normal cadence) closes at that network's last test there (never
+before the outage's start) with end_reason 'not_measured' and no tape event (close_untested()):
+the time it was measured down still counts, the untested time after it does not. A test is a
+finished run detect would judge (min_requests once its gateway 404s are left out): a failing one
+keeps the outage open. The rule is the same for every network. scripts/close_untested_outages.py
+applies it, with a CSV and an undo, to the outages open before this rule ran.
 """
 
 from __future__ import annotations
@@ -68,6 +79,23 @@ UNMEASURED_SQL = (
     "WHERE o.source='pulse' AND o.batch_id=b.batch_id AND br.product_id=o.product_id "
     f"AND o.ended_at IS NULL AND {_GONE}>0 AND br.requests-{_GONE}<%(min_requests)s "
     "RETURNING o.outage_id"
+)
+# Each open per-country outage with its network's last test of the outage's kind (source) in
+# its country from the opening batch's slot on (`last_test`, NULL without one) and the end that
+# rule gives it (`ends_at`); only those whose last test (else start) is %(hours)s before %(now)s.
+UNTESTED_SQL = f"""
+SELECT * FROM (SELECT o.outage_id,o.product_id,o.country_code,o.source,o.started_at,
+ (SELECT max(br.finished_at) FROM test_batches b JOIN batch_runs br ON br.batch_id=b.batch_id
+  AND br.product_id=o.product_id AND br.status='done' LEFT JOIN test_runs r ON r.run_key=br.run_key
+  WHERE b.kind=o.source AND b.country_code=o.country_code AND b.scheduled_for>=s.scheduled_for
+  AND br.requests-{_GONE}>=%(min_requests)s) AS last_test
+ FROM outages o JOIN test_batches s ON s.batch_id=o.batch_id WHERE o.ended_at IS NULL) x
+WHERE coalesce(last_test,started_at)<%(now)s-%(hours)s*interval '1 hour'
+ORDER BY outage_id
+"""
+UNTESTED_CLOSE_SQL = (
+    "UPDATE outages SET ended_at=greatest(started_at,%s),end_reason='not_measured' "
+    "WHERE outage_id=%s AND ended_at IS NULL RETURNING ended_at"
 )
 CLOSE_SQL = (
     "UPDATE outages SET ended_at=greatest(started_at,%s) WHERE outage_id=%s AND ended_at IS NULL "
@@ -121,6 +149,29 @@ async def close_not_measured(conn: psycopg.AsyncConnection) -> int:
     their own start; returns how many. Idempotent. Call inside the evaluator's transaction."""
     params = {"min_requests": int(thresholds()["min_requests"])}
     return len(await (await conn.execute(UNMEASURED_SQL, params)).fetchall())
+
+
+def untested_params(now: datetime, hours: float) -> dict:
+    """UNTESTED_SQL's parameters: `now`, the hours without a test and detect's min_requests."""
+    return {"now": now, "hours": float(hours), "min_requests": int(thresholds()["min_requests"])}
+
+
+def untested_end(row: dict) -> datetime:
+    """Where the rule ends an UNTESTED_SQL row: its last test, never before its start."""
+    return max(row["started_at"], row["last_test"] or row["started_at"])
+
+
+async def close_untested(conn: psycopg.AsyncConnection, now: datetime, hours: float) -> int:
+    """Close the open per-country outages whose network has had no test of their kind in their
+    country for `hours` (OUTAGE-STALE-1, module docstring) at its last test there, with
+    end_reason 'not_measured'; returns how many. Idempotent. Call inside the evaluator's
+    transaction, after close_stale (an outage the data says is over ends at its real end)."""
+    rows = await (await conn.execute(UNTESTED_SQL, untested_params(now, hours))).fetchall()
+    closed = 0
+    for row in rows:
+        ended = await conn.execute(UNTESTED_CLOSE_SQL, (untested_end(row), row["outage_id"]))
+        closed += (await ended.fetchone()) is not None
+    return closed
 
 
 async def close_ignored(conn: psycopg.AsyncConnection, now: datetime, rule: int) -> int:

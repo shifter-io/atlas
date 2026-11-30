@@ -91,6 +91,7 @@ BATCH_ROLES = {"census": "pool_sampling", "pulse": "monitor", "load": "benchmark
 SCHEDULED = (
     dict.fromkeys(("pulse_minutes", "traffic", "counting", "verdicts"))
     | dict.fromkeys("overlaps references geo pulses census outages tested events".split(), ())
+    | {"not_measured": ()}
     | {"countries": {}}
 )
 
@@ -99,8 +100,8 @@ SCHEDULED = (
 class _Build:
     """What build() hands its steps: its inputs, its settings and its groups (by_product:
     build()'s scheduled group, pulse batch runs, outages, tested countries, monitored spans,
-    counting spans and latest verdicts (both None without country_verdicts) of each product, as
-    network.summaries() reads them).
+    counting spans and latest verdicts (both None without country_verdicts) of each product, and
+    its hours removed as not measured, as network.summaries() reads them).
     product_windows.measure() fills fleet_groups and sets (the IPs of each (group key, window
     label))."""
 
@@ -300,6 +301,7 @@ def build(inputs, config, method_id, build_id, previous, measure=None):
             monitored_groups,
             counting_groups,
             scheduled["verdicts"],
+            group_by_product(scheduled["not_measured"]),
         ),
         flagged_batches=flagged_batches,
         source=source,
