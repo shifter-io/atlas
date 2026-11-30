@@ -18,10 +18,7 @@ type chartPartial struct{ first, last bool }
 // with data has only empty points before it in the range (the data starts, or
 // resumes, during it). A range whose first point has data reads first false.
 func partialEnds(times []Num, has func(int) bool, step float64) chartPartial {
-	out := chartPartial{}
-	if n := len(times); n > 0 && times[n-1].OK() && times[n-1].F() < step {
-		out.last = true
-	}
+	out := chartPartial{last: newestUnfinished(len(times), func(i int) Num { return times[i] }, step)}
 	for i := range times {
 		if has(i) {
 			out.first = i > 0
