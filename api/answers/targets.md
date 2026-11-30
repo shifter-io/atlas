@@ -75,6 +75,7 @@ engines' figures of one network are in its network answer (`/v1/networks/{slug}`
 | `rank` | ordinal | the published rank among the ready networks of the kind (`w.scores.balanced.rank`); null without a score in the range |
 | `browserOverall.<engine>.success` | | the overall browser score of the range, `{score, rank, rankedOf, status, targets, weights}` (`w.browser_overall`; see `browserOverall` in `api/FIELDS.md`); `browserOverall` is null when the window has none |
 | `successScore` | | the network's overall 1-10 success score of the range over the 8 card targets (`targets[].card`), each scored by its distance from the best network, their plain mean (12.5% each, SUCCESS-ALL-8-1), `{score, rank, rankedOf, status}` (`w.success_overall`; "Success scores" in `api/FIELDS.md`); `status` `partial_targets` when a card target had no try in the range (left out); null when the window has none. The best network of the range reads 10 here and in each cell's `scores.success`, `.challenge` and `.block` (per target, metric and engine), the others keeping their measured distance ("The best network reads 10" in `api/FIELDS.md`, #948). Its `targets` and `weights` (served on the other answers) are left out here: the body has no room to repeat them ("Size"); every card target weighs 1 |
+| `measurementState` | | `{status, lastMeasuredAt, frozenSince, valuesAsOf}`, as `/v1/rankings` (`w.standing`): `frozen` or `stopped` marks a held network, whose scores are its last published ones, as of `valuesAsOf` (`api/FIELDS.md` STANDING-FREEZE-1; CHART-HELD-1) |
 | `cells.<targetId>` | | one cell per measured target (`targets[]` with `source` `measured`); a target the window does not measure has a cell of nulls with `requests` 0 |
 
 ### `cells.<targetId>`
@@ -126,12 +127,16 @@ way. It was 168 KB and 9,300 until the HTTP challenge and block scores
 `scores.block`, about 410 bytes at full width, so the week's body went to 171,514 bytes
 (9,528 per network); the issue set the 170 KB line (30 KB under the cap), and the room is
 now 21 networks. Each cell's `networkBlocked` (NETWORK-BLOCKED-1) fits under the same
-line: the sizes below are measured with it.
+line: the sizes below are measured with it. Each network's `measurementState`
+(CHART-HELD-1) adds about 117 bytes, so the week's body went from 171,301 to 173,403
+bytes (9,633 per network, still under 9,700, so 21 networks still fit under the cap):
+677 bytes under the 170 KB line, so the next field on every row needs the line raised
+or room found.
 
 | Shape | Default body | `engine=camoufox` | `engine=chrome` | Per network (largest) |
 |---|---|---|---|---|
-| Week, residential (any range) | 170,145 | 170,151 | 171,301 | 9,516 |
-| QA-1, residential (any range) | 141,196 | 141,202 | 107,231 | 7,844 |
+| Week, residential (any range) | 172,247 | 172,253 | 173,403 | 9,633 |
+| QA-1, residential (any range) | 143,298 | 143,304 | 109,333 | 7,961 |
 | Either, another kind (no network) | about 3,800 to 4,400 | | | |
 
 With both engines in every cell the week's body was 254,816 bytes. One browser cell is

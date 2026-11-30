@@ -183,6 +183,9 @@ type HomeNetwork struct {
 	// AtlasScoreSpark is the ranking row's Atlas Score trend, its times in
 	// the answer's Times (ATLAS-SCORE-SPARK-1).
 	AtlasScoreSpark HomeScoreSeries `json:"atlasScoreSpark"`
+	// MeasurementState is the ranking row's (STANDING-FREEZE-1): a held
+	// network's figures are marked held (CHART-HELD-1).
+	MeasurementState Measurement `json:"measurementState"`
 	NAList
 }
 
@@ -340,7 +343,7 @@ func (a *HomeAnswer) network(row RankingRow, e *entry, s *WindowStats, h homeHis
 		UniqueIps: row.UniqueIps, Countries: row.Countries, Cities: row.Cities,
 		ListRate: row.ListRate, ValueRankAllTargets: row.ValueRankAllTargets, Claimed: nan, ClaimShare: nan, Authenticity: row.Authenticity,
 		DatacenterAsnShare: row.DatacenterAsnShare, DatacenterIps: row.DatacenterIps, Incidents: nan, LightLatencyP50: nan, UnderLoadLatencyP50: row.UnderLoadLatencyP50, BrowserOverall: row.BrowserOverall,
-		SuccessScore: metricOf(row.SuccessScore), SuccessScoreDelta: row.SuccessScoreDelta}
+		SuccessScore: metricOf(row.SuccessScore), SuccessScoreDelta: row.SuccessScoreDelta, MeasurementState: row.MeasurementState}
 	if s != nil {
 		n.Incidents, n.LightLatencyP50 = s.IncidentCount, s.LightLatencyP50
 	}

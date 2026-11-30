@@ -89,6 +89,10 @@ type TargetNetwork struct {
 	SuccessScore *model.MetricScore `json:"successScore"`
 	// Cells is every measured target's figures, by target id.
 	Cells map[string]*TargetCell `json:"cells"`
+	// MeasurementState is the network's measurement in the range
+	// (STANDING-FREEZE-1): a held network's scores are marked held
+	// (CHART-HELD-1).
+	MeasurementState Measurement `json:"measurementState"`
 	// tried is triedTargets of the network's group; price its list rate.
 	tried map[string]bool
 	price Num
@@ -273,7 +277,7 @@ func targetNetworks(entries []*entry, targets []model.TargetMeta, kind, rangeID 
 			price = costRate(pm.Pricing)
 		}
 		net := TargetNetwork{Slug: e.P.Slug, Name: e.P.Name, Rank: score.Rank, BrowserOverall: browserOverall(w), SuccessScore: rowSuccessScore(w),
-			Cells: targetCells(w, sp.Window("24h"), targets, price), tried: triedTargets(sp), price: price}
+			Cells: targetCells(w, sp.Window("24h"), targets, price), MeasurementState: measurement(sp, rangeID), tried: triedTargets(sp), price: price}
 		list = append(list, ranked{RankingRow{Name: e.P.Name, Score: score.Score}, net})
 	}
 	sort.SliceStable(list, func(i, j int) bool { return rankingLess(list[i].row, list[j].row) })
