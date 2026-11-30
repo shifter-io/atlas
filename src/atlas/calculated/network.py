@@ -172,12 +172,15 @@ def summary(labels, context):
 
 
 class Network:
-    """One network's union: its groups' bucket rows (network and browser rows apart), and the
-    pulse batch runs, pulse slots, outages and tested countries of its scheduled groups."""
+    """One network's union: its groups' bucket rows (network and browser rows apart), the
+    pulse batch runs, pulse slots, outages and tested countries of its scheduled groups, and the
+    hours an operator removed as not measured of all of them."""
 
     def __init__(self, groups, bucket_groups, by_product, flagged, config):
-        scheduled, pulses, outages, tested, monitored, counting, self.verdicts = by_product
+        scheduled, pulses, outages, tested, monitored, counting, self.verdicts, removed = by_product
         self.groups = groups
+        # The hours an operator removed as not measured, of any of its products (standing.hours()).
+        self.removed = sorted({r["hour"] for g in groups for r in removed[g["product_id"]]})
         rows = [r for g in groups for r in bucket_groups[g["product_id"], g["cohort"]]]
         self.rows, self.browser = browser.split(rows)
         # A product's census-pulse group (build()'s scheduled_groups) has its slots and outages.
@@ -290,7 +293,7 @@ class Network:
             "overlap": None,
             "_runs": sorted({r["run_key"] for r in rows}),
             "_lead": self.lead["windows"].get(label, {}),
-            "_hours": standing.hours(rows, end),
+            "_hours": standing.hours(rows, end, [h for h in self.removed if since <= h < end]),
             "_success": self.card_counts(cfg, card_success.http_counts(cfg, rows), end, hours),
         }
         made = [g["windows"][label].get("breakdowns_as_of") for g in groups]

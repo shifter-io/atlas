@@ -71,7 +71,8 @@ def scheduled_inputs(conn, as_of, timed_target="generic_http", geo=None, runs=No
     pulse batch runs (uptime). census: the latest finished census per product and country.
     outages: the outages overlapping the 30-day window, as known at the cutoff. tested: per
     product and country, the spans of started census or pulse runs (uptime's denominator
-    and per-bucket monitoring evidence). events: the newest test_events before the cutoff.
+    and per-bucket monitoring evidence). not_measured: the hours an operator removed as not
+    measured (not_measured()). events: the newest test_events before the cutoff.
     traffic: wire bytes per test kind. pulse_minutes: the cohort's pulse interval, the shortest
     pulse_interval_minutes of pulse-enabled targets (else the shortest gap between pulse slots, else
     None); slot_length() turns it into the time slot. overlaps: the pulse and load runs that ran
@@ -108,6 +109,7 @@ def scheduled_inputs(conn, as_of, timed_target="generic_http", geo=None, runs=No
     minutes = pulse_minutes(conn, start, as_of)
     by_test = traffic_by_test(conn, start, as_of)
     return {
+        "not_measured": not_measured(conn, start, as_of),
         "pulse_minutes": minutes,
         "overlaps": overlaps,
         # Every country's name: the label of a requested country's requests (inputs.requested_geo).
@@ -325,6 +327,15 @@ def tested_spans(conn, start, as_of, rule=False):
         "br.started_at,least(coalesce(br.finished_at,%(end)s),%(end)s) AS last "
         f"{_counted_batch_runs(kinds, where)}ORDER BY 1,2,br.started_at",
         {"start": start, "end": as_of} | verdicts.bounds(start - timedelta(days=1), as_of, rule),
+    ).fetchall()
+
+
+def not_measured(conn, start, as_of):
+    """The window's hours an operator removed as not measured (not_measured_hours), per product:
+    a held window's lift rule counts them as covered (standing.hours())."""
+    return conn.execute(
+        "SELECT product_id,hour FROM not_measured_hours WHERE hour>=%s AND hour<%s ORDER BY 1,2",
+        (start, as_of),
     ).fetchall()
 
 
