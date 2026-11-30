@@ -8,10 +8,11 @@ not measuring. Its countries whose pulses were never opened that hour were "down
 
 - a window without pulse data for a network (none of its pulse runs has requests in it, after
   pulse_no_exit.strip) ends the network's open outage at the window's start, where measuring
-  ended, with end_reason 'not_measured' and no tape event, as verdicts.CLOSE ends one with
-  'too_few_ips'. The next down window opens a new one, with its own pulse_down. A window mostly
-  refused at login (pulse_login) is measured but not judged: the open outage stays as it is
-  (PROXY-AUTH-ALERT-1, unchanged).
+  ended, with end_reason 'not_measured' and no pulse_recovered, as verdicts.CLOSE ends one with
+  'too_few_ips'; the tape gets a neutral pulse_end_not_measured there instead
+  (tape_unmeasured.py, TAPE-NOTMEASURED-1). The next down window opens a new one, with its own
+  pulse_down. A window mostly refused at login (pulse_login) is measured but not judged: the
+  open outage stays as it is (PROXY-AUTH-ALERT-1, unchanged).
 - a network outage opens only in the countries the network was pulsed in by its last pulse
   interval: a pulse batch of a slot in that interval with a run of the network that was not
   failed, skipped or killed (PULSED_SQL). A country whose pulses were not opened in the hour is
@@ -24,6 +25,8 @@ from datetime import datetime
 from typing import Any
 
 import psycopg
+
+from .tape_unmeasured import write_ends
 
 END_REASON = "not_measured"
 
@@ -40,7 +43,7 @@ PULSED_SQL = (
 CLOSE_SQL = (
     "UPDATE outages SET ended_at=greatest(started_at,%(start)s),end_reason=%(reason)s "
     "WHERE source='pulse' AND batch_id IS NULL AND ended_at IS NULL AND started_at<%(start)s "
-    "AND NOT product_id=ANY(%(measured)s::int[]) RETURNING product_id"
+    "AND NOT product_id=ANY(%(measured)s::int[]) RETURNING product_id,outage_id"
 )
 
 
@@ -48,8 +51,10 @@ async def close_unmeasured(
     conn: psycopg.AsyncConnection, start: datetime, stats: dict[int, dict[str, Any]]
 ) -> int:
     """End the open network outages of every network without pulse data in the window (stats:
-    pulse.window_stats) at its start; returns how many networks' outages ended."""
+    pulse.window_stats) at its start, each with its tape end (tape_unmeasured); returns how many
+    networks' outages ended."""
     measured = sorted(product for product, found in stats.items() if found["requests"])
     params = {"start": start, "reason": END_REASON, "measured": measured}
     rows = await (await conn.execute(CLOSE_SQL, params)).fetchall()
+    await write_ends(conn, [row["outage_id"] for row in rows])
     return len({row["product_id"] for row in rows})

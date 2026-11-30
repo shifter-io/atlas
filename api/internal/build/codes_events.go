@@ -38,8 +38,10 @@ func eventCodes() []Code {
 		withParams("pulse_down", "A pulse failed: {errors} of {requests} requests in {windowMinutes} over {regions} regions.",
 			requests, param("errors", "count", ""), param("windowMinutes", "minutes", ""), param("regions", "count", "")),
 		withParams("pulse_recovered", "Pulses succeed again after {durationSeconds}.", duration),
+		withParams("pulse_end_not_measured", "A pulse outage's end was not measured: it was measured down for {durationSeconds}.", duration),
 		withParams("down", "The network is down: {successes} of {requests} requests succeeded.", rate...),
 		withParams("recovered", "The network recovered after {durationSeconds}.", append(append([]CodeParam{}, rate...), duration)...),
+		withParams("end_not_measured", "An outage's end was not measured: it was measured down for {durationSeconds}.", duration),
 		withParams("success_drop", "Success fell: {successes} of {requests} requests succeeded.", rate...),
 		withParams("latency_spike", "Latency spiked to {p50} against a baseline of {baseline}.", requests, successes, p50,
 			param("baseline", "ms", ""), param("value", "ms", "")),
@@ -90,6 +92,10 @@ var eventData = map[string][]string{
 	"new_hosting_asn": {"region", "asn", "name", "usage_type"},
 	"node_offline":    {"region", "provider", "product", "last_heartbeat"},
 	"no_node":         {"region", "provider", "product", "kind", "batches", "countries"},
+
+	// The end of an outage closed as not measured (TAPE-NOTMEASURED-1).
+	"pulse_end_not_measured": {"down_since", "duration_s", "outage_ids"},
+	"end_not_measured":       {"down_since", "duration_s", "outage_ids", "source"},
 }
 
 // codeOnly marks an eventData key kept only when its value is a code.

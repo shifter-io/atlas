@@ -18,18 +18,20 @@ NULL) is the evaluator's own windows' (pulse.py).
 A gateway's "no exit" 404 is no request (NO-EXIT-404-1, no_exit_answers.py): a pulse counts by
 its other requests, and an open per-country pulse outage whose opening pulse had fewer than
 min_requests of them, so detect would not judge it now, is closed at its own start with
-end_reason 'not_measured' and no tape event (close_not_measured()): it adds no downtime.
+end_reason 'not_measured' and no 'recovered' (close_not_measured()): it adds no downtime.
 
 OUTAGE-STALE-1: a network that is no longer tested in a country (its daily test stopped early, so
 its pulses there were never opened again) never gets the pulse that would end its outage there,
 which then counted as downtime for weeks. So an open per-country outage (pulse or census) whose
 network has had no test of the outage's kind in its country for pulse.untested_close_hours
 (default 48, longer than any normal cadence) closes at that network's last test there (never
-before the outage's start) with end_reason 'not_measured' and no tape event (close_untested()):
+before the outage's start) with end_reason 'not_measured' and no 'recovered' (close_untested()):
 the time it was measured down still counts, the untested time after it does not. A test is a
 finished run detect would judge (min_requests once its gateway 404s are left out): a failing one
 keeps the outage open. The rule is the same for every network. scripts/close_untested_outages.py
-applies it, with a CSV and an undo, to the outages open before this rule ran.
+applies it, with a CSV and an undo, to the outages open before this rule ran. Where the tape
+still reads 'down' there, such an end gets a neutral end_not_measured (tape_unmeasured.py,
+TAPE-NOTMEASURED-1).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import psycopg
 
 from .. import no_exit_answers, verdicts
 from ..detect import thresholds
+from .tape_unmeasured import write_ends
 
 SETTLED = timedelta(hours=1)  # detect judges a batch within minutes; this leaves it the first say
 RECENT = timedelta(days=7)  # outages.INCIDENT_TTL: only an end this recent is written
@@ -146,9 +149,12 @@ async def close_stale(conn: psycopg.AsyncConnection, now: datetime) -> int:
 async def close_not_measured(conn: psycopg.AsyncConnection) -> int:
     """Close the open per-country pulse outages opened by a pulse that measured under detect's
     min_requests requests once its gateway "no exit" 404s are left out (module docstring), at
-    their own start; returns how many. Idempotent. Call inside the evaluator's transaction."""
+    their own start, each with its tape end (tape_unmeasured); returns how many. Idempotent.
+    Call inside the evaluator's transaction."""
     params = {"min_requests": int(thresholds()["min_requests"])}
-    return len(await (await conn.execute(UNMEASURED_SQL, params)).fetchall())
+    rows = await (await conn.execute(UNMEASURED_SQL, params)).fetchall()
+    await write_ends(conn, [row["outage_id"] for row in rows])
+    return len(rows)
 
 
 def untested_params(now: datetime, hours: float) -> dict:
@@ -164,14 +170,17 @@ def untested_end(row: dict) -> datetime:
 async def close_untested(conn: psycopg.AsyncConnection, now: datetime, hours: float) -> int:
     """Close the open per-country outages whose network has had no test of their kind in their
     country for `hours` (OUTAGE-STALE-1, module docstring) at its last test there, with
-    end_reason 'not_measured'; returns how many. Idempotent. Call inside the evaluator's
-    transaction, after close_stale (an outage the data says is over ends at its real end)."""
+    end_reason 'not_measured' and its tape end (tape_unmeasured); returns how many. Idempotent.
+    Call inside the evaluator's transaction, after close_stale (an outage the data says is over
+    ends at its real end)."""
     rows = await (await conn.execute(UNTESTED_SQL, untested_params(now, hours))).fetchall()
-    closed = 0
+    closed = []
     for row in rows:
         ended = await conn.execute(UNTESTED_CLOSE_SQL, (untested_end(row), row["outage_id"]))
-        closed += (await ended.fetchone()) is not None
-    return closed
+        if (await ended.fetchone()) is not None:
+            closed.append(row["outage_id"])
+    await write_ends(conn, closed)
+    return len(closed)
 
 
 async def close_ignored(conn: psycopg.AsyncConnection, now: datetime, rule: int) -> int:

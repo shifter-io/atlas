@@ -1,10 +1,11 @@
 """OUTAGE-NOT-MEASURED-1 (#1277): a network outage is never extended by our not measuring.
 
 A window without the network's pulse data ends its open outage there (end_reason
-'not_measured', no tape event), so the silence counts no downtime; another down window keeps it
-open and a healthy one closes it, as before; the next down window after the silence opens a new
-one. A country the network was not pulsed in by its last pulse interval gets no row. A window
-mostly refused at login still leaves the outage as it is (PROXY-AUTH-ALERT-1)."""
+'not_measured', no pulse_recovered; its tape end is test_tape_unmeasured.py's), so the silence
+counts no downtime; another down window keeps it open and a healthy one closes it, as before;
+the next down window after the silence opens a new one. A country the network was not pulsed in
+by its last pulse interval gets no row. A window mostly refused at login still leaves the outage
+as it is (PROXY-AUTH-ALERT-1)."""
 
 from datetime import timedelta
 

@@ -226,8 +226,10 @@ Used in: `* **.tape[].event`, `/v1/events events[].event`
 | `pulse_finished` | `requests` (count), `successes` (count), `p50` (ms), `challenges` (count), `blocks` (count), `previousP50` (ms), `previousSuccesses` (count), `previousRequests` (count) | A pulse test finished: {successes} of {requests} succeeded. |
 | `pulse_down` | `requests` (count), `errors` (count), `windowMinutes` (minutes), `regions` (count) | A pulse failed: {errors} of {requests} requests in {windowMinutes} over {regions} regions. |
 | `pulse_recovered` | `durationSeconds` (seconds) | Pulses succeed again after {durationSeconds}. |
+| `pulse_end_not_measured` | `durationSeconds` (seconds) | A pulse outage's end was not measured: it was measured down for {durationSeconds}. |
 | `down` | `requests` (count), `successes` (count), `p50` (ms) | The network is down: {successes} of {requests} requests succeeded. |
 | `recovered` | `requests` (count), `successes` (count), `p50` (ms), `durationSeconds` (seconds) | The network recovered after {durationSeconds}. |
+| `end_not_measured` | `durationSeconds` (seconds) | An outage's end was not measured: it was measured down for {durationSeconds}. |
 | `success_drop` | `requests` (count), `successes` (count), `p50` (ms) | Success fell: {successes} of {requests} requests succeeded. |
 | `latency_spike` | `requests` (count), `successes` (count), `p50` (ms), `baseline` (ms), `value` (ms) | Latency spiked to {p50} against a baseline of {baseline}. |
 | `latency_rise` | `p50` (ms), `baseline` (ms), `value` (ms) | Latency rose to {p50} against a baseline of {baseline}. |
@@ -773,8 +775,10 @@ marked (code) is read only when its value is a code.
 | `pulse_finished` | `region`, `batch_finished_at`, `requests`, `successes`, `success_rate`, `p50`, `challenges`, `blocks`, `baseline`, `value`, `previous`, `reason`, `status`, `runs_killed`, `unique_ips` |
 | `pulse_down` | `window_start`, `threshold`, `outage_ids`, `window_minutes`, `errors`, `requests`, `regions` |
 | `pulse_recovered` | `down_since`, `duration_s`, `outage_ids` |
+| `pulse_end_not_measured` | `down_since`, `duration_s`, `outage_ids` |
 | `down` | `region`, `batch_finished_at`, `requests`, `successes`, `success_rate`, `p50`, `challenges`, `blocks`, `baseline`, `value`, `since`, `source`, `batch_id` |
 | `recovered` | `region`, `batch_finished_at`, `requests`, `successes`, `success_rate`, `p50`, `challenges`, `blocks`, `baseline`, `value`, `incident`, `source`, `since`, `duration_s`, `outage_batch_id` |
+| `end_not_measured` | `down_since`, `duration_s`, `outage_ids`, `source` |
 | `success_drop` | `region`, `batch_finished_at`, `requests`, `successes`, `success_rate`, `p50`, `challenges`, `blocks`, `baseline`, `value` |
 | `latency_spike` | `region`, `batch_finished_at`, `requests`, `successes`, `success_rate`, `p50`, `challenges`, `blocks`, `baseline`, `value` |
 | `latency_rise` | `p50`, `baseline`, `baseline_source` |
