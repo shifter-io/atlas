@@ -17,9 +17,11 @@ const DayScoreBasis = "card_targets"
 // its kind, with the targets it counted (sorted) and the window it covers.
 type DayScore struct {
 	model.MetricScore
-	Basis       string      `json:"basis"`
-	Targets     []string    `json:"targets"`
-	ScoreWindow ScoreWindow `json:"scoreWindow"`
+	Basis   string   `json:"basis"`
+	Targets []string `json:"targets"`
+	// TargetsScored is how many card targets back the score (PARTIAL-RANK-1).
+	TargetsScored int         `json:"targetsScored"`
+	ScoreWindow   ScoreWindow `json:"scoreWindow"`
 }
 
 // ScoreWindow is the span a day's score was computed over (DAYS-SCORE-1):
@@ -76,7 +78,7 @@ func (a *NetworkAnswer) setDayScores(days []snap.Day, periodEnd string) {
 		}
 		sort.Strings(targets)
 		a.Days[i].SuccessScore = &DayScore{MetricScore: model.MetricScore{Score: o.Score, Rank: o.Rank, RankedOf: o.RankedOf, Status: o.Status},
-			Basis: DayScoreBasis, Targets: targets, ScoreWindow: f.window}
+			Basis: DayScoreBasis, Targets: targets, TargetsScored: len(targets), ScoreWindow: f.window}
 	}
 }
 

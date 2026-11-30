@@ -62,11 +62,24 @@ func env(key, fallback string) string {
 }
 
 type common struct {
-	databaseFile string
+	databaseFile    string
+	scoreMinTargets int
 }
 
 func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.databaseFile, "database-file", os.Getenv("SITEAPI_DATABASE_FILE"), "framework credentials TOML with a [postgres] section (default: .secrets/database.toml in the repository root); DATABASE_URL wins")
+	fs.IntVar(&c.scoreMinTargets, "score-min-targets", build.DefaultScoreMinTargets,
+		"card targets a success score (a range's or a day's) needs to be ranked; one from fewer is shown as partial, unranked (PARTIAL-RANK-1)")
+}
+
+// scoreRule sets the build's partial success score rule from the flags; it
+// fails when the minimum is under 1.
+func (c *common) scoreRule() error {
+	if c.scoreMinTargets < 1 {
+		return fmt.Errorf("score-min-targets: %d, want at least 1", c.scoreMinTargets)
+	}
+	build.ScoreMinTargets = c.scoreMinTargets
+	return nil
 }
 
 func (c *common) dsn() (string, error) {
@@ -201,6 +214,9 @@ func serve(args []string) error {
 		return err
 	}
 	if err := f.limits(); err != nil {
+		return err
+	}
+	if err := f.scoreRule(); err != nil {
 		return err
 	}
 	cdnTTL, cdnTag, err := f.cdn()
@@ -376,6 +392,9 @@ func dump(args []string) error {
 // buildFromDatabase loads the inputs from the database c names, read-only,
 // and builds every answer from them.
 func buildFromDatabase(c common) (*build.Result, error) {
+	if err := c.scoreRule(); err != nil {
+		return nil, err
+	}
 	dsn, err := c.dsn()
 	if err != nil {
 		return nil, err

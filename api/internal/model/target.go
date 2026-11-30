@@ -134,11 +134,15 @@ type OverallScore struct {
 // distance scores, shifted so the best network reads 10, Targets each one's
 // score and Weights 1 each, ranked
 // among the networks of its kind. Status is "ranked", "partial_targets" (a
-// card target without a try left out) or "no_ranked_targets".
+// card target without a try left out), "partial" (too few targets to rank,
+// PARTIAL-RANK-1) or "no_ranked_targets".
 type SuccessScore struct {
 	MetricScore
 	Targets map[string]Num `json:"targets"`
 	Weights map[string]Num `json:"weights"`
+	// TargetsScored is how many card targets the score is computed from
+	// (PARTIAL-RANK-1): fewer than the build's minimum makes it partial.
+	TargetsScored int `json:"targetsScored"`
 }
 
 // BrowserOverall is a network's overall browser score for one engine.

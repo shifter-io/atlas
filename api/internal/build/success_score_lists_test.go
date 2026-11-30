@@ -43,9 +43,9 @@ func TestDayScoresAreTheNetworksDaysFromTheirCardTargets(t *testing.T) {
 	}
 	a.setRangeScores(&sp)
 	want := []string{
-		`{"score":7,"rank":5,"rankedOf":18,"status":"partial_targets","basis":"card_targets","targets":["generic_http","linkedin_public"],` +
+		`{"score":7,"rank":5,"rankedOf":18,"status":"partial_targets","basis":"card_targets","targets":["generic_http","linkedin_public"],"targetsScored":2,` +
 			`"scoreWindow":{"start":"2026-11-08T04:00:00.000Z","end":"2026-11-09T04:00:00.000Z"}}`,
-		`{"score":null,"rank":null,"rankedOf":null,"status":"no_ranked_targets","basis":"card_targets","targets":[],` +
+		`{"score":null,"rank":null,"rankedOf":null,"status":"no_ranked_targets","basis":"card_targets","targets":[],"targetsScored":0,` +
 			`"scoreWindow":{"start":"2026-11-09T04:00:00.000Z","end":"2026-11-10T04:00:00.000Z"}}`,
 		`null`, `null`,
 	}

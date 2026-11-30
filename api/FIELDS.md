@@ -1124,14 +1124,37 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   `partial_targets` (the missing targets are the card targets not in
   `targets`). `rank` and `rankedOf` place the score among the networks of the
   kind with one (ties share the average place); `status` is `ranked`,
-  `partial_targets` (ranked too), or `no_ranked_targets` (null `score`,
-  `rank`, `rankedOf`) without a try on any card target in the range. Display
+  `partial_targets` (ranked too), `partial` (below), or `no_ranked_targets`
+  (null `score`, `rank`, `rankedOf`) without a try on any card target in the
+  range. `targetsScored` is how many card targets back the score (the size of
+  `targets`; also on `challengeScore`, its targets). Display
   only: the Index Score's reliability reads each target's time-slot success
   rate, never this. Six of the eight targets are browser targets (75% of the
   weight) measured with a few hundred tries a network a week, so the score
   moves more from day to day than a plain-web score. The all-networks answer
   has none (null). Until 2026-11-19 (SUCCESS-DAILY-DISTANCE-1, #1229) it was
   the daily country tests' `generic_http` alone.
+- **A partial score (PARTIAL-RANK-1).** A range's or a day's `successScore`
+  computed from fewer card targets than a ranked score needs (siteapi's
+  `--score-min-targets`, default 8: all of them) is partial: `status`
+  `partial`, `rank` and `rankedOf` null, its `score` shown. It is not ranked
+  and is not the best its kind's scores are shifted to: in a kind's range (or
+  day) holding a partial score, the full scores are shifted so the best of
+  them reads 10 and ranked among themselves (ties share the average place),
+  their gaps and `successScoreDelta` unchanged; a partial score moves by the
+  same offset, never above 10. A network paused for most of a day, with only
+  2 targets tried, so no longer reads 10, rank 1, above the networks measured
+  on all 8. The rest of the range or day is as before: a kind with no partial
+  score is served exactly as the calculation scored it. Held ranges, and the
+  days of a network whose 30d range is held, keep their stored values. This
+  is the API's stand-in for the calculation's rule: the partial network's
+  tries still count in each target's best rate, so a full network's target
+  scores (and so its score) can sit a little lower than they would without
+  it, when the partial network had the best rate on that target. The exact
+  rule (a partial network out of the targets' bests, the shift and the rank)
+  is a calculation change, planned with the next full recount. The chart's
+  and sparklines' points (`success_score` {score, status}) carry no target
+  count and keep the calculation's values.
 - **A place row's score**, `successScore = {score, rank, rankedOf, status}` on
   the rows of `/v1/places/{region|city}/{key}`: computed by the API,
   as `latencyRank` is, ranking the networks of the same kind at the place on
@@ -1293,7 +1316,7 @@ removed % field to the score that replaces it.
 | `/v1/networks/{slug}/chart` `success[].v` (every point, 288 for 24h) | `success[].score`, `success[].status` on each point: the network's rank-based score among the networks of its kind with a point at that time, as `/v1/rankings` `successScoreSpark` (every point since #1301), 2 decimals; null `score` with its `status` where the point has no data. The all-networks chart's fleet points have neither key (no per-network points to rank). Since SUCCESS-POINTS-1 (#1301) each point is the calculator's point score, the window's Success x/10 rule over the card target tries of the trailing window ending at that hour or day (SUCCESS-ALL-8-1). | live |
 | `networks[].successDeltaPts`, `stats.<r>.successDeltaPts`, `profile.performance.successRateDelta24h` / `successRateDelta30d` | `successScoreDelta` (same places): score now minus the previous build's score for the same range | live |
 | `/v1/networks/{slug}` `network.successRate`, `ranges.<r>.successRate`, `stats.<r>.successRate`, `profile.performance.successRate` | `.successScore` (same places), `profile.successScore` | live |
-| `days[].successRate` (daily series) | `days[].successScore` {score, rank, rankedOf, status, basis, targets, scoreWindow}: per day, the network's success score from that day's card target tries, the window `successScore`'s rule on that day (`basis` `"card_targets"`, "Days' scores" below) | live |
+| `days[].successRate` (daily series) | `days[].successScore` {score, rank, rankedOf, status, basis, targets, targetsScored, scoreWindow}: per day, the network's success score from that day's card target tries, the window `successScore`'s rule on that day (`basis` `"card_targets"`, "Days' scores" below) | live |
 | place lists' `successRate` (`/v1/networks/{slug}/places?dimension=country\|region\|city\|asn`, `ranges.<r>.countries[]`) | `successScore` {score, rank, rankedOf, status} per row: the network's rank among the networks of its kind at that place (as `/v1/places/{dim}/{key}` rows) | live |
 | `/v1/places/{dim}/{key}` rows' `successRate` | `successScore` | live |
 | `/v1/networks/{slug}` `stats.<r>.alternative.successRate` | `alternative.successScore` {score, rank, rankedOf, status}: the alternative network's own score in the range (its ranking row's) | live |
@@ -1351,7 +1374,7 @@ dataset file's `lists`, each place row ends with its score, status first:
 `["ranked", score, rank, rankedOf]` or `[status]`.
 
 **Days' scores (DAY-SCORE-1, #916).** Each `days[]` row's `successScore` =
-`{score, rank, rankedOf, status, basis: "card_targets", targets, scoreWindow}` is the same
+`{score, rank, rankedOf, status, basis: "card_targets", targets, targetsScored, scoreWindow}` is the same
 score as the window's `successScore` ("Success scores" above), computed by the
 calculation on that day (the day's card target tries as a 24h range's, its
 browser targets over the 7 days ending at the day's end; the best network of
@@ -1380,7 +1403,12 @@ before it and count there too: a sum over `days[]` counts such a test twice.
 - *`targets`* lists the targets the day counted, sorted (`status`
   `partial_targets` when a card target had no try; none on a day without any
   try: then `score`, `rank` and `rankedOf` are null and `status` is
-  `no_ranked_targets`).
+  `no_ranked_targets`); `targetsScored` is how many.
+- *Partial*: a day scored on fewer card targets than a ranked score needs (8
+  by default) has `status` `partial`, `rank` and `rankedOf` null, and sets
+  no best: the kind's full days that day are shifted and ranked without it
+  ("A partial score" above), so the last day and the 24h `successScore`
+  agree.
 - *Null*: the all-networks answer's days (`not_applicable`), and a day the
   snapshot has no score for (a build from before #916).
 
