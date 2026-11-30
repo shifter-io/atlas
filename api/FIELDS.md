@@ -1171,13 +1171,14 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   the daily country tests' `generic_http` alone.
 - **A partial score (PARTIAL-RANK-1).** A range's or a day's `successScore`
   computed from fewer card targets than a ranked score needs (siteapi's
-  `--score-min-targets`, default 8: all of them) is partial: `status`
+  `--score-min-targets`, default 8: all of them), and from fewer than the
+  most any network of its kind has in that range or day, is partial: `status`
   `partial`, `rank` and `rankedOf` null, its `score` shown. It is not ranked
   and is not the best its kind's scores are shifted to: in a kind's range (or
   day) holding a partial score, the full scores are shifted so the best of
   them reads 10 and ranked among themselves (ties share the average place),
   their gaps and `successScoreDelta` unchanged; a partial score moves by the
-  same offset, never above 10. A network paused for most of a day, with only
+  same offset, never above 10, its `successScoreDelta` kept. A network paused for most of a day, with only
   2 targets tried, so no longer reads 10, rank 1, above the networks measured
   on all 8. The rest of the range or day is as before: a kind with no partial
   score is served exactly as the calculation scored it. Held ranges, and the
@@ -1440,7 +1441,7 @@ before it and count there too: a sum over `days[]` counts such a test twice.
   try: then `score`, `rank` and `rankedOf` are null and `status` is
   `no_ranked_targets`); `targetsScored` is how many.
 - *Partial*: a day scored on fewer card targets than a ranked score needs (8
-  by default) has `status` `partial`, `rank` and `rankedOf` null, and sets
+  by default) and than another network of its kind that day has `status` `partial`, `rank` and `rankedOf` null, and sets
   no best: the kind's full days that day are shifted and ranked without it
   ("A partial score" above), so the last day and the 24h `successScore`
   agree.

@@ -7,8 +7,9 @@ import (
 )
 
 // Partial success scores (PARTIAL-RANK-1). A success overall (a window's or
-// a day's) computed from fewer card targets than ScoreMinTargets is partial:
-// status "partial", rank and rankedOf null, and it is in no group's best.
+// a day's) computed from fewer card targets than ScoreMinTargets, and than
+// the most any score of its group has, is partial: status "partial", rank
+// and rankedOf null, and it is in no group's best.
 // The calculation ranks it with the full scores and lets it set its group's
 // best (calculated/target_scores.py success_overall()), so a day with 2
 // targets could read 10, rank 1 of 18. This is a serving-level stand-in for
@@ -68,11 +69,19 @@ func rankPartialScores(s *snap.Snapshot, minTargets int) {
 	}
 }
 
-// rankPartialGroup applies the partial rule to one group's scored overalls.
+// rankPartialGroup applies the partial rule to one group's scored overalls. A
+// score needs minTargets targets, or the most any of the group has when
+// fewer: a target no network was tried on (a kind without it, or a day it
+// was left out for all) makes no score partial.
 func rankPartialGroup(g []*snap.SuccessOverall, minTargets int) {
+	need := 0
+	for _, o := range g {
+		need = max(need, len(o.Targets))
+	}
+	need = min(need, minTargets)
 	var full, partial []*snap.SuccessOverall
 	for _, o := range g {
-		if len(o.Targets) < minTargets {
+		if len(o.Targets) < need {
 			partial = append(partial, o)
 		} else {
 			full = append(full, o)
@@ -91,9 +100,9 @@ func rankPartialGroup(g []*snap.SuccessOverall, minTargets int) {
 	values := make([]float64, len(full))
 	for i, o := range full {
 		if o.Score == top {
-			o.Score = bestShownScore // exactly 10, never 9.999… from the addition
+			moveScore(o, bestShownScore) // exactly 10, never 9.999… from the addition
 		} else {
-			o.Score += Num(offset)
+			moveScore(o, o.Score+Num(offset))
 		}
 		values[i] = o.Score.F()
 	}
@@ -101,12 +110,17 @@ func rankPartialGroup(g []*snap.SuccessOverall, minTargets int) {
 		full[i].Rank, full[i].RankedOf = Num(rank), Num(len(full))
 	}
 	for _, o := range partial {
-		o.Score = Num(math.Min(bestShownScore, o.Score.F()+offset))
+		moveScore(o, Num(math.Min(bestShownScore, o.Score.F()+offset)))
 		o.Rank, o.RankedOf, o.Status = nan, nan, scorePartial
 	}
-	for _, o := range g {
-		if o.PreviousScore.OK() {
-			o.PreviousScore += Num(offset)
-		}
+}
+
+// moveScore sets o's score to v and moves its previous score as far, so its
+// delta stays the measured change (a partial score held at 10 moves less
+// than its group's offset).
+func moveScore(o *snap.SuccessOverall, v Num) {
+	if o.PreviousScore.OK() {
+		o.PreviousScore += v - o.Score
 	}
+	o.Score = v
 }

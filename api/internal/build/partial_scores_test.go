@@ -54,33 +54,37 @@ func TestAPartialScoreIsNotRankedAndSetsNoBest(t *testing.T) {
 			}
 		}
 	}
-	w1 := s.Products[1].Windows["24h"].SuccessOverall
-	if !near(scoreDelta(w1.Score, w1.PreviousScore), 0.5) {
-		t.Errorf("delta %v, want the measured 0.5", scoreDelta(w1.Score, w1.PreviousScore))
+	for i := range 2 { // a full score moved by the offset, a partial one held at 10: both keep 0.5
+		o := s.Products[i].Windows["24h"].SuccessOverall
+		if !near(scoreDelta(o.Score, o.PreviousScore), 0.5) {
+			t.Errorf("network %d delta %v, want the measured 0.5", i, scoreDelta(o.Score, o.PreviousScore))
+		}
 	}
 	if got := successScore(s.Products[0].Windows["24h"]); got.TargetsScored != 2 || got.Status != scorePartial {
 		t.Errorf("served %+v, want 2 targets scored, partial", got)
 	}
 }
 
-// A partial score below the best full one keeps its distance to it; with no
-// full score in the group nothing is shifted and nothing ranked; the minimum
-// is the flag's.
+// A partial score below the best full one keeps its distance to it; when no
+// score of the group has 8 targets the most any has is the minimum (a
+// target left out for every network makes no score partial); the minimum is
+// the flag's.
 func TestAPartialScoreMovesWithTheFullOnes(t *testing.T) {
 	t.Parallel()
 	s := &snap.Snapshot{Products: []snap.Product{partialNetwork(7, 8, 3, nan), partialNetwork(8, 10, 1, nan), partialNetwork(8, 9, 2, nan)}}
-	alone := &snap.Snapshot{Products: []snap.Product{partialNetwork(3, 10, 1, nan), partialNetwork(2, 7, 2, nan)}}
+	fewer := &snap.Snapshot{Products: []snap.Product{partialNetwork(2, 10, 1, nan), partialNetwork(6, 9, 2, nan), partialNetwork(6, 8, 3, nan)}}
 	rankPartialScores(s, DefaultScoreMinTargets)
-	rankPartialScores(alone, DefaultScoreMinTargets)
+	rankPartialScores(fewer, DefaultScoreMinTargets)
 	if o := s.Products[0].Days[0].SuccessOverall; o.Score != 8 || o.Status != scorePartial || o.Rank.OK() {
 		t.Errorf("7 of 8 targets: %+v, want 8 unranked partial", o)
 	}
 	if o := s.Products[2].Days[0].SuccessOverall; o.Score != 9 || o.Rank != 2 || o.RankedOf != 2 {
 		t.Errorf("a full day %+v, want 9, rank 2 of 2", o)
 	}
-	for i, p := range alone.Products {
-		if o := p.Days[0].SuccessOverall; o.Score != []Num{10, 7}[i] || o.Status != scorePartial || o.RankedOf.OK() {
-			t.Errorf("partial-only group %d: %+v, want its score, unranked", i, o)
+	for i, p := range fewer.Products { // no network had 8 targets: 6 is the most, so 6 are full
+		o, want := p.Days[0].SuccessOverall, [][2]Num{{10, nan}, {10, 1}, {9, 2}}[i]
+		if o.Score != want[0] || fmt.Sprint(o.Rank) != fmt.Sprint(want[1]) || (i == 0) != (o.Status == scorePartial) {
+			t.Errorf("a group whose most is 6 targets, network %d: %+v, want %v", i, o, want)
 		}
 	}
 	lower := &snap.Snapshot{Products: []snap.Product{partialNetwork(7, 6, 3, nan), partialNetwork(8, 8, 1, nan)}}
