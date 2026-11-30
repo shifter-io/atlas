@@ -17,7 +17,7 @@ func poolContext(month, day snap.Window) *Context {
 	for id, w := range map[string]snap.Window{"30d": month, "24h": day} {
 		end := snap.Ms(w.Period.End)
 		age := func(at string) Num { return Num((end - snap.Ms(at)) / 60000) }
-		stats[id] = &WindowStats{SuccessDeltaPts: nan, LatencyDeltaPct: nan, Pool: ipPoints(w, id, w.Series, age)}
+		stats[id] = &WindowStats{SuccessDeltaPts: nan, LatencyDeltaPct: nan, Pool: ipPoints(w, w, id, w.Series, age)}
 	}
 	sp := &snap.Product{ID: "alpha-res", Windows: map[string]snap.Window{"30d": month, "24h": day}}
 	p := &model.Provider{Slug: "alpha", Name: "Alpha Net", Source: model.SourceMeasured, PrimaryKind: "residential"}

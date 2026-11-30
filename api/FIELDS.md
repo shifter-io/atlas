@@ -2217,11 +2217,16 @@ SERIES-HOURLY-DAILY-1, #1311):
   newest is the last whole hour; an hour without an estimate has no point (never 0). Without
   released hours (census-pulse groups): the measured distinct IPs of each UTC hour, null where
   it has no requests.
-- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC), not cumulative and not rolling: the
-  group's distinct exit IPs measured in that day (an IP seen on two days counts in both) × the
+- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC) in both, not cumulative and not
+  rolling (the 7d buckets are UTC days too, not 24 hours ending at the as-of): the group's
+  distinct exit IPs measured in that day (an IP seen on two days counts in both) × the **30d**
   window's breakdown scale (its estimate ÷ its measured IPs, "IP numbers from the hour
-  formula"), null for a day without requests (before the data starts too); the newest is
-  today, unfinished.
+  formula"), in the 7d chart too, so a day has the same value in both charts and in the
+  network answer's `days[]` (CHART-DAYS-1, #1441: the 7d chart took the 7d window's own scale,
+  which differs per window, and read about 0.89 of the 30d chart's day for one network on 30 Nov
+  2026). Null for a day without requests (before the data starts too); the newest is today,
+  unfinished. A 7d point is not on the scale of `stats.7d.uniqueIps`, the 7d window's own
+  estimate (each IP once over the 7 days).
 - The chart answer's `poolPartialFirst` and `poolPartialLast` mark these ends ("Partial first
   and last points" below). `/v1/networks/all/chart` `pool` is the every-group fleet's measured
   distinct IPs of each UTC hour or day (each IP once), hours and days without requests left out:

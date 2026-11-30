@@ -111,15 +111,19 @@ func hoursOf(w snap.Window) []releasedHour {
 	return out
 }
 
-// dayIps is, for window w, the IPs of a daily series row: its measured IPs
-// scaled like a place row's.
-func dayIps(w snap.Window, r snap.SeriesRow) Num { return scaledIps(w, r.UniqueIps) }
+// dayIps is the IPs of a daily series row: its measured IPs scaled like a
+// place row's by the breakdown scale of window days. A UTC day's chart point
+// takes the product's 30d window's scale in every range (CHART-DAYS-1, #1441):
+// each window's scale is its own estimated ÷ measured unique IPs, so the 7d
+// window's scaled the same measured day by a different factor (about 0.89 of
+// the 30d chart's for one network).
+func dayIps(days snap.Window, r snap.SeriesRow) Num { return scaledIps(days, r.UniqueIps) }
 
 // ipPoints is window w's IP chart over its series rows (age gives a point's
 // T from a stamp): in the 24h range one point per released hour when the
-// window has them, else one point per row, a daily row's IPs by dayIps. A
-// window with no run has no point.
-func ipPoints(w snap.Window, rangeID string, rows []snap.SeriesRow, age func(string) Num) []model.SeriesPoint {
+// window has them, else one point per row, a daily row's IPs by dayIps under
+// window days (the product's 30d window). A window with no run has no point.
+func ipPoints(w, days snap.Window, rangeID string, rows []snap.SeriesRow, age func(string) Num) []model.SeriesPoint {
 	out := []model.SeriesPoint{}
 	if !ranIn(w) {
 		return out
@@ -137,7 +141,7 @@ func ipPoints(w snap.Window, rangeID string, rows []snap.SeriesRow, age func(str
 		return out
 	}
 	for _, r := range rows {
-		out = append(out, model.SeriesPoint{T: age(r.At), V: dayIps(w, r)})
+		out = append(out, model.SeriesPoint{T: age(r.At), V: dayIps(days, r)})
 	}
 	return out
 }

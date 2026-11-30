@@ -129,8 +129,8 @@ func providerSeries(w, day snap.Window, ref float64) model.ProviderSeries {
 	return model.ProviderSeries{
 		Success24h: seriesPoints(day, ref, success), Success30d: seriesPoints(w, ref, success), Latency24h: lat24,
 		Latency30d:    seriesPoints(w, ref, func(r snap.SeriesRow) Num { return seriesLatency(w, r).P50 }),
-		UniqueIps24h:  ipPoints(day, "24h", completedRows(day), age),
-		UniqueIps30d:  ipPoints(w, "30d", completedRows(w), age),
+		UniqueIps24h:  ipPoints(day, w, "24h", completedRows(day), age),
+		UniqueIps30d:  ipPoints(w, w, "30d", completedRows(w), age),
 		PricePerGb90d: []model.SeriesPoint{},
 	}
 }
