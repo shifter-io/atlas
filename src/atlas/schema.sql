@@ -485,3 +485,14 @@ CREATE TABLE IF NOT EXISTS country_verdicts (
 CREATE TABLE IF NOT EXISTS settings (
  key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- Hours an operator removed as not measured (schema v23, FREEZE-FAULT-1): a correction that removes
+-- a network's runs, outages or events because they measured our own setup, not the network,
+-- records each UTC hour it removed (scripts/db/not-measured-hours.sql). The data are gone, so this
+-- row is what remains of the hour: a held window's lift rule counts it as covered
+-- (calculated/standing.py). One row per product and hour, with why it was removed.
+CREATE TABLE IF NOT EXISTS not_measured_hours (
+ product_id integer NOT NULL REFERENCES products(product_id),
+ hour timestamptz NOT NULL CHECK(extract(epoch FROM hour)::bigint % 3600 = 0),
+ reason text NOT NULL CHECK(reason <> ''), recorded_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(product_id,hour)
+);

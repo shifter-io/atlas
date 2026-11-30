@@ -1310,7 +1310,7 @@ removed % field to the score that replaces it.
 | `/v1/networks/{slug}/chart` `success[].v` (every point, 288 for 24h) | `success[].score`, `success[].status` on each point: the network's rank-based score among the networks of its kind with a point at that time, as `/v1/rankings` `successScoreSpark` (every point since #1301), 2 decimals; null `score` with its `status` where the point has no data. The all-networks chart's fleet points have neither key (no per-network points to rank). Since SUCCESS-POINTS-1 (#1301) each point is the calculator's point score, the window's Success x/10 rule over the card target tries of the trailing window ending at that hour or day (SUCCESS-ALL-8-1). | live |
 | `networks[].successDeltaPts`, `stats.<r>.successDeltaPts`, `profile.performance.successRateDelta24h` / `successRateDelta30d` | `successScoreDelta` (same places): score now minus the previous build's score for the same range | live |
 | `/v1/networks/{slug}` `network.successRate`, `ranges.<r>.successRate`, `stats.<r>.successRate`, `profile.performance.successRate` | `.successScore` (same places), `profile.successScore` | live |
-| `days[].successRate` (daily series) | `days[].successScore` {score, rank, rankedOf, status, basis, targets}: per day, the network's success score from that day's card target tries, the window `successScore`'s rule on that day (`basis` `"card_targets"`, "Days' scores" below) | live |
+| `days[].successRate` (daily series) | `days[].successScore` {score, rank, rankedOf, status, basis, targets, scoreWindow}: per day, the network's success score from that day's card target tries, the window `successScore`'s rule on that day (`basis` `"card_targets"`, "Days' scores" below) | live |
 | place lists' `successRate` (`/v1/networks/{slug}/places?dimension=country\|region\|city\|asn`, `ranges.<r>.countries[]`) | `successScore` {score, rank, rankedOf, status} per row: the network's rank among the networks of its kind at that place (as `/v1/places/{dim}/{key}` rows) | live |
 | `/v1/places/{dim}/{key}` rows' `successRate` | `successScore` | live |
 | `/v1/networks/{slug}` `stats.<r>.alternative.successRate` | `alternative.successScore` {score, rank, rankedOf, status}: the alternative network's own score in the range (its ranking row's) | live |
@@ -1368,14 +1368,26 @@ dataset file's `lists`, each place row ends with its score, status first:
 `["ranked", score, rank, rankedOf]` or `[status]`.
 
 **Days' scores (DAY-SCORE-1, #916).** Each `days[]` row's `successScore` =
-`{score, rank, rankedOf, status, basis: "card_targets", targets}` is the same
+`{score, rank, rankedOf, status, basis: "card_targets", targets, scoreWindow}` is the same
 score as the window's `successScore` ("Success scores" above), computed by the
 calculation on that day (the day's card target tries as a 24h range's, its
 browser targets over the 7 days ending at the day's end; the best network of
 the kind that day reads 10): the snapshot network's
-`days[].success_overall`. A day is a slice of the 30d window a day apart from
-its start, as its series points, so the last day is the 24h window's span and
-its score is the 24h `successScore`. The last day also holds the daily tests the
+`days[].success_overall`. The calculation's day is not the row's calendar day
+(DAYS-SCORE-1): it is a 24-hour slice of the 30d window counted from the
+window's start, so it starts at the build's time of day (builds run every
+hour), and the last day is the 24h window's span: its score is the 24h
+`successScore`. `scoreWindow` `{start, end}` (ISO times) is that slice, and the
+score is filed under the UTC date that holds most of it (the date of its
+middle): at an 18:10 build the slice from 26 Nov 18:10 to 27 Nov 18:10 is the
+27 Nov row's, and at a 06:10 build the slice from 26 Nov 06:10 to 27 Nov 06:10
+is the 26 Nov row's. The row's `requests`, `successes`, `ipsSum` and
+`uniqueIps` are the calendar day's, so they and the score overlap by 12 to 24
+hours, not exactly: read `scoreWindow` for the score's own span. The score of
+the 30d window's first slice can fall on a date before the table's first row,
+and is then not served; today's row is the 24h score once the build is past
+12:00 UTC and has none before. A held 30d range's days are filed the same
+way by their own slices, which end at its frozen end. The last day also holds the daily tests the
 24h range reaches back to (COUNTRIES-24H-SPAN-1, #1278), which started on the day
 before it and count there too: a sum over `days[]` counts such a test twice.
 - *Per day and network*, each card target's success by tries that day,
