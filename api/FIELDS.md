@@ -648,6 +648,23 @@ ISO code; UNREAD-TEXT-1, #977), so the charts shade real outages.
 For a v1 snapshot `incidentCount` and `downtimeMinutes` are null and `bands` is
 empty.
 
+**Capped incident lists** (CAP-INCIDENTS-1). The snapshot lists only the newest 50
+outages overlapping the 30d window (`profile.incidents[]`), so in a window that reaches
+back past the oldest listed one, older outages are missing from the list.
+`incidentsTruncated` (`true`/`false`, every `stats.<r>` and its copies) is `true` when
+the list is at its cap of 50 and its oldest outage started inside the window; then
+`incidentCount` counts the listed outages only (at least that many happened), and
+`incidentsTotal` is null with `not_published`. Otherwise `incidentsTotal` equals
+`incidentCount`, the window's total. It is null with `no_evidence` where `incidentCount` is
+(a v1 snapshot). The exact total of a truncated window needs the snapshot to publish it,
+a calculator change left for the next planned recount; until then no answer has it.
+In a truncated window the chart's `bands` also cover the part older than the oldest
+listed outage: one band per run of adjacent series points (UTC hours for 24h, days
+otherwise) whose `availability` is under 1, from the point's start to the next point's,
+cut at the window's start and at the oldest listed outage's start; such a band has
+`severity` `major` and `country` null (a point holds every country's outage time). The
+window's partial oldest hour or day has no series point, so no band covers it.
+
 ### uptimePct and downtimeMinutes
 
 The two figures of a window (`stats.<range>`, `/v1/rankings` rows, `performance.uptimePct`
@@ -2293,11 +2310,19 @@ SERIES-HOURLY-DAILY-1, #1311):
   newest is the last whole hour; an hour without an estimate has no point (never 0). Without
   released hours (census-pulse groups): the measured distinct IPs of each UTC hour, null where
   it has no requests.
-- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC), not cumulative and not rolling: the
-  group's distinct exit IPs measured in that day (an IP seen on two days counts in both) × the
+- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC) in both, not cumulative and not
+  rolling (the 7d buckets are UTC days too, not 24 hours ending at the as-of): the group's
+  distinct exit IPs measured in that day (an IP seen on two days counts in both) × the **30d**
   window's breakdown scale (its estimate ÷ its measured IPs, "IP numbers from the hour
-  formula"), null for a day without requests (before the data starts too); the newest is
-  today, unfinished.
+  formula"), in the 7d chart too, so a day has the same value in both charts, in the network
+  answer's `days[]` and in the 7d and 30d changelog `pool` entries (CHART-DAYS-1, #1441: the 7d
+  chart took the 7d window's own scale, which differs per window, and read about 0.89 of the
+  30d chart's day for one network on 30 Nov 2026). A held window (`measurementState.status`
+  `frozen` or `stopped`) keeps its own window's scale, as before: its series are kept from
+  before the stop while its estimate, and so its scale, is the current build's. Null for a day
+  without requests (before the data starts too); the newest is today, unfinished. A 7d point is
+  not on the scale of `stats.7d.uniqueIps`, the 7d window's own estimate (each IP once over the
+  7 days).
 - The chart answer's `poolPartialFirst` and `poolPartialLast` mark these ends ("Partial first
   and last points" below). `/v1/networks/all/chart` `pool` is the every-group fleet's measured
   distinct IPs of each UTC hour or day (each IP once), hours and days without requests left out:
@@ -2346,7 +2371,7 @@ not served for that window (contract K8, owner decision Q6).
 | A window's unique IPs: provider `pool.uniqueIps24h`/`uniqueIps30d`, window statistics `uniqueIps`, network totals `uniqueIps` and `ipsSum`, the unique-IP tile and its rank, the dataset totals built from them | `unique_ips.value` |
 | A place or breakdown row's IPs: `geo[].ips` (and its share), `asns[].ips` (and its share), window statistics `datacenterIps` (and `ranges.<r>`, rankings and home rows), network and country place rows `ipsSum` (country, region, city, ASN), their ranks, `/v1/countries` `ipsSum` | the measured row's IPs × `breakdown_scale` |
 | The 24h IP chart (`series.uniqueIps24h`, chart and window `pool`) | one point per released hour (`series[]`, `t` from the hour's start) |
-| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour) |
+| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour); the scale is the 30d window's in both ranges, a held window's its own (CHART-DAYS-1, #1441: one value per UTC day) |
 
 A test's figure is a whole day's unique IPs, so a 24h window counts each
 requested country once: its most recent daily test with a released hour in

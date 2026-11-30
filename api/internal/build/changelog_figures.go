@@ -38,7 +38,7 @@ func windowEntries(e *entry, c *Context, rangeID string) []ChangeEntry {
 		return measuredChange(e, kind, "chg-"+id+"-"+e.P.Slug, age)
 	}
 	out = append(out, performanceEntries(base, ws)...)
-	out = append(out, poolEntries(base, w, rangeID)...)
+	out = append(out, poolEntries(base, w, dayWindow(sp, w), rangeID)...)
 	return append(out, recentEntries(base, sp, rangeID)...)
 }
 
@@ -66,9 +66,10 @@ func performanceEntries(base entryBase, ws *WindowStats) []ChangeEntry {
 	return out
 }
 
-// poolEntries is a range's pool move, from complete sides only (poolChange).
-func poolEntries(base entryBase, w snap.Window, rangeID string) []ChangeEntry {
-	d, edges, at := poolChange(w, rangeID)
+// poolEntries is a range's pool move, from complete sides only (poolChange);
+// its days are scaled by window days (dayWindow), as the range's chart.
+func poolEntries(base entryBase, w, days snap.Window, rangeID string) []ChangeEntry {
+	d, edges, at := poolChange(w, days, rangeID)
 	if math.IsNaN(d) || math.Abs(d) < PoolChangePct {
 		return []ChangeEntry{}
 	}
