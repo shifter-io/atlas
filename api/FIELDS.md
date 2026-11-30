@@ -1597,9 +1597,20 @@ wherever its `data` has one (a release's `day` and `hour`, an audit's `hour`; #9
 | `new_hosting_asn` | audit | `{asn}` | the IPs on that ASN (raw `ips`) | null today: the raw data holds no IP count |
 | `pulse_down` | pulse | `{errors, windowMinutes, regions}` | null (the text reads "Down") | |
 | `pulse_recovered` | pulse | `{durationSeconds}` | null (the text reads "Recovered") | |
+| `pulse_end_not_measured` | pulse | `{durationSeconds}` | null (the text reads "Not measured") | The end of a network outage closed as not measured (TAPE-NOTMEASURED-1, below): `durationSeconds` is the time it was measured down |
+| `end_not_measured` | incident | `{durationSeconds}` | null (the text reads "Not measured") | The same for a per-country outage, with its `country` and `region` |
 | `latency_rise` | incident | | p50 in ms | both ms (`baseline` the daily test's p50) |
 | `census_finished` | census | `{durationSeconds}` | the unique IPs | |
 | `census_started`, `census_retry`, `census_skipped`, `node_offline`, `no_node`, any other kind | | | null | no numbers: the 8 keys, all null |
+
+**An outage closed as not measured (TAPE-NOTMEASURED-1).** An outage the framework closes as
+not measured (its network was not measured any more: a pulse window without its data, or a
+country no longer tested) has no `pulse_recovered` or `recovered`: nothing was measured to
+recover. Its end is a row of its own at the time it ended: `pulse_end_not_measured` after a
+`pulse_down`, `end_not_measured` (with `country` and `region`) after a `down` no `recovered`
+follows. Both are neutral (`signal` 0, `severity` `info`) and claim no recovery; `durationSeconds`
+is the time the outage was measured down. The ends of outages closed before 2026-12 are written
+only by an operator backfill (`scripts/tape_end_not_measured.py`).
 
 `title`, `detail` and `value` were removed on 2026-11-13 (prose). The text left
 is names (`providerName`,

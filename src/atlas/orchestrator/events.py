@@ -35,26 +35,31 @@ class EventRow:
     data: dict[str, Any] | None = None
 
 
+INSERT_SQL = (
+    "INSERT INTO test_events(at,kind,batch_id,product_id,country_code,target_id,"
+    "region_id,signal,severity,data) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+    "RETURNING event_id"
+)
+
+
+def columns(event: EventRow) -> tuple:
+    """INSERT_SQL's parameters for the event (a synchronous cursor runs them too)."""
+    return (
+        event.at,
+        event.kind,
+        event.batch_id,
+        event.product_id,
+        event.country_code,
+        event.target_id,
+        event.region_id,
+        event.signal,
+        event.severity,
+        Jsonb(event.data or {}),
+    )
+
+
 async def emit(conn: psycopg.AsyncConnection, event: EventRow) -> int:
-    row = await (
-        await conn.execute(
-            "INSERT INTO test_events(at,kind,batch_id,product_id,country_code,target_id,"
-            "region_id,signal,severity,data) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-            "RETURNING event_id",
-            (
-                event.at,
-                event.kind,
-                event.batch_id,
-                event.product_id,
-                event.country_code,
-                event.target_id,
-                event.region_id,
-                event.signal,
-                event.severity,
-                Jsonb(event.data or {}),
-            ),
-        )
-    ).fetchone()
+    row = await (await conn.execute(INSERT_SQL, columns(event))).fetchone()
     return row["event_id"]
 
 
@@ -103,6 +108,9 @@ DAILY_TEST_FINISHED = "daily_test_finished"
 ESTIMATE_HOUR_RELEASED = "estimate_hour_released"
 PULSE_DOWN = "pulse_down"
 PULSE_RECOVERED = "pulse_recovered"
+# TAPE-NOTMEASURED-1: the end of an outage closed as 'not_measured' (tape_unmeasured.py).
+PULSE_END_NOT_MEASURED = "pulse_end_not_measured"  # a network outage's: pairs with pulse_down
+END_NOT_MEASURED = "end_not_measured"  # a per-country outage's: pairs with detect's 'down'
 LATENCY_RISE = "latency_rise"
 DAILY_TEST_STATUSES = ("done", "failed")
 
@@ -352,12 +360,8 @@ async def emit_pulse_recovered(
 ) -> int:
     """The network's pulse is below the downtime threshold again; the outage closes.
 
-    data: {"down_since" (ISO UTC), "duration_s", "outage_ids" (the outages rows it closed)}.
-    Signal +1.
+    data: outage_end_data. Signal +1.
     """
-    duration = (at - down_since).total_seconds()
-    if duration < 0:
-        raise ValueError("down_since is after the recovery")
     return await emit(
         conn,
         EventRow(
@@ -365,13 +369,22 @@ async def emit_pulse_recovered(
             at=at,
             product_id=product_id,
             signal=1,
-            data={
-                "down_since": down_since.astimezone(UTC).isoformat(),
-                "duration_s": duration,
-                "outage_ids": list(outage_ids),
-            },
+            data=outage_end_data(at, down_since, outage_ids),
         ),
     )
+
+
+def outage_end_data(at: datetime, down_since: datetime, outage_ids: tuple[int, ...]) -> dict:
+    """An outage's end at `at`: {"down_since" (ISO UTC), "duration_s" (the time down until
+    then), "outage_ids" (the outages rows it closed)}."""
+    duration = (at - down_since).total_seconds()
+    if duration < 0:
+        raise ValueError("down_since is after the end")
+    return {
+        "down_since": down_since.astimezone(UTC).isoformat(),
+        "duration_s": duration,
+        "outage_ids": list(outage_ids),
+    }
 
 
 async def emit_latency_rise(conn: psycopg.AsyncConnection, at: datetime, rise: LatencyRise) -> int:
