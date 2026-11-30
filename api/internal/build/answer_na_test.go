@@ -111,7 +111,11 @@ func TestOverlapNAIsNoRunOnlyWithoutARun(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := a.Networks[0]
-			if !slices.Equal(n.NA, []string{"exclusiveIps", "exclusiveScore", "exclusiveShare", "label", "observedExclusiveIps", "peers", "poolBasis", "sharedShare", "successScore"}) ||
+			// A row without a standing (a snapshot from before it) lists its
+			// measurementState's nulls too (CHART-HELD-1).
+			if !slices.Equal(n.NA, []string{"exclusiveIps", "exclusiveScore", "exclusiveShare", "label", "measurementState.frozenSince",
+				"measurementState.lastMeasuredAt", "measurementState.status", "measurementState.valuesAsOf", "observedExclusiveIps", "peers",
+				"poolBasis", "sharedShare", "successScore"}) ||
 				n.ReasonOf("peers") != want || n.ReasonOf("label") != want || a.ReasonOf("market.distinctIps") != NAInsufficient {
 				t.Errorf("%s ran %v: na %v reason %s, market na %v", rangeID, ran, n.NA, n.ReasonOf("peers"), a.NA)
 			}
