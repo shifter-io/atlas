@@ -76,7 +76,8 @@ type RangeStats struct {
 
 // ChartAnswer is /v1/networks/{slug}/chart?kind=&range=: the histories a
 // network page draws for one category and range (window.ts WindowStats'
-// series). Times are minutes before the build's as-of time.
+// series). Times are minutes before the build's as-of time (generatedAt),
+// a held window's too (chartShift, CHART-HELD-1).
 type ChartAnswer struct {
 	GeneratedAt string `json:"generatedAt"`
 	Network     string `json:"network"`
@@ -134,10 +135,7 @@ func (pg *Pages) addDetails(generatedAt string, details map[string]*ProviderDeta
 		// The changelog is the change record's (Pages.addNetworkChangelog).
 		ans.Records = RecordCounts{Reviews: len(reviews), CommunityRuns: len(runs), Changelog: len(ans.Changelog), Tape: len(tape)}
 		for rangeID, ws := range d.Windows[ans.Kind] {
-			c := &ChartAnswer{GeneratedAt: generatedAt, Network: ans.Network.Slug, Kind: ans.Kind, Range: rangeID,
-				Success: chartPoints(ws.Success), Availability: ws.Availability, Latency: ws.Latency, Pool: ws.Pool, Bands: ws.Bands, LatencyUnderLoad: ws.UnderLoad,
-				PartialFirst: ws.partial.first, PartialLast: ws.partial.last, PoolPartialFirst: ws.poolPartial.first, PoolPartialLast: ws.poolPartial.last}
-			pg.Charts[key+"/"+rangeID] = c
+			pg.Charts[key+"/"+rangeID] = networkChart(generatedAt, ans.Network.Slug, ans.Kind, rangeID, ws)
 			ans.Stats[rangeID] = &RangeStats{WindowStats: ws, Ranks: noRanks(), ClaimShare: claimShare(ws.UniqueIps, ans.Profile.Pool.ClaimedPoolSize),
 				AttemptsPerSuccess: attemptsPerSuccess(ws.RequestSuccessRate)}
 		}

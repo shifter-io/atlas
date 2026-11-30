@@ -56,6 +56,9 @@ type HomeExclusiveRow struct {
 	ExclusiveScore *model.MetricScore `json:"exclusiveScore"`
 	PoolIps        Num                `json:"poolIps"`
 	Upstream       *OverlapUpstream   `json:"upstream"`
+	// MeasurementState is the ranking row's: a held pool is marked
+	// (CHART-HELD-1).
+	MeasurementState Measurement `json:"measurementState"`
 }
 
 func homeInsights(c *Context, all []RankingRow, rangeID string) HomeInsights {
@@ -91,7 +94,8 @@ func homeExclusivity(c *Context, rows []RankingRow, rangeID string) []HomeExclus
 				overlap[r.Kind][n.Slug] = n
 			}
 		}
-		row := HomeExclusiveRow{Slug: r.Slug, Name: r.Name, Value: r.ExclusiveShare, ExclusiveIps: nan, PoolIps: nan}
+		row := HomeExclusiveRow{Slug: r.Slug, Name: r.Name, Value: r.ExclusiveShare, ExclusiveIps: nan, PoolIps: nan,
+			MeasurementState: r.MeasurementState}
 		if n, ok := overlap[r.Kind][r.Slug]; ok {
 			row.ExclusiveIps, row.ExclusiveScore, row.PoolIps, row.Upstream = n.ExclusiveIps, n.ExclusiveScore, n.PoolIps, n.LikelyUpstream
 		}

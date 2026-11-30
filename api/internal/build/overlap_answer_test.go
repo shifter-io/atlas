@@ -281,3 +281,44 @@ func TestEveryPairOfEighteenNetworksFits(t *testing.T) {
 	}
 	t.Logf("18 networks, every pair: %d bytes", len(b))
 }
+
+// CHART-HELD-1: a held network's row says it is held and as of when; it keeps
+// its place in the exclusive score, and no measured network's figures move.
+func TestAHeldNetworksRowIsMarkedAndMovesNoOtherRow(t *testing.T) {
+	t.Parallel()
+	measured, held := ovContext(), ovContext()
+	since, asOf := "2026-11-26T17:10:00+00:00", "2026-11-26T16:10:00+00:00"
+	for _, c := range []*Context{measured, held} {
+		status := snap.StandingMeasured
+		if c == held {
+			status = snap.StandingFrozen
+		}
+		if slug := c.Entries[2].P.Slug; slug != "big" { // the largest exclusive pool
+			t.Fatalf("entry 2 is %s", slug)
+		}
+		w := c.Entries[2].Snap["residential"].Windows["30d"]
+		w.Standing = &snap.WindowStanding{Status: status, FrozenSince: &since, ValuesFrom: &asOf}
+		c.Entries[2].Snap["residential"].Windows["30d"] = w
+	}
+	before, after := byNetwork(OverlapFor(measured, "residential", "30d")), byNetwork(OverlapFor(held, "residential", "30d"))
+	big := after["big"].MeasurementState
+	if model.SV(big.Status) != snap.StandingFrozen || big.ValuesAsOf == nil || *big.ValuesAsOf != "2026-11-26T16:10:00.000Z" ||
+		big.FrozenSince == nil || *big.FrozenSince != "2026-11-26T17:10:00.000Z" {
+		t.Errorf("held row's measurementState %+v", big)
+	}
+	for slug, n := range before {
+		a := after[slug]
+		a.MeasurementState, n.MeasurementState = Measurement{}, Measurement{}
+		got, err1 := json.Marshal(a)
+		want, err2 := json.Marshal(n)
+		if err1 != nil || err2 != nil || string(got) != string(want) {
+			t.Errorf("%s moved:\n%s\nwant\n%s (%v, %v)", slug, got, want, err1, err2)
+		}
+	}
+	if s := after["big"].ExclusiveScore; s == nil || s.Rank != 1 || s.RankedOf != 4 {
+		t.Errorf("the held pool keeps its place: %+v", s)
+	}
+	if got, _ := json.Marshal(after["solo"].MeasurementState); string(got) != `{"status":null,"lastMeasuredAt":null,"frozenSince":null,"valuesAsOf":null}` {
+		t.Errorf("a window without a standing: %s", got)
+	}
+}
