@@ -89,6 +89,13 @@ type WindowStats struct {
 	UptimePct        Num `json:"uptimePct"`
 	DowntimeMinutes  Num `json:"downtimeMinutes"`
 	IncidentCount    Num `json:"incidentCount"`
+	// IncidentsTruncated is whether the window's incidents reach back past
+	// the snapshot's capped outages list (its 50 newest), so IncidentCount
+	// counts only the listed ones; IncidentsTotal is the window's count of
+	// incidents when known: IncidentCount when not truncated, null when it is
+	// (CAP-INCIDENTS-1).
+	IncidentsTruncated bool `json:"incidentsTruncated"`
+	IncidentsTotal     Num  `json:"incidentsTotal"`
 	WindowFigures
 	Bands        []IncidentBand       `json:"bands"`
 	Success      []model.SeriesPoint  `json:"-"` // internal (#900): the chart answer serves its points' scores

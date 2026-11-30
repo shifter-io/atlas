@@ -154,7 +154,7 @@ Used in: `* **.measurementState.currentFields[]`
 | `pool` |  | The IP pool and its estimates: uniqueIps, churnRate, recurringShare, claimShare, the pool chart. |
 | `places` |  | The place counts and lists: countries, regions, cities, asns, the datacenter share and IPs, the place rows. |
 | `overlap` |  | The overlap: the exclusive and shared shares and IPs, the pool basis, label, upstream and peers. |
-| `outages` |  | The outages: incidentCount, incidents and the chart bands. |
+| `outages` |  | The outages: incidentCount, incidentsTruncated, incidentsTotal, incidents and the chart bands. |
 
 ### `discount_source`
 

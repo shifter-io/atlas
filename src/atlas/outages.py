@@ -94,6 +94,16 @@ OBSERVATIONS_SQL = (
 )
 
 
+# The end of the product's newest outage in the country that closed as not measured after
+# lasting a while (OUTAGE-STALE-1: its country went untested; a window without pulse data) and
+# no later than %(start)s. A zero-length one (its opening pulse was not measured) ends nothing.
+UNMEASURED_END_SQL = (
+    "SELECT max(ended_at) AS at FROM outages WHERE product_id=%(product)s "
+    "AND country_code=%(country)s AND end_reason='not_measured' AND ended_at>started_at "
+    "AND ended_at<=%(start)s AND ended_at>=%(floor)s"
+)
+
+
 def _outage_start(cur, batch, product):
     """When the product's outage in the country starts, for this batch's pulse 'down'.
 
@@ -101,19 +111,16 @@ def _outage_start(cur, batch, product):
     daily test, with a success), or at this batch's start without one in the last
     INCIDENT_TTL. When nothing at all was observed for more than a pulse interval after that
     healthy one (the country was not pulsed for hours or days), the time without data is not
-    the outage: it starts with the first failing observation (OUTAGE-START-1)."""
+    the outage: it starts with the first failing observation (OUTAGE-START-1). Nor does it
+    reach back before an earlier outage there that closed as not measured (UNMEASURED_END_SQL):
+    the untested time that closed it never counts again."""
     start = _batch_start(batch)
+    params = {"country": batch["country_code"], "product": product, "start": start}
+    params["floor"] = start - INCIDENT_TTL
+    params["floor"] = cur.execute(UNMEASURED_END_SQL, params).fetchone()["at"] or params["floor"]
     row = cur.execute(
         OBSERVATIONS_SQL,
-        {
-            "country": batch["country_code"],
-            "product": product,
-            "slot": batch["scheduled_for"],
-            "start": start,
-            "floor": start - INCIDENT_TTL,
-            "marker": MARKER,
-            "daily": DAILY,
-        },
+        params | {"slot": batch["scheduled_for"], "marker": MARKER, "daily": DAILY},
     ).fetchone()
     healthy = row["healthy"]
     if healthy is None:

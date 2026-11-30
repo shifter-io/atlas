@@ -230,6 +230,7 @@ func heldCopy(t *testing.T, v any) string {
 	}
 	for _, k := range []string{"uniqueIps", "churnRate", "recurringShare", "claimShare", "countries", "regions", "cities", "asns",
 		"datacenterAsnShare", "datacenterIps", "exclusiveShare", "sharedShare", "exclusiveIps", "exclusiveScore", "incidentCount",
+		"incidentsTruncated", "incidentsTotal",
 		"bands", "pool", "na", "naReason", "naReasons"} {
 		delete(m, k)
 	}

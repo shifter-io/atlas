@@ -524,8 +524,8 @@ and `pricing-history` follow the catalog load.
 | `performance.latencyP50`/`P90`/`P99` | the latency target's (`generic_http`, product rule: the only target with a latency) headline latency: its `latency_ms`, the latency of normal requests (the pulses, concurrency 25; HEADLINE-PULSE-1, was the latency under load when the window had a daily test); older snapshots their only `latency_ms`. The latency under load is display only (`underLoadLatencyP50/P90/P99`). Null without a `generic_http` target; the window's own latency (a mix of targets) is never used | data | ✱ |
 | `performance.latencyMean` *(added)* | the `mean` key (milliseconds, framework #161) of the same headline latency object as `latencyP50`, by the same rule (the mean of the same equal-weight mix of slot histograms the percentiles read). Like the percentiles it comes from the 1 ms ceiling histograms, so it can be up to about 1 ms above the mean of the raw latencies. Per-row lists and `series` latency points carry no mean | data: `latencyP50`'s cases, or a snapshot written before the mean | |
 | `performance.timeoutRate` | `w.metrics.timeout_rate` | data | ✱ |
-| `performance.uptimePct` | `w.metrics.uptime × 100`: uptime over the measured time (`[uptime] basis = "measured_time"`): 1 − the countries' downtime, each clipped to its measured span (its first tested run's start to its last one's end, inside the window) and, with the methodology's `country_verdicts`, to the time the country counted for the network (COUNTRY-MIN-IPS-1), ÷ the sum of those spans; null when the window has no measured time | data | ✱ |
-| `performance.downtimeMinutes24h` | `day.uptime.downtime_s / day.uptime.countries / 60`, 1 dp, when `basis` is `"outage time"` (the capacity-weighted downtime of the whole window, not clipped to the measured time; unchanged by the measured-time uptime) | data (always for a v1 snapshot) | ✱ |
+| `performance.uptimePct` | `w.metrics.uptime × 100`: uptime over the measured time (`[uptime] basis = "measured_time"`): 1 − the countries' downtime, each clipped to its measured span (its first tested run's start to its last one's end, inside the window) and, with the methodology's `country_verdicts`, to the time the country counted for the network (COUNTRY-MIN-IPS-1), ÷ the sum of those spans; null when the window has no measured time. Not 1 − `downtimeMinutes` ÷ window minutes ("uptimePct and downtimeMinutes" below) | data | ✱ |
+| `performance.downtimeMinutes24h` | `day.uptime.downtime_s / day.uptime.countries / 60`, 1 dp, when `basis` is `"outage time"` (the window's whole downtime averaged over the countries tested in it, not clipped to the measured time; unchanged by the measured-time uptime, so it does not reconcile with `uptimePct`: "uptimePct and downtimeMinutes" below) | data (always for a v1 snapshot) | ✱ |
 | `performance.bandwidthMb24h` | `(day.metrics.bytes_up + bytes_down) ÷ 10⁶`: the 24h window's wire traffic in MB (see "Bandwidth" below) | data: no bytes in the 24h window | ✱ |
 | `performance.requests24h` | `day.metrics.completed` | data | |
 | `pricing.model` | `site.pricing.model`; `"per_gb"` when the snapshot publishes prices (`costBasis` was removed on 2026-11-13, item 14; the `trial` text on 2026-11-14, #991: `site.pricing.trial` is read only for `trialKind`) | catalog (TS used `"per_gb"`) | |
@@ -640,13 +640,65 @@ the `latency` series only where the window's latency is that target's alone, `co
 `uptimePct = metrics.uptime × 100` (over the measured time, as `performance.uptimePct`
 above: a 7d window with 2 measured days and 13.2 min down is 1 − 13.2 ÷ 2,880 = 99.54%, not
 1 − 13.2 ÷ 10,080) and `downtimeMinutes` as `performance.downtimeMinutes24h` above, for that
-window.
+window; the two do not reconcile ("uptimePct and downtimeMinutes" below).
 With outages published (v2), `bands` and `incidentCount` come from `incidents`
 (each outage's overlap with the window, as a
 fraction of it, with its `severity`, an `incident_severity` code, and its `country`, an
 ISO code; UNREAD-TEXT-1, #977), so the charts shade real outages.
 For a v1 snapshot `incidentCount` and `downtimeMinutes` are null and `bands` is
 empty.
+
+**Capped incident lists** (CAP-INCIDENTS-1). The snapshot lists only the newest 50
+outages overlapping the 30d window (`profile.incidents[]`), so in a window that reaches
+back past the oldest listed one, older outages are missing from the list.
+`incidentsTruncated` (`true`/`false`, every `stats.<r>` and its copies) is `true` when
+the list is at its cap of 50 and its oldest outage started inside the window; then
+`incidentCount` counts the listed outages only (at least that many happened), and
+`incidentsTotal` is null with `not_published`. Otherwise `incidentsTotal` equals
+`incidentCount`, the window's total. It is null with `no_evidence` where `incidentCount` is
+(a v1 snapshot). The exact total of a truncated window needs the snapshot to publish it,
+a calculator change left for the next planned recount; until then no answer has it.
+In a truncated window the chart's `bands` also cover the part older than the oldest
+listed outage: one band per run of adjacent series points (UTC hours for 24h, days
+otherwise) whose `availability` is under 1, from the point's start to the next point's,
+cut at the window's start and at the oldest listed outage's start; such a band has
+`severity` `major` and `country` null (a point holds every country's outage time). The
+window's partial oldest hour or day has no series point, so no band covers it.
+
+### uptimePct and downtimeMinutes
+
+The two figures of a window (`stats.<range>`, `/v1/rankings` rows, `performance.uptimePct`
+and `downtimeMinutes24h`) answer two different questions and do not reconcile
+(UPTIME-RECON-1): `uptimePct` is not 1 − `downtimeMinutes` ÷ the window's minutes. Over a
+window [start, end), with N the countries tested in it (a started run, other than load and
+browser, whose latest run ends at or after `start`), a country's *measured span* the start of
+its first such run to the end of its last one inside the window (cut, with `country_verdicts`,
+to the time the country counted for the network), and a country's downtime the union of its
+outages in the window (`outage_time.py`):
+
+- `uptimePct` = 100 × (1 − Σ downtime inside each country's measured span ÷ Σ measured spans):
+  the share of the time we measured that the network was up.
+- `downtimeMinutes` = Σ downtime in the window ÷ N ÷ 60, 1 dp: the minutes an average tested
+  country was down in the window, measured or not.
+
+They part ways in two cases. Downtime outside a country's measured span (an outage that began
+before the window, in a country with no run until it ended) counts in `downtimeMinutes` but
+not in the uptime: 4 countries, one down for the first 32.5 min with its first run only
+then, and 91.9 min down inside the others' spans, give `downtimeMinutes` 124.4 ÷ 4 = 31.1 and
+`uptimePct` 1 − 91.9 ÷ 40,287.5 = 99.772%, where 1 − 31.1 ÷ 10,080 would be 99.691%. Countries
+measured for part of the window divide the uptime by less than N × the window: one country
+measured all week and one for 7,187 min, 3,431 min down inside their spans, give
+`downtimeMinutes` 1,715.5 and `uptimePct` 1 − 3,431 ÷ 17,267 = 80.13%, where 1 − 1,715.5 ÷
+10,080 would be 82.98% (`tests/test_uptime_reconcile.py`). A frozen window
+(`measurementState` `status` `frozen`, STANDING-FREEZE-1) keeps both figures from its
+`valuesAsOf`, so a frozen 7d can show more downtime than the current 30d window that contains
+it.
+
+A range longer than the data behind it is not padded: in a 30d window with `observedDays` 17
+(its history starts 17 days before its end), no country has a measured span over 17 days, so
+the uptime is over at most those days and `downtimeMinutes` sums their downtime; neither
+assumes the other 13 days were up. `observedDays` is the field that says the window is
+shorter than its range (null when the history covers the range).
 
 Per-range figures of the same window (WINDOW-FIGURES-1; every one null for a
 network without a snapshot product, and wherever the window has no value):
@@ -1860,7 +1912,8 @@ window (`calculated/standing.py` `CURRENT`) and which `measurementState.currentF
 `claimShare`, the chart's `pool` points), `places` (`countries`, `regions`, `cities`, `asns`,
 `datacenterAsnShare`, `datacenterIps`, the place lists and rows), `overlap` (`exclusiveShare`,
 `sharedShare`, `exclusiveIps`, `exclusiveScore`, `/v1/overlap` `poolIps`, `poolBasis`, `label`,
-`likelyUpstream`, `peers`) and `outages` (`incidentCount`, `incidents`, the chart's `bands`).
+`likelyUpstream`, `peers`) and `outages` (`incidentCount`, `incidentsTruncated`, `incidentsTotal`, `incidents`, the chart's
+`bands`).
 A site marks those as current and the rest as held. The held copy is the same from build to
 build. `currentFields` is absent on a measured range, so a measured range's answer is
 unchanged. The price is the catalog's, as for every network. The exact held copy of the pool,
@@ -2278,11 +2331,19 @@ SERIES-HOURLY-DAILY-1, #1311):
   newest is the last whole hour; an hour without an estimate has no point (never 0). Without
   released hours (census-pulse groups): the measured distinct IPs of each UTC hour, null where
   it has no requests.
-- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC), not cumulative and not rolling: the
-  group's distinct exit IPs measured in that day (an IP seen on two days counts in both) × the
+- 7d and 30d: one point per UTC day (00:00 to 24:00 UTC) in both, not cumulative and not
+  rolling (the 7d buckets are UTC days too, not 24 hours ending at the as-of): the group's
+  distinct exit IPs measured in that day (an IP seen on two days counts in both) × the **30d**
   window's breakdown scale (its estimate ÷ its measured IPs, "IP numbers from the hour
-  formula"), null for a day without requests (before the data starts too); the newest is
-  today, unfinished.
+  formula"), in the 7d chart too, so a day has the same value in both charts, in the network
+  answer's `days[]` and in the 7d and 30d changelog `pool` entries (CHART-DAYS-1, #1441: the 7d
+  chart took the 7d window's own scale, which differs per window, and read about 0.89 of the
+  30d chart's day for one network on 30 Nov 2026). A held window (`measurementState.status`
+  `frozen` or `stopped`) keeps its own window's scale, as before: its series are kept from
+  before the stop while its estimate, and so its scale, is the current build's. Null for a day
+  without requests (before the data starts too); the newest is today, unfinished. A 7d point is
+  not on the scale of `stats.7d.uniqueIps`, the 7d window's own estimate (each IP once over the
+  7 days).
 - The chart answer's `poolPartialFirst` and `poolPartialLast` mark these ends ("Partial first
   and last points" below). `/v1/networks/all/chart` `pool` is the every-group fleet's measured
   distinct IPs of each UTC hour or day (each IP once), hours and days without requests left out:
@@ -2331,7 +2392,7 @@ not served for that window (contract K8, owner decision Q6).
 | A window's unique IPs: provider `pool.uniqueIps24h`/`uniqueIps30d`, window statistics `uniqueIps`, network totals `uniqueIps` and `ipsSum`, the unique-IP tile and its rank, the dataset totals built from them | `unique_ips.value` |
 | A place or breakdown row's IPs: `geo[].ips` (and its share), `asns[].ips` (and its share), window statistics `datacenterIps` (and `ranges.<r>`, rankings and home rows), network and country place rows `ipsSum` (country, region, city, ASN), their ranks, `/v1/countries` `ipsSum` | the measured row's IPs × `breakdown_scale` |
 | The 24h IP chart (`series.uniqueIps24h`, chart and window `pool`) | one point per released hour (`series[]`, `t` from the hour's start) |
-| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour) |
+| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour); the scale is the 30d window's in both ranges, a held window's its own (CHART-DAYS-1, #1441: one value per UTC day) |
 
 A test's figure is a whole day's unique IPs, so a 24h window counts each
 requested country once: its most recent daily test with a released hour in

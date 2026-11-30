@@ -115,9 +115,12 @@ func outageIncidents(p *snap.Product, refMs float64, countries Num) []model.Inci
 }
 
 // weightedDowntimeMinutes ports window.ts weightedDowntimeMinutes: the
-// framework's outage time over the countries tested, in minutes (1 dp), so
-// that uptime = 1 - minutes / window minutes, like the capacity-weighted
-// downtime of the demo networks. NaN without time-based uptime.
+// window's whole outage time (downtime_s) averaged over the countries tested
+// in it, in minutes (1 dp). It does not reconcile with the uptime
+// (UPTIME-RECON-1): metrics.uptime counts only each country's downtime inside
+// its measured span and divides by the sum of those spans, so uptime is not
+// 1 - minutes / window minutes ("uptimePct and downtimeMinutes" in FIELDS.md).
+// NaN without time-based uptime.
 func weightedDowntimeMinutes(up *snap.Uptime) Num {
 	if up == nil || up.Basis == nil || *up.Basis != "outage time" || !up.DowntimeS.OK() || !up.Countries.OK() || up.Countries <= 0 {
 		return nan

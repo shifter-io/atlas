@@ -205,7 +205,7 @@ func init() {
 		Values: codes(CurrentPool, "The IP pool and its estimates: uniqueIps, churnRate, recurringShare, claimShare, the pool chart.",
 			CurrentPlaces, "The place counts and lists: countries, regions, cities, asns, the datacenter share and IPs, the place rows.",
 			CurrentOverlap, "The overlap: the exclusive and shared shares and IPs, the pool basis, label, upstream and peers.",
-			CurrentOutages, "The outages: incidentCount, incidents and the chart bands.")})
+			CurrentOutages, "The outages: incidentCount, incidentsTruncated, incidentsTotal, incidents and the chart bands.")})
 }
 
 // held is whether m is a held range's (frozen or stopped).

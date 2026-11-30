@@ -23,7 +23,8 @@ const (
 	// NAInsufficient: the calculator published null for a reason no other
 	// code covers (score_na.go has the score's codes).
 	NAInsufficient = "insufficient_data"
-	// NANotPublished: exit addresses are not published (ipSamples).
+	// NANotPublished: exit addresses are not published (ipSamples); a
+	// truncated window's incidentsTotal is not in the snapshot.
 	NANotPublished = "not_published"
 	// NANotMeasuredPerPlace: a place row without its own requests or latency:
 	// daily tests record requests per requested country, not per exit place.
@@ -204,7 +205,7 @@ var (
 		"spreadX", "median", "best", "worst", "value", "headlinePriceRank", "costPer1kAllTargets", "valueRankAllTargets",
 		"spreadAll")
 	// Availability: no value without monitoring evidence.
-	evidenceFigures = setOf("uptimePct", "downtimeMinutes", "downtimeMinutes24h", "incidentCount", "incidents")
+	evidenceFigures = setOf("uptimePct", "downtimeMinutes", "downtimeMinutes24h", "incidentCount", "incidentsTotal", "incidents")
 	// Never tested in production's cadence: latency needs a latency test;
 	// TTFB is not tested; the average payload and bandwidth need the window's
 	// wire bytes.
@@ -419,9 +420,14 @@ func (a *NetworkAnswer) listChangelog() error {
 
 // altCode is code, but the alternative's own reason (altWhy), and
 // no_successes for attemptsPerSuccess at a request success rate of 0, where code
-// finds no specific one: a missing price or run keeps its code.
+// finds no specific one: a missing price or run keeps its code. A truncated
+// window's incidentsTotal is not_published: the snapshot has no total
+// (CAP-INCIDENTS-1).
 func (s *RangeStats) altCode(code func(string) string) func(string) string {
 	return func(p string) string {
+		if p == "incidentsTotal" && s.IncidentsTruncated {
+			return NANotPublished
+		}
 		c := code(p)
 		switch {
 		case c != NAInsufficient:
