@@ -11,9 +11,11 @@ import importlib.util
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from calculated_pulse_cases import SETTINGS, T0, after, pulses
 from census_pulse_cases import batch, batch_run, product
 from orchestrator_cases import prepare, query
 
+from atlas.detect import detect
 from atlas.orchestrator import pulse, pulse_stale
 from atlas.orchestrator.db import put_setting
 from atlas.storage import connect
@@ -134,6 +136,27 @@ async def test_the_evaluator_applies_the_rule_with_its_setting(database, db):
         await put_setting(conn, "pulse.untested_close_hours", 24)
     assert (await pulse.evaluate(db, now))["closed"] == 1
     assert query(database, OUTAGES) == [(stale, LAST, "not_measured")]
+
+
+async def test_a_failing_pulse_after_the_untested_time_never_counts_that_time_again(database, db):
+    """The outage closed after the country went untested for 3 days; the network's first pulse
+    when testing resumes fails again (its series' previous pulse failed, its baseline is still
+    healthy): the new outage starts at that pulse, not back at the old one's start."""
+    prepare(database)
+    with connect(database) as conn:
+        alpha = product(conn)
+        for target in ("generic_http", "generic_https"):
+            pulses(conn, alpha, [95] * 6 + [0, 0], target=target)
+        detect(conn, after(7), config=SETTINGS)
+    old = (T0 + timedelta(minutes=151), T0 + timedelta(minutes=211))  # to its last test
+    assert await _close(db, T0 + timedelta(days=3)) == 1
+    resumed = 8 + 6 * 24  # 3 days later
+    with connect(database) as conn:
+        for target in ("generic_http", "generic_https"):
+            pulses(conn, alpha, [0], start=resumed, target=target)
+        detect(conn, after(resumed), config=SETTINGS)
+        rows = conn.execute("SELECT started_at,ended_at FROM outages ORDER BY 1").fetchall()
+    assert rows == [old, (T0 + timedelta(minutes=30 * resumed), None)]
 
 
 def _args(tmp_path, **values):
