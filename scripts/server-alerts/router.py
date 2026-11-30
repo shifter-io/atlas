@@ -8,6 +8,8 @@ Each check run hands it what it saw, one tab-separated line per observation on s
 The policy (policy.txt, next to this file) decides: page at once, page after a grace time when
 it did not heal, or the daily digest only. A sent page gets one follow-up in its Slack thread
 when it is fixed. Pages are limited per hour; the rest fold into one "N more alerts" page.
+A pulse hour's lost-node row (one per hour, never acknowledged by itself) closes once the next
+hour has ended too: the loss is over, so it pages once and is never a reminder (ALERT-REPEAT-1).
 
 Dry run (the default): nothing is posted; every message is appended to router-dry-run.jsonl in
 the state folder. Live: the file "alert-router" next to the webhook reads "live". With the file
@@ -18,6 +20,7 @@ on its stdin, never argv. Python 3.9 (the minis' /usr/bin/python3), standard lib
 
 from __future__ import annotations
 
+import calendar
 import fnmatch
 import json
 import os
@@ -34,6 +37,7 @@ CLOSED_KEEP = 30 * 86400  # how long the router remembers when it closed an obje
 DIGEST_LINES = 25  # a digest is never longer, whatever is open (DIGEST-QUIET-1)
 OLD_GROUPS = 10  # at most this many "open for more than 24 hours" lines, one per group
 POST_FAILED = 3  # exit code: a message could not be posted (it is tried again next run)
+HOUR_ROWS = "manager:pulse_nodes_lost:"  # then the pulse hour, YYYYMMDDTHH (ALERT-REPEAT-1)
 
 
 class Rule(NamedTuple):
@@ -66,6 +70,18 @@ def rule_for(rules: list[Rule], name: str) -> Rule:
         if fnmatch.fnmatchcase(name, rule.name):
             return rule
     return Rule("*", "page", 900, 6 * 3600, "")
+
+
+def hour_over(obj: str, now: float) -> bool:
+    """A pulse hour's lost-node row is over when the next hour has ended: always after its
+    page's grace, since nodes are lost only while their own hour is open."""
+    if not obj.startswith(HOUR_ROWS):
+        return False
+    try:
+        hour = calendar.timegm(time.strptime(obj[len(HOUR_ROWS) :][:11], "%Y%m%dT%H"))
+    except ValueError:
+        return False
+    return now >= hour + 2 * 3600
 
 
 def hhmm(t: float) -> str:
@@ -169,7 +185,9 @@ class Router:
         rows = [(line.rstrip("\n").split("\t") + [""] * 6)[:6] for line in lines]
         seen = {row[1] for row in rows if row[0] == "open"}
         for what, obj, kind, text, since, level in rows:
-            if what == "open":
+            if what == "open" and hour_over(obj, self.now):
+                self.resolve(obj)  # closed for good, though the manager's row stays
+            elif what == "open":
                 self.opened(obj, kind, text, since, level)
             if what == "once":
                 self.once(obj, kind, text)

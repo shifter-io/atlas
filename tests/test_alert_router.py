@@ -429,3 +429,59 @@ def test_every_pause_reason_pages_at_once(world: World, why: str) -> None:
     pause = opened("manager:network_paused:7:20270115T075900", kind="network_paused", text=why)
     [(kind, text, _)] = world.run(pause, "sweep\tmanager:")
     assert kind == "page" and why in text and "did not heal" not in text  # no grace
+
+
+def test_a_lost_node_row_closes_after_the_next_hour_and_never_reminds(world) -> None:
+    """ALERT-REPEAT-1: the row of a reset's lost nodes stays unacknowledged in the manager, but
+    once the next pulse hour has run too it closes by itself: one page, one "recovered", no more."""
+    since = str(T0 - 22 * MIN)  # lost at 07:38 in the 07:00 hour
+    text = "pulse hour 07: 6 of 8 nodes lost"
+    lost = opened(NODES_LOST, kind="pulse_nodes_lost", text=text, since=since)
+    [(kind, _, _)] = world.run(lost, "sweep\tmanager:")
+    assert kind == "page"  # its Slack thread is "ts-1"
+    world.later(59)
+    assert world.run(lost, "sweep\tmanager:") == []  # 08:59: the 08:00 hour is not over yet
+    world.later(1)
+    [(kind, text, thread)] = world.run(lost, "sweep\tmanager:")  # 09:00: the next hour ran
+    assert kind == "followup" and thread == "ts-1" and "recovered at 09:00 UTC" in text
+    posts = []
+    for _ in range(4 * 30):  # the row stays in the manager's table for 30 days
+        world.later(6 * 60)
+        posts += [p for p in world.run(lost, "sweep\tmanager:") if p[0] != "digest"]
+    assert posts == []
+    assert NODES_LOST not in json.loads((world.state / "router.json").read_text())["open"]
+
+
+def test_one_off_rules_repeat_after_30_days_and_the_others_after_6_hours() -> None:
+    rules, _ = router.load_policy()
+    one_off = {
+        "manager:pulse_nodes_lost*",
+        "event:atlas-hourly-*",
+        "event:atlas-pulse-*",
+        "event:test machines",
+    }
+    assert {r.name for r in rules if r.repeat == 720 * 3600} == one_off
+    assert all(r.repeat == 6 * 3600 for r in rules if r.name not in one_off)
+
+
+def test_a_failed_hour_unit_pages_once_in_30_days(world) -> None:
+    unit = "atlas-pulse-1768464000.service"
+    line = f"once\t{unit}\tevent\tthe pulse hour stopped with an error"
+    assert [kind for kind, _, _ in world.run(line)] == ["page"]
+    posts = []
+    for _ in range(4 * 30 - 1):  # the same unit failing again within 30 days: the digest only
+        world.later(6 * 60)
+        posts += [p for p in world.run(line) if p[0] != "digest"]
+    assert posts == []
+
+
+def test_an_ended_hour_first_seen_late_never_pages_and_other_rows_stay(world) -> None:
+    old = opened(NODES_LOST, kind="pulse_nodes_lost", since=str(T0 - 4 * 60 * MIN))
+    odd = opened("manager:pulse_nodes_lost:soon", kind="pulse_nodes_lost")  # since: now
+    world.later(9 * 60)  # 17:00, ten hours after the 07:00 hour
+    assert world.run(old, odd, "sweep\tmanager:") == []
+    world.later(15)
+    assert [kind for kind, _, _ in world.run(old, odd, "sweep\tmanager:")] == ["page"]  # odd only
+    assert list(json.loads((world.state / "router.json").read_text())["open"]) == [
+        "manager:pulse_nodes_lost:soon"
+    ]
