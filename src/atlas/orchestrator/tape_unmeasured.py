@@ -11,8 +11,9 @@ claims no recovery (write_ends()):
   its rows in `outage_ids`, as pulse_recovered; only where its pulse_down is on the tape.
 - end_not_measured: a per-country outage's (pulse or census, `data.source`), with its country
   and region, only where the tape shows a 'down' of the network in that country (from a day
-  before the outage's start to its end) with no 'recovered' there after it: an outage no 'down'
-  announced, or whose 'down' a later pulse already ended, gets no end.
+  before the outage's start to its end) with no 'recovered' or end_not_measured there after it:
+  an outage no 'down' announced, or whose 'down' a later pulse or an earlier end already ended,
+  gets no end.
 
 data: events.outage_end_data, where duration_s is the time measured down. An end already on the
 tape is never written again, and one in a month without a test_events partition (older than
@@ -46,8 +47,8 @@ WITH closed AS (
  FROM closed o WHERE o.batch_id IS NOT NULL AND EXISTS (SELECT 1 FROM test_events d
   WHERE d.kind='down' AND d.product_id=o.product_id AND d.country_code=o.country_code
   AND d.at>=o.started_at-interval '1 day' AND d.at<=o.ended_at AND NOT EXISTS (SELECT 1
-  FROM test_events r WHERE r.kind='recovered' AND r.product_id=o.product_id
-  AND r.country_code=o.country_code AND r.at>=d.at))
+  FROM test_events r WHERE r.kind IN ('recovered','{END_NOT_MEASURED}')
+  AND r.product_id=o.product_id AND r.country_code=o.country_code AND r.at>=d.at))
 )
 SELECT n.* FROM ends n WHERE NOT EXISTS (SELECT 1 FROM test_events e
  WHERE e.kind IN ('{PULSE_END_NOT_MEASURED}','{END_NOT_MEASURED}')

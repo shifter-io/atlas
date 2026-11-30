@@ -103,17 +103,24 @@ async def test_an_untested_outage_the_tape_shows_down_ends_there_once(database, 
 
 async def test_an_outage_the_tape_does_not_show_down_gets_no_end(database, db):
     """DE has no 'down' on the tape; GB's 'down' was followed by a 'recovered' before the end,
-    NL's by one after it (a later test ended it on the tape)."""
-    prepare(database, ("DE", "GB", "NL"))
+    NL's by one after it (a later test ended it on the tape), FR's by an earlier outage's
+    end_not_measured."""
+    prepare(database, ("DE", "GB", "NL", "FR"))
+    ended = (
+        ("GB", S0 + timedelta(minutes=1), "recovered"),
+        ("NL", LAST + WINDOW, "recovered"),
+        ("FR", S0 + timedelta(minutes=1), "end_not_measured"),
+    )
     with connect(database) as conn:
         alpha = product(conn)
         _outage(conn, alpha, _pulse(conn, alpha, S0))
-        for country, recovered in (("GB", S0 + timedelta(minutes=1)), ("NL", LAST + WINDOW)):
+        for country, at, kind in ended:
             _outage(conn, alpha, _pulse(conn, alpha, S0, country=country))
             _series(conn, alpha, S0, country=country)
-            _series(conn, alpha, recovered, "recovered", country=country)
-    assert (await pulse.evaluate(db, S0 + timedelta(hours=72)))["closed"] == 3
-    assert query(database, ENDS) == []
+            _series(conn, alpha, at, kind, country=country)
+    assert (await pulse.evaluate(db, S0 + timedelta(hours=72)))["closed"] == 4
+    only_the_earlier_end = [("FR", S0 + timedelta(minutes=1))]
+    assert [(row[3], row[1]) for row in query(database, ENDS)] == only_the_earlier_end
 
 
 def _args(tmp_path, **values):
