@@ -1899,9 +1899,10 @@ request in the range and the stop. `/v1/networks` rows carry the 30-day
 `measurementState` on every row too (CHART-HELD-1): `/v1/overlap` `networks[]`,
 `/v1/home` `networks[]` and `insights.exclusivity[]`, and `/v1/targets` `networks[]`, so
 a site marks a held network's figures "held, values as of `valuesAsOf`" wherever they
-stand next to the measured networks' current ones. A held network keeps its place in
-those cards' ranks (as in `/v1/rankings`): leaving it out would move every measured
-network's exclusive score and rank. The chart answers of a held range are drawn on
+stand next to the measured networks' current ones. Its ranks there follow "Ranks of a held
+range" below: no rank for its held values, listed after the ranked networks, and its current
+values, such as its exclusive score, ranked with the measured networks' (leaving those out
+would move every measured network's exclusive score and rank). The chart answers of a held range are drawn on
 the days their values cover (`/v1/networks/{slug}/chart`, below). Every field is null for a network without
 a snapshot product, or a snapshot from before it.
 
@@ -1926,15 +1927,19 @@ API instead ranks the measured networks among themselves, as if no network were 
 each ranking's own rule. That covers the Atlas Score (`rank`; ready or retained scores, ties
 share the better rank), the Success x/10, challenge and browser overalls (`rank`, `rankedOf`;
 ties share the average place), `ranks.uptimePct`, `valueRankAllTargets`, the targets' success,
-challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, the
-`latency` tile rank and the per-country latency ranks. A held range has these ranks null, with
+challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, and the
+`latency` tile rank. A held range has these ranks null, with
 the reason `held`, and no `previousRank`. It is listed after every ranked network: last on
 `/v1/rankings`, `/v1/home` `networks[]` and `/v1/targets` (then by score and name), and, with no
 rank, last on `/v1/networks`. It is no `alternative` of a measured network. The ranks of the
 current groups stay current ranks, the held network among them like any other, because its
 values there are current too: the `uniqueIps`, `countries`, `regions`, `cities` and `asns` tile
 ranks (in the current windows' group, not "1 of 1"), `ranks.datacenterAsnShare`,
-`ranks.listRate` and `exclusiveScore` (`/v1/overlap` "Held networks"). A kind and range without a
+`ranks.listRate`, `exclusiveScore` (`/v1/overlap` "Held networks") and the per-country latency
+ranks (its country rows are the current window's lists, part of `places`). Each measured
+network's `previousRank`, and the rank history the changelog's movers compare with, are
+unmixed the same way: the held networks ranked above it in that build do not count, so a
+network that kept its place among the measured ones is not shown moving. A kind and range without a
 held network keeps the framework's ranks unchanged.
 
 Row fields, from that range's `windowStats` (see "Window statistics of a

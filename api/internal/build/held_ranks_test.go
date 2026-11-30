@@ -5,8 +5,11 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/shifter-io/atlas/api/internal/model"
 	"github.com/shifter-io/atlas/api/internal/snap"
+	"github.com/shifter-io/atlas/api/internal/store"
 	"github.com/shifter-io/atlas/api/internal/testscale"
 )
 
@@ -29,6 +32,14 @@ func heldTestWindow(score Num, state string, rank, overall, overallRank, ranked 
 	}
 }
 
+// withPrevious is w with its balanced previous rank set to previous.
+func withPrevious(w snap.Window, previous Num) snap.Window {
+	s := w.Scores[RankingProfile]
+	s.PreviousRank = previous
+	w.Scores[RankingProfile] = s
+	return w
+}
+
 func heldTestSnapshot(windows map[string]snap.Window) *snap.Snapshot {
 	s := &snap.Snapshot{}
 	for _, id := range slices.Sorted(maps.Keys(windows)) {
@@ -46,18 +57,21 @@ func heldTestSnapshot(windows map[string]snap.Window) *snap.Snapshot {
 // 3 and d sharing it) give way to the measured networks' own 1, 2, 3.
 func TestHeldRanksAreTheMeasuredNetworksOwn(t *testing.T) {
 	t.Parallel()
+	// The previous build was mixed the same way: b 2nd, c and d pushed down
+	// to 3rd and 4th. Among the measured ones c and d kept their places (2nd
+	// and 3rd): no move is shown.
 	held := heldTestSnapshot(map[string]snap.Window{
-		"a": heldTestWindow(90, "ready", 1, 10, 1, 4, snap.StandingMeasured),
-		"b": heldTestWindow(80, "ready", 2, 9.5, 2, 4, snap.StandingFrozen),
-		"c": heldTestWindow(70, "retained", 3, 9, 3, 4, snap.StandingMeasured),
-		"d": heldTestWindow(60, "ready", 3, 9, 3.5, 4, snap.StandingMeasured),
-		"e": heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured),
+		"a": withPrevious(heldTestWindow(90, "ready", 1, 10, 1, 4, snap.StandingMeasured), 1),
+		"b": withPrevious(heldTestWindow(80, "ready", 2, 9.5, 2, 4, snap.StandingFrozen), 2),
+		"c": withPrevious(heldTestWindow(70, "retained", 3, 9, 3, 4, snap.StandingMeasured), 3),
+		"d": withPrevious(heldTestWindow(60, "ready", 3, 9, 3.5, 4, snap.StandingMeasured), 4),
+		"e": withPrevious(heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured), nan),
 	})
 	absent := heldTestSnapshot(map[string]snap.Window{
-		"a": heldTestWindow(90, "ready", 1, 10, 1, 3, snap.StandingMeasured),
-		"c": heldTestWindow(70, "retained", 2, 9, 2.5, 3, snap.StandingMeasured),
-		"d": heldTestWindow(60, "ready", 3, 9, 2.5, 3, snap.StandingMeasured),
-		"e": heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured),
+		"a": withPrevious(heldTestWindow(90, "ready", 1, 10, 1, 3, snap.StandingMeasured), 1),
+		"c": withPrevious(heldTestWindow(70, "retained", 2, 9, 2.5, 3, snap.StandingMeasured), 2),
+		"d": withPrevious(heldTestWindow(60, "ready", 3, 9, 2.5, 3, snap.StandingMeasured), 3),
+		"e": withPrevious(heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured), nan),
 	})
 	before, _ := json.Marshal(held.Products[0].Windows["24h"])
 	unmixHeldRanks(held)
@@ -243,4 +257,31 @@ func heldCopy(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(out)
+}
+
+// The movers' earlier ranks are unmixed too: a network ranked below a held
+// one of its kind in an earlier build counts one place better, a held one
+// has none, and a held network of another kind or build does not count.
+func TestTheMoversEarlierRankLeavesTheHeldNetworksOut(t *testing.T) {
+	t.Parallel()
+	then := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	rows := []store.RankRow{
+		{AsOf: then, Network: "held", Kind: "residential", Rank: 1, Held: true},
+		{AsOf: then, Network: "other-kind", Kind: "mobile", Rank: 1, Held: true},
+		{AsOf: then, Network: "a", Kind: "residential", Rank: 2},
+		{AsOf: then.Add(time.Hour), Network: "later", Kind: "residential", Rank: 1, Held: true},
+	}
+	if got := unmixedRank(rows[2], rows); got != 1 {
+		t.Errorf("a: %v, want 1", got)
+	}
+	if got := unmixedRank(rows[0], rows); got.OK() {
+		t.Errorf("held: %v, want none", got)
+	}
+	// a was 2nd behind a held network then and is 1st now: no move.
+	c := &Context{GeneratedAt: snap.JSISO(then.Add(24 * time.Hour)), Inputs: &store.Inputs{Ranks: rows},
+		Entries: []*entry{{P: &model.Provider{Slug: "a", PrimaryKind: "residential", Score: model.ScoreView{Rank: 1}},
+			Snap: map[string]*snap.Product{"residential": {ID: "a"}}}}}
+	if m := movers(c, rangeMeta("7d"), nil); len(m) != 0 {
+		t.Errorf("movers %+v", m)
+	}
 }
