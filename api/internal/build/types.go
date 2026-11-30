@@ -108,6 +108,10 @@ type WindowStats struct {
 	// partial and poolPartial are the chart answer's partialFirst/partialLast
 	// of the series and of Pool (chartPartial).
 	partial, poolPartial chartPartial
+	// held: the window is held (snap.Window.Held); heldEnd is its period end
+	// (ms), the time its series' t count back from (chartShift).
+	held    bool
+	heldEnd float64
 	// latencyWhy is the reason code of a null LatencyDeltaPct where its rule
 	// gives one (dayLatencyDelta), "" otherwise.
 	latencyWhy string

@@ -62,6 +62,11 @@ type OverlapNetwork struct {
 	// SuccessScore is the network's overall success score in the range;
 	// null when the snapshot has none.
 	SuccessScore *model.SuccessScore `json:"successScore"`
+	// MeasurementState is the network's measurement in the range
+	// (STANDING-FREEZE-1): a held network's row is marked held, its
+	// valuesAsOf the cutoff of its held values (CHART-HELD-1). It keeps its
+	// place in the exclusive score: see overlap.md, "Held networks".
+	MeasurementState Measurement `json:"measurementState"`
 	NAList
 	// ran: the window holds a run of the network (its nulls' reason).
 	ran bool
@@ -136,7 +141,9 @@ func OverlapFor(c *Context, kind, rangeID string) *OverlapAnswer {
 	pairs := kindPairs(c.Snapshot, byID, kind, rangeID)
 	for _, e := range c.Entries {
 		if sp := e.Snap[kind]; sp != nil {
-			ans.Networks = append(ans.Networks, overlapNetwork(e, sp.Window(rangeID), pairs[int(sp.ProductID.F())]))
+			n := overlapNetwork(e, sp.Window(rangeID), pairs[int(sp.ProductID.F())])
+			n.MeasurementState = measurement(sp, rangeID)
+			ans.Networks = append(ans.Networks, n)
 		}
 	}
 	exclusiveScores(ans.Networks)
