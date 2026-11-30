@@ -215,15 +215,23 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 	row.MeasurementState = measurement(src.sp, rangeID)
 	atlas := productAtlasSpark(src.sp, rangeID)
 	row.AtlasScoreSpark, row.AtlasScoreSparkT = atlas.ScoreSeries, atlas.Times
-	row.ValueRankAllTargets, row.valueRanked = publishedValueRank(src.sp, rangeID)
+	if row.MeasurementState.held() { // a held network has no rank (held_ranks.go)
+		row.Standing.Rank = nan
+	} else {
+		row.ValueRankAllTargets, row.valueRanked = publishedValueRank(src.sp, rangeID)
+	}
 	for _, pt := range downsample(s.Success, TrendPoints) {
 		row.Trend, row.TrendT = append(row.Trend, pt.V), append(row.TrendT, pt.T)
 	}
 	return row
 }
 
-// rankingLess orders by score (highest first, unscored last), then name.
+// rankingLess orders by score (highest first, unscored last), then name; a
+// held network after every measured one (FREEZE-HELD-2).
 func rankingLess(a, b RankingRow) bool {
+	if ah, bh := a.MeasurementState.held(), b.MeasurementState.held(); ah != bh {
+		return bh
+	}
 	if a.Score.OK() != b.Score.OK() {
 		return a.Score.OK()
 	}

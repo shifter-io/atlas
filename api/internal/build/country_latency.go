@@ -14,40 +14,42 @@ type countryLatencyGroup struct {
 // Use country percentiles published by the framework, never a mean of city
 // percentiles. Each selected provider/product votes once.
 func addCountryLatencyRanks(entries []*entry) {
-	groups := map[countryLatencyGroup][]Num{}
+	groups, periods := map[countryLatencyGroup][]Num{}, currentPeriods(entries)
 	byProduct := map[*snap.Product]map[string]map[string]model.CountryLatencyRank{}
 	for _, e := range entries {
 		e.P.CountryLatencyRanks = map[string]map[string]map[string]model.CountryLatencyRank{}
 		for kind, p := range e.Snap {
-			windows := countryLatencyWindows(kind, p, groups)
+			windows := countryLatencyWindows(kind, p, groups, periods)
 			byProduct[p] = windows
 			e.P.CountryLatencyRanks[kind] = windows
 		}
 	}
 	for _, e := range entries {
 		for kind, p := range e.Snap {
-			rankCountryLatencies(kind, p, byProduct[p], groups)
+			rankCountryLatencies(kind, p, byProduct[p], groups, periods)
 		}
 	}
 }
 
 // countryLatencyKey is the group a product's country latency in a range
-// competes in.
-func countryLatencyKey(kind string, p *snap.Product, rangeID, country string) countryLatencyGroup {
-	w := p.Window(rangeID)
-	return countryLatencyGroup{kind, p.Cohort, rangeID, w.Period.Start, w.Period.End, country}
+// competes in: a held window's is the current windows' (its country rows are
+// the current window's lists, rankPeriod).
+func countryLatencyKey(kind string, p *snap.Product, rangeID, country string, periods map[periodKey]snap.Period) countryLatencyGroup {
+	w := rankPeriod(periods, kind, p, rangeID)
+	return countryLatencyGroup{kind, p.Cohort, rangeID, w.Start, w.End, country}
 }
 
 // countryLatencyWindows is p's country latencies per range, unranked, each
 // latency also added to its group.
-func countryLatencyWindows(kind string, p *snap.Product, groups map[countryLatencyGroup][]Num) map[string]map[string]model.CountryLatencyRank {
+func countryLatencyWindows(kind string, p *snap.Product, groups map[countryLatencyGroup][]Num,
+	periods map[periodKey]snap.Period) map[string]map[string]model.CountryLatencyRank {
 	windows := map[string]map[string]model.CountryLatencyRank{}
 	for _, r := range Ranges {
 		countries := countryLatencies(p.Window(r.ID).Breakdowns["country"])
 		windows[r.ID] = countries
 		for country, value := range countries {
 			if value.P50.OK() {
-				k := countryLatencyKey(kind, p, r.ID, country)
+				k := countryLatencyKey(kind, p, r.ID, country, periods)
 				groups[k] = append(groups[k], value.P50)
 			}
 		}
@@ -75,10 +77,11 @@ func countryLatencies(rows []snap.BreakdownRow) map[string]model.CountryLatencyR
 
 // rankCountryLatencies sets each country latency's peer count and rank
 // in its group.
-func rankCountryLatencies(kind string, p *snap.Product, windows map[string]map[string]model.CountryLatencyRank, groups map[countryLatencyGroup][]Num) {
+func rankCountryLatencies(kind string, p *snap.Product, windows map[string]map[string]model.CountryLatencyRank,
+	groups map[countryLatencyGroup][]Num, periods map[periodKey]snap.Period) {
 	for rangeID, countries := range windows {
 		for country, value := range countries {
-			peers := groups[countryLatencyKey(kind, p, rangeID, country)]
+			peers := groups[countryLatencyKey(kind, p, rangeID, country, periods)]
 			value.Peers = len(peers)
 			if value.P50.OK() {
 				value.Rank = latencyRank(value.P50, peers)

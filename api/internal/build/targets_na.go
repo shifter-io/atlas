@@ -75,13 +75,13 @@ func (a *TargetsAnswer) listNA(engine string) error {
 			if engine != "" && c.BrowserCell != nil {
 				tried += "/" + engine
 			}
-			f := naFacts{measured: n.tried[tried], ran: c.Requests.OK() && c.Requests > 0, priced: n.price.OK()}
+			f := naFacts{measured: n.tried[tried], ran: c.Requests.OK() && c.Requests > 0, priced: n.price.OK(), held: n.MeasurementState.held()}
 			f.fewSuccesses = c.NetworkCell != nil && c.fewSuccesses
 			if err := add("networks[].cells."+id+".", c, f); err != nil {
 				return err
 			}
 		}
-		if err := add("networks[].", n, naFacts{measured: true, ran: true, priced: n.price.OK()}, "cells"); err != nil {
+		if err := add("networks[].", n, naFacts{measured: true, ran: true, priced: n.price.OK(), held: n.MeasurementState.held()}, "cells"); err != nil {
 			return err
 		}
 	}

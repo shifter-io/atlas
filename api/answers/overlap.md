@@ -37,7 +37,7 @@ is stored per kind and range (`/v1/overlap/<kind>/<range>`), precomputed with th
 | `networks[].exclusiveScore` | `{score, rank, rankedOf, status}`: `exclusiveIps` on the 1-10 scale, `max(1, 10 × exclusiveIps ÷ the highest exclusiveIps of the kind)`; `rank` by `exclusiveIps` among the networks with one (a tie shares the average place), `rankedOf` how many, `status` `ranked`. Null with `exclusiveIps` (same reason). Display only (`FIELDS.md`, "Exclusive score"; EXCLUSIVE-SCORE-1). | |
 | `networks[].label` | `fully_exclusive`, `mostly_exclusive`, `mixed` or `resale` (rule below). Null when a share is unknown. | |
 | `networks[].likelyUpstream` | `{slug, name, shareOfOurs}` of the network its pool sits mostly inside (rule below), or null. | |
-| `networks[].measurementState` | `{status, lastMeasuredAt, frozenSince, valuesAsOf}`, as `/v1/rankings` `networks[].measurementState`: `status` `frozen` or `stopped` marks a held network (CHART-HELD-1, "Held networks" below). | `windows[r].standing` |
+| `networks[].measurementState` | `{status, lastMeasuredAt, frozenSince, valuesAsOf}`, as `/v1/rankings` `networks[].measurementState`: `status` `frozen` or `stopped` marks a held network (CHART-HELD-1, "Held networks" below), and its `currentFields` (FREEZE-HELD-2) names the groups served from the current window. | `windows[r].standing` |
 | `networks[].peers[]` | Every network of the kind it shares exit IPs with in the range, most shared first (ties by slug): `slug`, `sharedIps`, `shareOfOurs` (measured shared ÷ `ips_ours`), `shareOfTheirs` (measured shared ÷ `ips_theirs`). `sharedIps` is on this network's pool: `shareOfOurs × poolIps`, rounded (#1283), so one pair's two rows can differ; the shares and the order are the measured pair's. | `windows[r].overlap.peers`, as the snapshot's overlap rows of the range |
 | `market.networks` | How many networks are in `networks[]`. | |
 | `market.sumOfPools` | Σ `poolIps`. | |
@@ -111,10 +111,13 @@ they only fall while it stays held. Its row carries `measurementState` (`status`
 `valuesAsOf`: the cutoff of its held values), so a site marks it held wherever it is
 compared with the measured networks' current pools (CHART-HELD-1).
 
-It keeps its place in `exclusiveScore`, as a frozen network keeps its rank in
-`/v1/rankings`. Taking it out of the ranking would change every measured network's
-`exclusiveScore` (the leader is its pool when it has the largest) and `rank`/`rankedOf`;
-the marker says so instead, and no measured network's figure changes. `/v1/home`
+It keeps its place in `exclusiveScore`: its pool and overlap are the current window's
+(`measurementState.currentFields` names `pool` and `overlap`), so they rank among the
+current ones like any other network's. Taking it out of the ranking would change every
+measured network's `exclusiveScore` (the leader is its pool when it has the largest) and
+`rank`/`rankedOf`. The ranks of its held values (its Atlas Score, Success x/10 and the
+rest) are null instead (`FIELDS.md` "Ranks of a held range", FREEZE-HELD-2), so its
+`successScore.rank` here is null with the reason `held`. `/v1/home`
 `insights.exclusivity[]` rows carry the same `measurementState`.
 
 ## Size

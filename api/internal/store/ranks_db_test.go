@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -87,6 +88,48 @@ func TestMoversCompareTheRankOfTheRangesOldestKeptBuild(t *testing.T) {
 		}
 		if moves > 0 && (m[0].Slug != "acme" || m[0].Delta != -1 || m[1].Slug != "shifter" || m[1].PreviousRank != 2 || m[1].Delta != 1) {
 			t.Errorf("%s movers %+v: want acme down one, shifter up one from 2nd", rangeID, m)
+		}
+	}
+}
+
+// FREEZE-HELD-2: the rank history says which network was held in each
+// build, with its kind, so the movers leave out the place a held network
+// took. acme was held 3 days ago, frozen above shifter (1st and 2nd); among
+// the measured networks shifter was 1st then and is 1st now: no move.
+func TestTheRankHistoryMarksAHeldNetwork(t *testing.T) {
+	t.Parallel()
+	db, _ := networkLists(t)
+	now := time.Date(2026, 11, 17, 3, 5, 0, 0, time.UTC)
+	var doc map[string]any
+	if err := json.Unmarshal(rankedHead(t, now.Add(-3*24*time.Hour), 2, 1), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range doc["networks"].([]any) {
+		if n := raw.(map[string]any); n["provider"] == "acme" {
+			n["windows"].(map[string]any)["30d"].(map[string]any)["standing"] = map[string]any{"status": "frozen"}
+		}
+	}
+	held, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Publish(t, held)
+	db.Publish(t, rankedHead(t, now, 1, 2))
+	in := load(t, db)
+	var got []string
+	for _, r := range in.Ranks {
+		got = append(got, r.Network+" "+r.Kind+" "+strconv.FormatBool(r.Held))
+	}
+	if want := []string{"acme:residential:network residential true", "shifter:residential:network residential false"}; !slices.Equal(got, want) {
+		t.Fatalf("ranks %v, want %v", got, want)
+	}
+	res, err := build.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range res.Pages.Changelog["7d"].Movers {
+		if m.Slug == "shifter" {
+			t.Errorf("shifter kept its place among the measured networks: %+v", m)
 		}
 	}
 }
