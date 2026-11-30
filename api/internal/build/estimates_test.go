@@ -146,3 +146,33 @@ func TestADayHasOneIPCountInEveryRange(t *testing.T) {
 		t.Errorf("window figures %v %v", week.UniqueIps, month.UniqueIps)
 	}
 }
+
+// The 7d changelog pool entry counts its days on the chart's scale, the 30d
+// window's (review of #1458): day 25 Nov is 50 × 3, not 50 × 2.5.
+func TestThe7dPoolEntryCountsDaysLikeItsChart(t *testing.T) {
+	t.Parallel()
+	p := decodeProduct(t, dayScaleProduct)
+	week := p.Window("7d")
+	slots := countedDays(week, dayWindow(p, week))
+	if len(slots) != 1 || slots[0].ips != 150 {
+		t.Errorf("7d counted days %+v, want one of 150 IPs", slots)
+	}
+}
+
+// A held (frozen) window's daily points keep its own window's scale, as
+// before CHART-DAYS-1: its series are kept from before the stop, and the
+// held-window chart is its own task.
+func TestAHeldWindowsDaysKeepItsOwnScale(t *testing.T) {
+	t.Parallel()
+	p := decodeProduct(t, dayScaleProduct)
+	week := p.Windows["7d"]
+	week.Standing = &snap.WindowStanding{Status: snap.StandingFrozen}
+	p.Windows["7d"] = week
+	ws := windowStats(&model.Provider{}, p, "7d", nil)
+	if len(ws.Pool) != 2 || ws.Pool[0].V != 100 || ws.Pool[1].V != 125 {
+		t.Errorf("held 7d pool %+v, want [100 125]", ws.Pool)
+	}
+	if slots := countedDays(week, dayWindow(p, week)); len(slots) != 1 || slots[0].ips != 125 {
+		t.Errorf("held 7d counted days %+v", slots)
+	}
+}

@@ -106,7 +106,8 @@ func TestEveryChangeEventIsMadeAndRegistered(t *testing.T) {
 		}
 	}
 	add(performanceEntries(base, ws))
-	add(poolEntries(base, dailyPool([2]Num{100, 90}, [2]Num{100, 100}, [2]Num{100, 90}, [2]Num{100, 80}, [2]Num{100, 70}, [2]Num{100, 60}), "30d"))
+	pool := dailyPool([2]Num{100, 90}, [2]Num{100, 100}, [2]Num{100, 90}, [2]Num{100, 80}, [2]Num{100, 70}, [2]Num{100, 60})
+	add(poolEntries(base, pool, pool, "30d"))
 	de, pl := snap.CountryIPs{Country: "Germany", CountryCode: "DE", Ips: 10}, snap.CountryIPs{Country: "Poland", CountryCode: "PL", Ips: 5}
 	add(recentEntries(base, &snap.Product{Windows: map[string]snap.Window{"24h": changeWindow(50, 0.95, de), "7d": changeWindow(300, 0.9, de, pl, pl)}}, "24h"))
 	c := changeFixture()

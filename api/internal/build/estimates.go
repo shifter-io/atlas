@@ -119,6 +119,17 @@ func hoursOf(w snap.Window) []releasedHour {
 // the 30d chart's for one network).
 func dayIps(days snap.Window, r snap.SeriesRow) Num { return scaledIps(days, r.UniqueIps) }
 
+// dayWindow is the window whose breakdown scale window w's daily IP points
+// take (dayIps): the product's 30d window, or w itself while w is held
+// (frozen or stopped: its series are kept from before the stop, its
+// estimate is the current build's; the held-window chart is its own task).
+func dayWindow(sp *snap.Product, w snap.Window) snap.Window {
+	if w.Held() {
+		return w
+	}
+	return sp.Window("30d")
+}
+
 // ipPoints is window w's IP chart over its series rows (age gives a point's
 // T from a stamp): in the 24h range one point per released hour when the
 // window has them, else one point per row, a daily row's IPs by dayIps under

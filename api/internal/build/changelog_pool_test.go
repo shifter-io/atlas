@@ -77,12 +77,12 @@ func TestCountedDays(t *testing.T) {
 	t.Parallel()
 	w := dailyPool([2]Num{100, 50}, [2]Num{100, 60}, [2]Num{0, 0}, [2]Num{100, 70}, [2]Num{100, 80}, [2]Num{100, 90})
 	w.Series[4].UniqueIps = nan
-	got := countedDays(w)
+	got := countedDays(w, w)
 	if len(got) != 1 || got[0].ips != 60 || got[0].end != snap.Ms("2026-11-06T12:00:00Z") {
 		t.Errorf("counted %+v, want only the second day (60 IPs, ending 6 Nov 12:00)", got)
 	}
 	w.Metrics.Completed = 0
-	if got := countedDays(w); len(got) != 0 {
+	if got := countedDays(w, w); len(got) != 0 {
 		t.Errorf("a window that never ran counts %+v", got)
 	}
 }
@@ -132,7 +132,7 @@ func TestSameSamplingAndAnEmptyOpening(t *testing.T) {
 	w := changeWindow(50, nan)
 	w.Estimated = &snap.Estimated{BreakdownScale: nan, Series: []snap.EstimatedHour{{Start: "2026-11-10T08:00:00Z", UniqueIps: 0},
 		{Start: "2026-11-10T10:00:00Z", UniqueIps: 150}}}
-	if d, _, at := poolChange(w, "24h"); !math.IsNaN(d) || !math.IsNaN(at) {
+	if d, _, at := poolChange(w, w, "24h"); !math.IsNaN(d) || !math.IsNaN(at) {
 		t.Errorf("an opening hour without IPs moved %v at %v", d, at)
 	}
 }
