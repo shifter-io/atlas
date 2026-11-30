@@ -14,6 +14,12 @@ type RankRow struct {
 	AsOf    time.Time
 	Network string // the head network's id, the snapshot product's ID
 	Rank    int32
+	// Kind is the network's kind, and Held whether its 30d window was held
+	// in that build (STANDING-FREEZE-1): the build ranks a held window's
+	// kept score among the measured ones, which the API leaves out
+	// (FREEZE-HELD-2, build/held_ranks.go).
+	Kind string
+	Held bool
 }
 
 // RankHistoryDays is how far back the rank read goes: the longest range.
@@ -22,7 +28,8 @@ const RankHistoryDays = 30
 // rankHistorySQL is every ranked head network of each published build of the
 // RankHistoryDays before the build $1, oldest first. The calculator keeps one
 // published build a day for 30 days (calculated/store_retention.py).
-const rankHistorySQL = `SELECT b.as_of, n->>'id', (n->'windows'->'30d'->'scores'->'balanced'->>'rank')::integer
+const rankHistorySQL = `SELECT b.as_of, n->>'id', (n->'windows'->'30d'->'scores'->'balanced'->>'rank')::integer,
+ coalesce(n->>'kind', ''), coalesce(n->'windows'->'30d'->'standing'->>'status' IN ('frozen', 'stopped'), false)
  FROM public.calculation_builds b JOIN public.calculated_snapshots s ON s.build_id = b.build_id
  CROSS JOIN public.calculation_builds cur
  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'networks') = 'array'
@@ -39,7 +46,7 @@ func (in *Inputs) loadRanks(ctx context.Context, tx pgx.Tx) (err error) {
 		return nil
 	}
 	in.Ranks, err = collect(ctx, tx, rankHistorySQL, func(r pgx.Rows, v *RankRow) error {
-		return r.Scan(&v.AsOf, &v.Network, &v.Rank)
+		return r.Scan(&v.AsOf, &v.Network, &v.Rank, &v.Kind, &v.Held)
 	}, in.Snapshot.BuildID, RankHistoryDays)
 	return err
 }

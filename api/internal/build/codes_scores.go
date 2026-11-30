@@ -50,6 +50,7 @@ func init() {
 			NANoSuccesses, "Tries but no success.",
 			NAIncompleteTargets, "A target of the bill has no cost.",
 			NANoCheaperPeer, "No cheaper network of the kind with a success rate close enough.",
+			NAHeld, "The range is held (not measured now): it has no rank among the measured networks.",
 			NANoPulseFleet, "No pulse batch in the published snapshot.",
 			NANotNamedByProvider, "The provider names no plan or pool.",
 			NAMethodologyFileUnknown, "The API holds no rules file for this methodology id.",

@@ -22,8 +22,9 @@ import (
 // a little lower than the calculation would make them. A partial score moves
 // with its group's offset (never above 10), and a previous score with its
 // own. A group without a partial score is left as it is. Held windows, and
-// the days of a network whose 30d window is held, keep their stored values
-// and are in no group (as in shiftSuccessScores). The series points'
+// the days of a network whose 30d window is held, are in no group (as in
+// shiftSuccessScores): their scores stay as stored, and unmixHeldRanks,
+// which runs first, has left their ranks null. The series points'
 // success_score has no target count and keeps the calculation's values.
 
 // DefaultScoreMinTargets is the card targets a success score needs to be

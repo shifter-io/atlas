@@ -119,3 +119,28 @@ func TestNoPartialScoreChangesNothing(t *testing.T) {
 	}
 	rankPartialScores(nil, DefaultScoreMinTargets)
 }
+
+// In the build's order, after the held ranks are unmixed (FREEZE-HELD-2): a
+// held network stays unranked with its stored score, a partial one is not
+// ranked again, and the full ones are ranked among themselves.
+func TestAPartialScoreBesideAHeldOne(t *testing.T) {
+	t.Parallel()
+	held := partialNetwork(8, 9.5, 2, nan)
+	w := held.Windows["24h"]
+	w.Standing = &snap.WindowStanding{Status: snap.StandingFrozen}
+	held.Windows["24h"] = w
+	s := &snap.Snapshot{Products: []snap.Product{held, partialNetwork(2, 10, 1, nan), partialNetwork(8, 9, 3, nan), partialNetwork(8, 8, 4, nan)}}
+	unmixHeldRanks(s)
+	rankPartialScores(s, DefaultScoreMinTargets)
+	type want struct {
+		score, rank, of Num
+		status          string
+	}
+	wants := []want{{9.5, nan, nan, scoreRanked}, {10, nan, nan, scorePartial}, {10, 1, 2, scoreRanked}, {9, 2, 2, scoreRanked}}
+	for i, p := range s.Products {
+		o, w := p.Windows["24h"].SuccessOverall, wants[i]
+		if o.Score != w.score || o.Status != w.status || fmt.Sprint(o.Rank, o.RankedOf) != fmt.Sprint(w.rank, w.of) {
+			t.Errorf("network %d: %v rank %v of %v %s, want %+v", i, o.Score, o.Rank, o.RankedOf, o.Status, w)
+		}
+	}
+}

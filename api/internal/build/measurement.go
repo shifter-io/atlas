@@ -11,13 +11,17 @@ import (
 // published values from before it stopped, ValuesAsOf their build's cutoff,
 // FrozenSince the first build that froze them); or stopped (no earlier values:
 // no score and no rank). LastMeasuredAt is the network's newest stored
-// request. Every field is null for a network without a measured window, or a
-// snapshot from before it.
+// request. CurrentFields names the groups of fields a held range serves
+// from the current window, not from its held copy (heldCurrentFields,
+// FREEZE-HELD-2); absent when the range is measured, so a measured range's
+// answer is unchanged. Every field is null for
+// a network without a measured window, or a snapshot from before it.
 type Measurement struct {
 	Status         model.Str `json:"status"`
 	LastMeasuredAt *string   `json:"lastMeasuredAt"`
 	FrozenSince    *string   `json:"frozenSince"`
 	ValuesAsOf     *string   `json:"valuesAsOf"`
+	CurrentFields  []string  `json:"currentFields,omitempty"`
 }
 
 // measurement is the measurement of a network's product window rangeID (sp
@@ -30,8 +34,12 @@ func measurement(sp *snap.Product, rangeID string) Measurement {
 	if s == nil {
 		return Measurement{}
 	}
-	return Measurement{Status: model.S(s.Status), LastMeasuredAt: isoTime(s.LastMeasured),
+	m := Measurement{Status: model.S(s.Status), LastMeasuredAt: isoTime(s.LastMeasured),
 		FrozenSince: isoTime(s.FrozenSince), ValuesAsOf: isoTime(s.ValuesFrom)}
+	if m.held() {
+		m.CurrentFields = heldCurrentFields
+	}
+	return m
 }
 
 // isoTime is a snapshot time as Date.prototype.toISOString; nil when it is

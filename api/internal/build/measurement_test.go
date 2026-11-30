@@ -19,7 +19,7 @@ func TestMeasurementServesTheWindowStanding(t *testing.T) {
 	frozen := &snap.WindowStanding{Status: snap.StandingFrozen, LastMeasured: &last, FrozenSince: &last, ValuesFrom: &from}
 	got, _ := json.Marshal(measurement(standingProduct(frozen), "24h"))
 	want := `{"status":"frozen","lastMeasuredAt":"2026-11-19T13:10:00.000Z","frozenSince":"2026-11-19T13:10:00.000Z",` +
-		`"valuesAsOf":"2026-11-19T13:00:00.000Z"}`
+		`"valuesAsOf":"2026-11-19T13:00:00.000Z","currentFields":["pool","places","overlap","outages"]}`
 	if string(got) != want {
 		t.Fatalf("frozen: %s, want %s", got, want)
 	}
@@ -30,6 +30,11 @@ func TestMeasurementServesTheWindowStanding(t *testing.T) {
 		}
 	}
 	measured := &snap.WindowStanding{Status: snap.StandingMeasured, LastMeasured: &last}
+	// A measured range names no current fields: its answer is unchanged (FREEZE-HELD-2).
+	if got, _ := json.Marshal(measurement(standingProduct(measured), "24h")); string(got) !=
+		`{"status":"measured","lastMeasuredAt":"2026-11-19T13:10:00.000Z","frozenSince":null,"valuesAsOf":null}` {
+		t.Errorf("measured: %s", got)
+	}
 	if standingProduct(measured).Window("24h").Held() || !standingProduct(frozen).Window("24h").Held() {
 		t.Error("only a frozen or stopped window is held")
 	}
