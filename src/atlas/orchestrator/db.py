@@ -86,6 +86,10 @@ DEFAULTS: dict[str, Any] = {
     "pulse.latency_windows": 2,
     "pulse.settle_seconds": 180,
     "pulse.evaluated_until": None,
+    # OUTAGE-STALE-1 (pulse_stale.close_untested): an open per-country outage whose network has
+    # had no test of its kind in its country for this many hours closes at its last test there
+    # as 'not_measured'. Longer than any normal cadence (pulses hourly, daily tests daily).
+    "pulse.untested_close_hours": 48,
     # Latency under load: every pulse slot of a census target adds one 'load' batch per runner
     # region, in the region's reference country (load_references), where every product fires
     # census_concurrency requests at census concurrency. The reference is chosen once per UTC
