@@ -356,3 +356,38 @@ def test_only_the_browser_and_challenge_overalls_rank_shifted():
     assert sorted(values.values()) == [5.0, 6.0, 8.0]
     values = standing_shift.served("browser:camoufox", live, [(frozen, {"browser|chrome": 6})])
     assert [values[id(s)] for s in (*live, frozen)] == [10.0, 8.0, 5.0]
+
+
+def test_hours_removed_as_not_measured_count_as_covered():
+    """FREEZE-FAULT-1: an hour an operator removed as not measured counts as covered, once even
+    when rows remain in it, and from it when it is the window's first."""
+    rows = [{"bucket_start": AS_OF - (k + 1) * HOUR} for k in range(10)]
+    removed = [AS_OF - (k + 1) * HOUR for k in range(9, 30)]
+    assert standing.hours(rows, AS_OF, removed) == (30, 30)
+    assert standing.hours([], AS_OF, removed[1:]) == (20, 30)
+    assert standing.hours(rows, AS_OF, ()) == standing.hours(rows, AS_OF) == (10, 10)
+
+
+def test_a_held_window_whose_stopped_hours_were_removed_lifts_at_once():
+    """A 24h window frozen 20 hours ago and measured again for 3 hours stays frozen (3 of 24
+    hours); with the 21 hours before them removed as not measured it lifts at once. With 19 of
+    them removed (2 really missed, 22 of 24 hours) it still lifts; with 15 (18 of 24) it does
+    not. A measured network's windows are measured whatever was removed."""
+    held = stored(standing.FROZEN, (AS_OF - 20 * HOUR).isoformat())
+    held["windows"]["24h"]["metrics"]["last_observed"] = (AS_OF - 21 * HOUR).isoformat()
+    found = {held["id"]: {"held": held, "measured": None}}
+    back = [{"bucket_start": AS_OF - (k + 1) * HOUR} for k in range(3)]
+    removed = [AS_OF - (k + 1) * HOUR for k in range(3, 24)]
+    status = {}
+    for name, gone in (("none", []), ("all", removed), ("19", removed[2:]), ("15", removed[6:])):
+        networks = [entry(AS_OF - HOUR)]
+        networks[0]["windows"]["24h"]["_hours"] = standing.hours(back, AS_OF, gone)
+        standing.mark(networks, found, AS_OF, CONFIG)
+        status[name] = networks[0]["windows"]["24h"]["standing"]["status"]
+    assert status == {"none": "frozen", "all": "measured", "19": "measured", "15": "frozen"}
+    measured = [entry(AS_OF - HOUR)]
+    measured[0]["windows"]["24h"]["_hours"] = standing.hours(back, AS_OF, removed)
+    standing.mark(measured, {}, AS_OF, CONFIG)
+    windows = measured[0]["windows"].values()
+    assert {w["standing"]["status"] for w in windows} == {standing.MEASURED}
+    assert all("_held" not in w for w in windows)

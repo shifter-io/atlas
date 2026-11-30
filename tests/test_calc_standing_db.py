@@ -3,18 +3,24 @@ freeze_after_hours keeps the standing of the newest published build in which it 
 measured, is no peer of the measured networks, and lifts only once measured and covered again."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from calculated_cases import lenient_policy
 from calculated_network_scores_cases import run
 from test_calculated_hourly_reads import HOUR, History, floor_hour
+from test_ingest_role import psql
 
 from atlas.calculated import standing, store
 from atlas.calculated.calculator import calculate
+from atlas.providers.credentials import read_credentials
+from atlas.storage import connect
 
 pytest_plugins = ["test_storage"]
 
 PROVIDERS = ("alpha", "beta", "gamma", "delta")
+NOT_MEASURED = Path(__file__).parents[1] / "scripts/db/not-measured-hours.sql"
+RECORDED = "SELECT product_id,hour,reason FROM not_measured_hours ORDER BY 1,2"
 # What a frozen window keeps unchanged from the build its values are from.
 KEPT = ("metrics", "series", "period", "uptime", "readiness")
 
@@ -136,3 +142,51 @@ async def test_the_first_frozen_build_looks_back_for_the_last_measured_values(da
     for w in found["epsilon"]["windows"].values():
         assert w["standing"]["status"] == standing.STOPPED
         assert w["scores"] == {} and "success_overall" not in w
+
+
+def not_measured(database, provider, since, until, *, apply=True):
+    """Record provider's hours from since up to until as not measured with the operator's file
+    (scripts/db/not-measured-hours.sql), as a correction does; its dry run unless apply."""
+    with connect(database) as conn:
+        found = conn.execute("SELECT product_id FROM products WHERE provider=%s", (provider,))
+        product = found.fetchone()[0]
+    names = {"product": product, "from": since.isoformat(), "until": until.isoformat()}
+    names["reason"] = "our IP-check host was refused"
+    head = "".join(f"\\set {k} '{v}'\n" for k, v in names.items())
+    credentials = read_credentials(database, "postgres")
+    return product, psql(credentials, head + NOT_MEASURED.read_text(), apply=apply)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_removed_as_not_measured_lifts_at_the_next_build(database, tmp_path):
+    """FREEZE-FAULT-1: delta's stop of more than a day is frozen, as in the case above; once the
+    operator records the stopped hours as not measured (their data were removed as our fault),
+    they count as covered, and the first build with delta measured again lifts every window at
+    once with that build's own values. The file's dry run records nothing; applied twice, the
+    hours are recorded once."""
+    end = floor_hour(datetime.now(UTC)) + HOUR
+    h = History(database, tmp_path, end)
+    for provider in PROVIDERS:
+        await run(h, provider, HOUR, 150)
+    on = policy(tmp_path)
+    first = networks(database, calculate(database, on, as_of=end, publish=True))
+    for provider in PROVIDERS[:3]:
+        await run(h, provider, -26 * HOUR, 150)
+    frozen = networks(database, calculate(database, on, as_of=end + 27 * HOUR, publish=True))
+    assert frozen["delta"]["windows"]["24h"]["standing"]["status"] == standing.FROZEN
+    await run(h, "delta", -28 * HOUR, 150)
+    _, out = not_measured(database, "delta", end, end + 27 * HOUR + HOUR / 2, apply=False)
+    assert "dry run: rolled back" in out
+    with connect(database) as conn:
+        assert conn.execute(RECORDED).fetchall() == []
+    product, out = not_measured(database, "delta", end, end + 27 * HOUR + HOUR / 2)
+    assert "dry run" not in out
+    not_measured(database, "delta", end, end + 27 * HOUR + HOUR / 2)
+    with connect(database) as conn:
+        recorded = conn.execute(RECORDED).fetchall()
+    assert [(p, at) for p, at, _ in recorded] == [(product, end + k * HOUR) for k in range(28)]
+    back = networks(database, calculate(database, on, as_of=end + 29 * HOUR, publish=True))
+    for label, w in back["delta"]["windows"].items():
+        assert w["standing"]["status"] == standing.MEASURED, label
+        assert w["metrics"]["last_observed"] > (end + 27 * HOUR).isoformat(), label
+        assert w["metrics"] != first["delta"]["windows"][label]["metrics"], label
