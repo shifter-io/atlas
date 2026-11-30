@@ -45,7 +45,7 @@ func TestDayScoresAreFiledUnderTheDateHoldingMostOfTheirWindow(t *testing.T) {
 	}
 	want := func(score int, start, end string) string {
 		return `{"score":` + strconv.Itoa(score) + `,"rank":1,"rankedOf":2,"status":"ranked","basis":"card_targets",` +
-			`"targets":["generic_http"],"scoreWindow":{"start":"` + start + `","end":"` + end + `"}}`
+			`"targets":["generic_http"],"targetsScored":1,"scoreWindow":{"start":"` + start + `","end":"` + end + `"}}`
 	}
 	cases := []struct {
 		name, product string

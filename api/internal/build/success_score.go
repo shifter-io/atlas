@@ -53,7 +53,7 @@ func overallScore(o *snap.SuccessOverall) *model.SuccessScore {
 		return nil
 	}
 	s := &model.SuccessScore{MetricScore: model.MetricScore{Score: o.Score, Rank: o.Rank, RankedOf: o.RankedOf, Status: o.Status},
-		Targets: o.Targets, Weights: o.Weights}
+		Targets: o.Targets, Weights: o.Weights, TargetsScored: len(o.Targets)}
 	if s.Targets == nil {
 		s.Targets = map[string]Num{}
 	}
