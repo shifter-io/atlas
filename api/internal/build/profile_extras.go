@@ -2,8 +2,9 @@ package build
 
 import "github.com/shifter-io/atlas/api/internal/model"
 
-// ProfileScore is the network's score with the ready networks of its kind it
-// was set against (null when unknown) and its standing among them.
+// ProfileScore is the network's score with the networks of its kind its
+// rank is out of (those with a standing rank, ranked_peers.go; null when
+// none has one) and its standing among them.
 type ProfileScore struct {
 	model.ScoreView
 	Peers    Num      `json:"peers"`
@@ -35,8 +36,8 @@ type Protocol struct {
 
 func profileScore(s model.ScoreView) ProfileScore {
 	peers := nan
-	if s.Peers.OK() && s.Peers > 0 {
-		peers = s.Peers
+	if s.RankedPeers.OK() && s.RankedPeers > 0 {
+		peers = s.RankedPeers
 	}
 	standing := Standing{Rank: model.StandingRank(s.Rank, s.Composite, s.Peers), Peers: peers}
 	return ProfileScore{ScoreView: s, Peers: peers, Standing: standing}

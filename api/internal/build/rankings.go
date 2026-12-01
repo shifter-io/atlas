@@ -29,7 +29,8 @@ type RankingsAnswer struct {
 // RankingRow is one network of a ranking. Position is its place in the list
 // (1 = first): measured networks by their range score, highest first, then the
 // unscored ones by name. Rank is the published rank among the ready networks
-// of the same kind (Peers of them), so two kinds can each have a #1.
+// of the same kind, so two kinds can each have a #1; Peers is how many
+// networks of the kind have a standing rank (ranked_peers.go).
 type RankingRow struct {
 	Position     int             `json:"position"`
 	Slug         string          `json:"slug"`
@@ -197,13 +198,15 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 		RowPricing: rowPricing(p.Pricing), RowTrust: rowTrust(p.Trust), WindowFigures: s.WindowFigures,
 		Trend: []Num{}, TrendT: []Num{}, successes: nan, latencyWhy: s.latencyWhy}
 	// A measured network's score, grade and rank are its group's for this range.
+	alone := row.Peers
 	if sp := src.sp; sp != nil {
 		w := sp.Window(rangeID)
 		score, ok := w.Scores[RankingProfile]
 		row.Score, row.Grade, row.Rank, row.PreviousRank, row.Peers = nan, nil, nan, nan, nan
 		row.Breakdown = model.NewBreakdown()
 		if ok {
-			row.Score, row.Grade, row.Rank, row.PreviousRank, row.Peers = score.Score, score.Grade, score.Rank, score.PreviousRank, score.Peers()
+			row.Score, row.Grade, row.Rank, row.PreviousRank, row.Peers = score.Score, score.Grade, score.Rank, score.PreviousRank, rankedPeers(score)
+			alone = score.Peers() // the framework's peers: 1 when alone in its kind
 			row.why = whyOf(score)
 			for k, c := range score.Components {
 				row.Breakdown.Set(k, c.Value)
@@ -211,7 +214,7 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 		}
 		row.successes, row.BrowserOverall = w.Metrics.Successes, rowBrowser(w)
 	}
-	row.Standing = Standing{Rank: model.StandingRank(row.Rank, row.Score, row.Peers), Peers: row.Peers}
+	row.Standing = Standing{Rank: model.StandingRank(row.Rank, row.Score, alone), Peers: row.Peers}
 	row.MeasurementState = measurement(src.sp, rangeID)
 	atlas := productAtlasSpark(src.sp, rangeID)
 	row.AtlasScoreSpark, row.AtlasScoreSparkT = atlas.ScoreSeries, atlas.Times
