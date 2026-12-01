@@ -138,6 +138,10 @@ func (pg *Pages) addDetails(generatedAt string, details map[string]*ProviderDeta
 			pg.Charts[key+"/"+rangeID] = networkChart(generatedAt, ans.Network.Slug, ans.Kind, rangeID, ws)
 			ans.Stats[rangeID] = &RangeStats{WindowStats: ws, Ranks: noRanks(), ClaimShare: claimShare(ws.UniqueIps, ans.Profile.Pool.ClaimedPoolSize),
 				AttemptsPerSuccess: attemptsPerSuccess(ws.RequestSuccessRate)}
+			if t := ans.Ranges[rangeID]; t != nil {
+				// One latencyP50 per network and range (API-LATENCY-NAME-1).
+				t.LatencyP50, t.LatencyP90, t.LatencyP99 = ws.LatencyP50, ws.LatencyP90, ws.LatencyP99
+			}
 		}
 	}
 }

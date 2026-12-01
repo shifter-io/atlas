@@ -24,6 +24,6 @@
  "every-request": {
   "/v1/networks": "3782b0261c13f35c8a9cf81e757a393e97c89acabb753e2d44801278dd9c9174",
   "/v1/networks/all/all": "0c3dc2dfd8b86a6f4f0b680288abaad52cebbba4df646671f186c4bb6f1323ff",
-  "/v1/networks/shifter/residential": "df744f9de27cae183f97a95ece9c8cb437fe6377c508c98498617c18e701229e"
+  "/v1/networks/shifter/residential": "7ac807f8c76559dc05226050e4b1c8d5428ad0785e0b6fd0375ba34490176c05"
  }
 }
