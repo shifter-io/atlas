@@ -29,7 +29,16 @@ jobs:
           [ -n "$pr" ] || { echo "no PR number in $HEAD_REF"; exit 1; }
           sha=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
           if [ "$CHECK" = maestro-policy ]; then
-            state=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$CHECK" --jq '[.check_runs[].conclusion][0] // "missing"')
+            # Judge the newest run only (a PR body edit starts a new one); wait while it is queued or running,
+            # at most 24 x 5 s. Never an older completed run: that would let a policy-breaking edit through.
+            for try in $(seq 25); do
+              state=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$CHECK&filter=all&per_page=100" \
+                --jq '.check_runs | max_by(.id) | if . == null then "missing"
+                  elif .status == "completed" then .conclusion else "pending" end')
+              [ "$state" = pending ] && [ "$try" -lt 25 ] || break
+              echo "maestro-policy run still $state on ${sha:0:7}; waiting"
+              sleep 5
+            done
           else
             state=$(gh api "repos/$REPO/commits/$sha/statuses" --jq "[.[] | select(.context == \"$CHECK\") | .state][0] // \"missing\"")
           fi
