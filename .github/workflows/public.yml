@@ -12,6 +12,9 @@
 # performance tests (peak memory, latency, page latency, flood: CI-server measurements, noise on
 # shared runners). public: green only when every job above passed. The coverage gates and the
 # CI-time budgets stay in tier1 (they need the whole run, and are tuned for the CI servers).
+# On a pull request, public-python and public-go test only when the change can touch their
+# area, as tier1 and api decide it (scripts/ci/affected.py areas, CI-SPLIT-1); otherwise they
+# end green after their first steps. The nightly run and dispatches test everything.
 # The pins are ci.yml's and api.yml's (tests/test_ci_public.py keeps them equal).
 name: public
 
@@ -106,7 +109,13 @@ jobs:
           # Some tests read the repository's own history.
           fetch-depth: 0
           persist-credentials: false
+      - name: What this run tests
+        env:
+          BASE: origin/${{ github.base_ref }}
+          SHARD: ${{ matrix.shard }}
+        run: scripts/ci/public_scope.sh python
       - name: Pinned uv, gitleaks and PostgreSQL
+        if: env.SKIP != 'true'
         run: |
           tools=$RUNNER_TEMP/tools
           scripts/ci/fetch_tool.sh "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" "$UV_SHA256" "$tools/uv"
@@ -116,12 +125,15 @@ jobs:
           echo "GITLEAKS=$tools/gitleaks/gitleaks" >> "$GITHUB_ENV"
           echo "PG_BIN=$tools/postgresql/bin" >> "$GITHUB_ENV"
       - name: uv sync (locked)
+        if: env.SKIP != 'true'
         run: uv sync --locked --no-editable --python "$PYTHON_VERSION"
       - name: A throwaway PostgreSQL
+        if: env.SKIP != 'true'
         run: |
           uv run --no-editable python scripts/postgres_local.py init --bin-dir "$PG_BIN" --ephemeral
           echo "PG_TEST_ADMIN_FILE=$PWD/.secrets/postgres-admin.toml" >> "$GITHUB_ENV"
       - name: The shard's tests
+        if: env.SKIP != 'true'
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -160,8 +172,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The base branch too, for the scope below.
+          fetch-depth: 0
           persist-credentials: false
+      - name: What this run tests
+        working-directory: .
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: scripts/ci/public_scope.sh go
       - name: Pinned Go and PostgreSQL
+        if: env.SKIP != 'true'
         working-directory: .
         run: |
           tools=$RUNNER_TEMP/tools
@@ -175,6 +195,7 @@ jobs:
             echo "GOTELEMETRY=off"
           } >> "$GITHUB_ENV"
       - name: A throwaway PostgreSQL
+        if: env.SKIP != 'true'
         working-directory: .
         run: |
           # As api.yml's cluster: UTF-8, C locale, checksums, a password for this job only.
@@ -191,12 +212,14 @@ jobs:
           echo "PG_TEST_ADMIN_FILE=$RUNNER_TEMP/pg-admin.toml" >> "$GITHUB_ENV"
           echo "PG_TEST_REQUIRED=1" >> "$GITHUB_ENV"
       - name: gofmt, go vet and the vulnerability scan
+        if: env.SKIP != 'true'
         run: |
           unformatted=$(gofmt -l .)
           [ -z "$unformatted" ] || { echo "$unformatted"; exit 1; }
           go vet ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: go test (database), without the performance tests
+        if: env.SKIP != 'true'
         run: go test -count=1 -p "$(nproc)" -skip "$GO_PERF_TESTS" ./...
 
   public:
