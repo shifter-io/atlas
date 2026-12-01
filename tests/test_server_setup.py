@@ -597,3 +597,17 @@ def test_slack_alerts_install_for_production_only(tmp_path):
     """Staging's run installs no alert units and removes none (the owner, 2026-11-14)."""
     assert "server-alerts.sh install production" in plan(tmp_path / "p", "production")
     assert "server-alerts" not in plan(tmp_path / "s", "staging")
+
+
+@pytest.mark.parametrize("env", sorted(LAYOUT))
+def test_plan_compares_the_orchestrator_unit_and_never_installs_it(tmp_path, env):
+    """UNIT-DRIFT-1: a deploy writes no orchestrator unit; with one installed, it only compares."""
+    name = f"{LAYOUT[env]['api'].removesuffix('api@')}orchestrator.service"
+    unit = tmp_path / "home" / ".config" / "systemd" / "user" / name
+    assert "orchestrator.service" not in plan(tmp_path / "none", env)
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    out = plan(tmp_path, env)
+    assert f"compare {unit} with this release's unit (a notice; a deploy never installs it)" in out
+    assert [line for line in out.splitlines() if name in line and "compare" not in line] == []
+    assert unit.read_text() == "[Service]\n"

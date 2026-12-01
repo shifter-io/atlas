@@ -40,3 +40,12 @@ change: it is the one list of the URLs to check.
 3. If anything fails, roll back to the previous release at once, then investigate. Do not try a
    fix forward on production first.
 4. Post the check's summary line and table with the deploy report.
+5. Read the deploy's output for `NOTICE: ... differs from this release's unit` (UNIT-DRIFT-1). A
+   deploy never installs the orchestrator's unit: the notice lists the lines where the installed
+   unit differs from the release's (`- ` installed only, `+ ` release only). Put them in the deploy
+   report. Installing them is a separate step with the owner's go: `campaign manager
+   orchestrator-enable --apply` (it restarts the orchestrator). It refuses until `browser-trust
+   --apply` has installed the CA bundle and the revocation list the unit's `--client-crl` loads.
+   Never copy or render the unit onto the server by hand. A line that cannot wait for that step
+   (as `MALLOC_ARENA_MAX=4` on 29 Nov 2026) goes in as an operator drop-in, with its start check,
+   and is named in the deploy report (docs/campaign.html, "Which units a deploy installs").
