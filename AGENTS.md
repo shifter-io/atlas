@@ -24,7 +24,8 @@ workstation.
   for framework code `uv sync --locked`, ruff, the source limits, pytest with a
   PostgreSQL (database tests must not skip) and changed-line coverage of at least 85%.
 - API: `.github/workflows/api.yml` runs when `api/`, the framework's SQL
-  (`src/atlas/**/*.sql`) or that file changes: `gofmt`, `go vet` and `go test`
+  (`src/atlas/**/*.sql`), the configuration its tests read or a CI file changes:
+  `gofmt`, `go vet` and `go test`
   with the database tests against a throwaway PostgreSQL 17 and the framework schema
   read from `src/atlas/` of the same checkout. A framework schema change that
   breaks the API's database tests fixes them in the same pull request. It is one job on
@@ -111,9 +112,10 @@ no CI. What the checks run and how long they may take: the CI paragraph in
    (`ci.yml`), `maestro-policy` (size, privacy, attribution; `maestro-policy.yml`),
    `api` (`api.yml`), and the `maestro/review` and `maestro/qa` statuses the reviewer
    and QA set on that same commit. `api` runs and is required on every pull request
-   and every queue test (CI-GATE-1): when the change touches neither `api/`, the
-   framework's SQL nor `api.yml`, it finishes green in seconds on GitHub's runner,
-   without a CI server or database; otherwise it runs the Go build and tests. A new push, a merge of `main` into the branch included, needs review and
+   and every queue test (CI-GATE-1): when a pull request touches neither `api/`, the
+   framework's SQL, the configuration the Go tests read nor a CI file, it finishes green
+   in seconds on GitHub's runner, without a CI server or database; otherwise it runs the
+   Go build and tests. A new push, a merge of `main` into the branch included, needs review and
    QA again for the new head.
 2. Join the queue: `gh pr merge <pr> --auto`. The queue's merge method is squash, so
    pass no method flag. It enters the queue once every check is green.
@@ -131,9 +133,23 @@ no CI. What the checks run and how long they may take: the CI paragraph in
 server (`ci-32cpu`), all their work in parallel there. Both write their slowest tests and
 their test step's time to the job summary and the `ci-timing` / `api-timing` artifact;
 they warn when a test takes over 60 s or the step over 90 s, and fail when a test takes
-90 s or more or the step over 240 s. Every test runs on every event, pull requests
-included. Trends across runs:
+90 s or more or the step over 240 s. Trends across runs:
 `python3 scripts/ci/timing_history.py [--workflow api] --event merge_group`.
+
+What a run tests (CI-SPLIT-1): the merge queue, dispatches and `api`'s nightly run run
+every test. A pull request runs the tests its change can affect, as
+`scripts/ci/affected.py` decides it, and writes that scope to its job summary: `tier1`
+the test files that import a changed module (directly or not) and the tests that run
+subprocesses or read the source tree, and for a change under `api/` (other than its
+Markdown) the tests that read `api/` files (the full-coverage gate of whole files then
+waits for the queue);
+`api` the changed Go packages and every package importing them. Any change the tests
+can read that is not a module (configuration, fixtures, SQL, scripts, CI files,
+lockfiles), a module `tests/conftest.py` reaches, or `internal/build` or
+`internal/server` among the Go packages, runs everything; so does a scope that cannot be
+worked out, never "nothing". Lint, format, type, limit and coverage checks always cover the
+whole change. Today the `atlas` package imports most modules on import, so nearly every
+framework change still runs every test.
 
 ## Changing an API field
 

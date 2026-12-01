@@ -1,7 +1,10 @@
 # The framework's Tier 1 (CAMP-1 PLAN §17), on every ready pull request, every
 # merge-queue test and on owner dispatches. main only ever gets what the queue
-# tested, so pushes to main run nothing. Every event runs every test (CI-ALL-1). A
-# queue test compares its merge commit with the queue's base.
+# tested, so pushes to main run nothing. The merge queue and dispatches run every test;
+# a pull request runs the test files its change can affect (CI-SPLIT-1,
+# scripts/ci/affected.py: every test unless the change is only in test files or in
+# modules few tests import), with the build, lint and coverage checks over the whole
+# change. A queue test compares its merge commit with the queue's base.
 #
 # Runs on one fresh one-job CI-SelfHosted server per run, labelled ci-32cpu, with all
 # its work in parallel there: the build and lint checks in the background (nice 19) and
@@ -12,12 +15,13 @@
 # virtualenv persist under $CI_CACHE_DIR/atlas/; the checkout is cleaned each
 # run. A job-started hook on the servers refuses every job except the owner's pull
 # requests from this repository's own branches, merge-queue tests and owner dispatches.
-# Draft pull requests run nothing until they are marked ready. A change only to
-# docs/ (except docs/onboarding.html, docs/api-web-map.md and docs/api-web-map-gaps.json,
+# Draft pull requests run nothing until they are marked ready. A pull request only
+# to docs/ (except docs/onboarding.html, docs/api-web-map.md and docs/api-web-map-gaps.json,
 # which tests read), LICENSE, Markdown outside
-# src/, tests/, scripts/ and configs/ (where Markdown can be a golden) or the API
-# (api/, tested by api.yml) runs only the privacy, commit-message, commit-identity
-# and secret checks.
+# src/, tests/, scripts/ and configs/ (where Markdown can be a golden) or to the API's
+# Markdown outside api/fixtures/ runs only the privacy, commit-message, commit-identity
+# and secret checks (affected.py areas). A change to the API's other files runs the
+# tests that read api/ files (its SQL, fixtures and Go sources).
 name: ci
 
 on:
@@ -81,21 +85,15 @@ jobs:
         run: |
           # A dispatch has no "before": compare with the parent.
           case "$BASE" in ''|0000000000000000000000000000000000000000) BASE=HEAD~1 ;; esac
-          files=$(git diff --name-only --no-renames "$BASE...HEAD")
-          code=false
-          while IFS= read -r f; do
-            case "$f" in
-              # docs/onboarding.html: tests/test_onboarding_round.py reads it;
-              # docs/api-web-map.md and docs/api-web-map-gaps.json:
-              # tests/test_api_web_map_gaps.py reads them. Markdown under these trees
-              # can be a golden (tests/fixtures/campaign-data/*.md).
-              docs/onboarding.html|docs/api-web-map.md|docs/api-web-map-gaps.json|src/*|tests/*|scripts/*|configs/*) code=true ;;
-              # The API is tested by api.yml; its diff still gets the checks below.
-              docs/*|*.md|LICENSE|api/*) ;;
-              *) code=true ;;
-            esac
-          done <<< "$files"
-          [ -n "$files" ] || code=true
+          # The merge queue and dispatches test everything (CI-SPLIT-1); a pull request
+          # runs the tests only when its change can touch them (affected.py areas).
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            areas=$(python3 scripts/ci/affected.py areas "$BASE")
+            code=$(sed -n 's/^python=//p' <<< "$areas")
+          fi
+          case "$code" in true|false) ;; *) echo "no test decision for this change"; exit 1 ;; esac
+          [ "$code" = true ] || echo "tier1 tests: none (docs only)" | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p "$RUNNER_TEMP/ev"
           printf 'BASE=%s\nCODE=%s\nEV=%s\n' "$BASE" "$code" "$RUNNER_TEMP/ev" | tee -a "$GITHUB_ENV"
 
@@ -207,6 +205,26 @@ jobs:
         # postgres_local.py) import this head's code, not an earlier build.
         run: uv sync --locked --no-editable --reinstall-package atlas --python "$PYTHON_VERSION"
 
+      - name: What this run tests
+        # A pull request: the test files its change can affect (scripts/ci/affected.py, under the
+        # project's Python), or ALL. Its list goes to $EV/tests.txt and PY_NARROW=true; with no
+        # PY_NARROW the tests step runs every test. The queue and dispatches: every test.
+        if: env.CODE == 'true'
+        run: |
+          scope=ALL
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            uv run --no-editable python scripts/ci/affected.py python "$BASE" > "$EV/tests.txt"
+            scope=$(cat "$EV/tests.txt")
+          fi
+          if [ "$scope" = ALL ] || [ -z "$scope" ]; then
+            echo "tier1 tests: all" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "PY_NARROW=true" >> "$GITHUB_ENV"
+            echo "tier1 tests: $(wc -l < "$EV/tests.txt") test files the change can affect;" \
+              "the full-coverage gate runs in the merge queue" | tee -a "$GITHUB_STEP_SUMMARY"
+            sed 's/^/- /' "$EV/tests.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Start a PostgreSQL for this job
         if: env.CODE == 'true'
         run: |
@@ -268,10 +286,14 @@ jobs:
             --basetemp="$RUNNER_TEMP/scope-tmp" tests/test_campaign_scope*.py -q
           background benchmark uv run --no-editable python scripts/benchmark.py --output "$RUNNER_TEMP/scale"
 
+          # A pull request's test files (the "What this run tests" step); none: every test.
+          selected=()
+          if [ "${PY_NARROW:-}" = true ]; then mapfile -t selected < "$EV/tests.txt"; fi
+
           # Is any test marked serial? Collected alongside the tests (exit 5: none), so an empty
           # serial set costs nothing; any other status runs the set, which then reports it.
           ( rc=0; nice -n 19 uv run --no-editable pytest -p no:cacheprovider -p no:xdist --collect-only -q \
-              -m serial > "$EV/serial-collect.log" 2>&1 || rc=$?; echo "$rc" > "$EV/serial-collect" ) &
+              -m serial "${selected[@]}" > "$EV/serial-collect.log" 2>&1 || rc=$?; echo "$rc" > "$EV/serial-collect" ) &
           collecting=$!
 
           # Without a cached one, pytest's assertion-rewrite cache (tests/__pycache__), written
@@ -302,14 +324,14 @@ jobs:
           start=$(date +%s.%N)
           CI_TIMELINE=1 uv run --no-editable pytest -p no:cacheprovider -rs -n auto --dist worksteal -m "not serial" \
             --cov=atlas --cov-branch --cov-report= --junitxml="$EV/junit.xml" --durations=25 \
-            | tee "$EV/pytest.log" || tests=$?
+            "${selected[@]}" | tee "$EV/pytest.log" || tests=$?
           span pytest "$start"
           serial=0
           wait "$collecting"
           if [ "$(cat "$EV/serial-collect")" != 5 ]; then
             uv run --no-editable pytest -p no:cacheprovider -rs -p no:xdist -m serial \
               --cov=atlas --cov-branch --cov-append --cov-report= \
-              --junitxml="$EV/junit-serial.xml" --durations=25 | tee -a "$EV/pytest.log" || serial=$?
+              --junitxml="$EV/junit-serial.xml" --durations=25 "${selected[@]}" | tee -a "$EV/pytest.log" || serial=$?
           fi
           # diff-cover reads the XML, coverage_gate.py the JSON.
           background coverage-xml uv run --no-editable coverage xml -q -o "$EV/coverage.xml"
@@ -388,7 +410,10 @@ jobs:
           EOF
 
       - name: Delete and project paths fully covered (lines and branches)
-        if: env.CODE == 'true'
+        # Whole files, so only after every test: on every queue run and on a pull request
+        # whose scope is every test. A narrowed pull request changed none of these files
+        # (most tests reach them, so a change there tests everything); the queue checks it.
+        if: env.CODE == 'true' && env.PY_NARROW != 'true'
         run: >-
           uv run --no-editable python scripts/ci/coverage_gate.py "$EV/coverage.json" .
           src/atlas/campaign/scope.py
