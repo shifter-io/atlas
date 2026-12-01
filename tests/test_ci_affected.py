@@ -94,7 +94,7 @@ TREE = {
     "tests/test_runs.py": "import subprocess\n",
     "tests/test_campaign_scope.py": "from atlas.campaign import scope\n",
     "tests/test_do_api.py": "import atlas.campaign.do_api\n",
-    "tests/test_reads_api.py": "SQL = ROOT / 'api' / 'scripts' / 'x.sql'\n",
+    "tests/test_reads_api.py": "SQL = ROOT / 'api' / 'sql' / 'x.sql'\n",
     "tests/test_reads_fixture.py": "from api_cases import CASES\n",
     "tests/api_cases.py": "CASES = 'api/fixtures/cases.json'\n",
     "tests/test_routes.py": "URL = '/admin/api/health'\n",
@@ -248,7 +248,7 @@ def test_the_script_prints_the_areas_and_fails_when_the_change_cannot_be_listed(
     repo = _repo(tmp_path, ["api/internal/server/x.go"])
     run = [sys.executable, "scripts/ci/affected.py"]
     ok = subprocess.run([*run, "areas", "base"], cwd=repo, capture_output=True, text=True)
-    assert ok.returncode == 0 and ok.stdout == "python=false\ngo=true\n"
+    assert ok.returncode == 0 and ok.stdout == "python=true\ngo=true\n"
     bad = subprocess.run([*run, "areas", "no-such-base"], cwd=repo, capture_output=True, text=True)
     assert bad.returncode != 0 and bad.stdout == ""
     usage = subprocess.run([*run, "everything", "base"], cwd=repo, capture_output=True, text=True)
