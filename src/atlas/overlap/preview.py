@@ -1,14 +1,15 @@
 """`atlas overlap preview`: every network and range's exclusive share as published, as counted
 and as the estimate would serve it (OVERLAP-EST-5), the release's dry run of the overlap step.
 
-Read-only: the session runs with `default_transaction_read_only`, so it runs on a live database
-with no build. It reads the published head (its networks' windows), the IP state (the 24, 168
-and 720-hour `calculated_ip_vectors` at `calculated_ip_vector_state`'s as_of), `scope_stats` and
-`products`. A vector's scope (scope_id * 2 + batched) is the network (provider, kind) of its
-product, the kind as the calculator gives it (the methodology's `kind`, else the product name);
-a browser target's scopes never enter a network figure and are left out. Each vector is then the
-set of networks of one kind that saw its IPs, and estimate.py's `tally`, `outside` and `serve`
-give the counted and served shares, so the preview and the build share one counting and one rule.
+Read-only: the session runs with `default_transaction_read_only` and reads one repeatable-read
+snapshot, so it runs on a live database with no build. It reads the published head (its networks'
+windows), the IP state (the 24, 168 and 720-hour `calculated_ip_vectors` at
+`calculated_ip_vector_state`'s as_of), `scope_stats` and `products`. A vector's scope (scope_id * 2
++ batched) is the network (provider, kind) of its product, the kind as the calculator gives it (the
+methodology's `kind`, else the product name); a browser target's scopes never enter a network
+figure and are left out. Each vector is then the set of networks of one kind that saw its IPs, and
+estimate.py's `tally`, `outside` and `serve` give the counted and served shares, so the preview and
+the build share one counting and one rule.
 
 The checks (exit 1 when one fails): the state's as_of must be the head's (run it between
 builds), else nothing is compared; the counted share must equal the published one, the head's
@@ -27,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from psycopg import IsolationLevel
 from psycopg.errors import UndefinedTable
 from psycopg.rows import tuple_row
 
@@ -329,6 +331,8 @@ def run(args) -> int:
     from ..storage import connect
 
     with connect(args.database_file, READ_ONLY) as conn:
+        # One read-only snapshot: a build that publishes during the run changes nothing read.
+        conn.isolation_level, conn.read_only = IsolationLevel.REPEATABLE_READ, True
         report = preview(conn, chosen(conn, args.limits, args.mode), args.kind)
     print(markdown(report))
     if args.json:
