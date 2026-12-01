@@ -181,6 +181,7 @@ The owner's rule for every change to a served field (HTTP-COST-RETIRE-1, item 14
   combined file `api/CHANGES.md` (`scripts/api_changes.py` writes it; how:
   `api/changes/README.md`). `tier1` fails a hand edit of `api/CHANGES.md`. A list or count
   many pull requests edit is one file per entry, put together by a script (SHARED-LISTS-1).
+- `api/FIELDS.md` is one file per section: edit or add it in `api/fields/` (SHARED-LISTS-2).
 
 `api/FIELDS.md` lists what was removed and when (for example "Removed on 2026-11-13
 (item 14)"); a scan test keeps each removed field out of every answer.

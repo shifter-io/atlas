@@ -17,7 +17,11 @@ passthrough. Open pages poll `/v1/version` to update in place when the data chan
   missing fields. `/v1/coverage` reports every gap with a reason code and the table
   or column that would fill it (`source`); the page answers added from Phase 3 give each path
   a reason code beside it (`naReason`, `naReasons`: api/answers/README.md, "Missing
-  data"). `api/FIELDS.md` maps every field to its source.
+  data"). `api/FIELDS.md` maps every field to its source. Each of its sections is one file
+  in `api/fields/`, in the order of `api/fields/order.txt`: to edit a section, edit its file;
+  a new section is a new file and its line there. Never edit the combined file
+  `api/FIELDS.md`: `scripts/api_fields.py --write` writes it from those files, and CI fails
+  a hand edit (`api/fields/README.md`).
 - `api/CHANGES.md` lists every served field added, changed or removed, by contract date.
   To add a line, add a file in the folder `api/changes/<contract date>/`
   (`<issue number>-<short name>.md`); never edit the combined file `api/CHANGES.md`:

@@ -145,6 +145,10 @@ jobs:
         # SHARED-LISTS-1: every change, as api/ alone runs no tests here.
         run: python3 scripts/api_changes.py --check
 
+      - name: API fields from their files (api/fields/, never a hand edit of api/FIELDS.md)
+        # SHARED-LISTS-2: every change, as api/ Markdown alone runs no tests here.
+        run: python3 scripts/api_fields.py --check
+
       - name: Pinned gitleaks, uv, CPython and PostgreSQL in the server cache
         # gitleaks for every change; the build tools only when code changed.
         run: |
