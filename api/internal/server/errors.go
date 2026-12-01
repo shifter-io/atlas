@@ -8,13 +8,16 @@ import (
 )
 
 // writeError answers status with {"error": {code, params}} (TYPED-ERRORS-1,
-// codes_errors.go), uncached.
+// codes_errors.go), uncached, readable from any origin like every other
+// answer (API-CORS-1): without the header a browser on another origin gets
+// an opaque network error instead of the code.
 func writeError(w http.ResponseWriter, status int, e build.APIError) {
 	body, _ := Marshal(map[string]build.APIError{"error": e})
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", CacheNone)
 	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Access-Control-Allow-Origin", "*")
 	w.WriteHeader(status)
 	w.Write(body) //nolint:errcheck
 }
