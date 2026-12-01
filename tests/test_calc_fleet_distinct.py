@@ -212,6 +212,12 @@ async def test_network_overlaps_equal_the_distinct_count(database_template, data
         for n in (1, 2, 5, 12, 30):
             members = overlap_members(rng, keys, times, n)
             expected = old_overlap(conn, members)
-            assert network_scores._counted(conn, members) == expected
+            own, pairs, others = network_scores._counted(conn, members)
+            assert (own, pairs) == expected
+            # OVERLAP-EST-3: each network's IPs by the others that saw them add up to its own.
+            for slot, (ips, shared) in own.items():
+                assert sum(others[slot].values()) == ips
+                assert others[slot].get(frozenset(), 0) == ips - shared
+            assert set(others) == set(own)
             if n >= 12:
                 assert expected[1] and any(s for _, s in expected[0].values())

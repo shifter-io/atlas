@@ -30,15 +30,27 @@ one pair, carries them (carried()), so they can be up to a day old and their ips
 of their own "as_of". A previous head of another implementation (a deploy or a code change), or
 one whose window has no pair, is counted again (OVERLAP-7D-1): a count with no pair, such as one
 made before the window's IPs were stored, is never carried for the rest of the day.
+
+The served shares of a network window whose range overlaps a period in which a network that
+limits our account did so may be an estimate (OVERLAP-EST-3, overlap/estimate.py). Each overlap
+keeps its counted shares, its IPs, those no normal network of its kind saw (U), the part of them
+a limited network saw (V) and the limited networks of its kind in the window in an internal
+"counted" block; the served exclusive_share and shared_share, and "estimate", are derived from
+that block with the build's settings (served()), after counting or carrying alike, so a change of
+the settings reaches every range at the next build. A daily overlap is carried only when its
+block names the same limited networks as the window now. The peers stay counted. The API reads
+the four served fields only.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+import sys
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 
 from psycopg.rows import dict_row
 
+from ..overlap import estimate
 from . import standing
 from .aggregate import component, product_inputs, target_score
 from .inputs import previous_products
@@ -48,73 +60,132 @@ from .value_all import reprice_windows
 # The windows whose overlap is counted once a UTC day and carried in between.
 DAILY = ("7d", "30d")
 UNPLACED = "No network place counts in this window"
+# estimate.parse()'s problem when no limits are stored: the counted shares, with no warning.
+UNSET = f"{estimate.LIMITS} is not set"
 
 # Each network's distinct IPs in its window (slot: its position; kind: its kind's position),
-# then per IP of a kind the networks that have it, and per pair (a, b) of those networks the
-# IPs they share (a = b: the network's own IPs, and those another network of its kind also has).
-# Distinct values are counted in two levels of GROUP BY, without a DISTINCT or a self-join
+# then per IP of a kind the sorted slots of the networks that have it, and the IPs of each such
+# set of slots (counts() makes each network's IPs, shared IPs and pairs of them). Distinct
+# values are counted in two levels of GROUP BY, without a DISTINCT or a self-join
 # (CALC-FLEET-DISTINCT-1).
 OVERLAP = """WITH k AS (SELECT * FROM unnest(%s::int[],%s::int[],%s::bigint[],%s::timestamptz[],
  %s::timestamptz[]) AS k(slot,kind,run_key,since,until)),
 s AS (SELECT k.slot,k.kind,o.ip_id FROM k JOIN ip_observations o
  ON o.run_key=k.run_key AND o.bucket_start>=k.since AND o.bucket_start<k.until GROUP BY 1,2,3),
-ip AS (SELECT array_agg(slot) AS slots FROM s GROUP BY kind,ip_id)
-SELECT a,b,count(*) AS ips,count(*) FILTER (WHERE cardinality(slots)>1) AS shared
-FROM ip CROSS JOIN LATERAL unnest(slots) a CROSS JOIN LATERAL unnest(slots) b GROUP BY 1,2"""
+ip AS (SELECT array_agg(slot ORDER BY slot) AS slots FROM s GROUP BY kind,ip_id)
+SELECT slots,count(*) AS ips FROM ip GROUP BY slots"""
 
 
 def overlap(conn, payload, previous, counted=None):
     """{(network id, window label): overlap} of payload's networks still holding their "_runs"
     (network.window()): exclusive and shared share of the network's IPs against the union of
     the other networks of its kind with IPs (compared_products), one peer row per such network
-    sharing at least one IP, and "as_of" (when counted). A network without IPs has null shares
+    sharing at least one IP, "as_of" (when counted), the "counted" block and the served shares
+    with their "estimate" (served(), module docstring). A network without IPs has null shares
     and no peers. previous is parts.previous(): a daily window it carries is not counted, and
     none is carried from a head of another implementation than payload's. counted(members): the
-    counts from the IP state (incremental.Incremental.overlaps()), None to count them here."""
+    counts from the IP state (incremental.Incremental.overlaps()), None to count them here. The
+    settings are read once; a problem with them is one warning, and the counted shares served."""
     networks, as_of = payload["networks"], payload["as_of"]
     if previous and previous.get("implementation_id") != payload["implementation_id"]:
         previous = None
+    settings = estimate.read(conn)
+    if settings.problem and settings.problem != UNSET:  # no settings at all: counted, quietly
+        print(f"calculate: overlap settings: {settings.problem}", file=sys.stderr, flush=True)
     labels = defaultdict(list)
     for entry in networks:
         for label, w in entry["windows"].items():
             labels[label].append((entry, w))
     found = {}
     for label, members in labels.items():
-        kept = carried([e for e, _ in members], previous, as_of, label)
-        if kept is not None:
-            found |= {(e["id"], label): kept[e["id"]] for e, _ in members}
-            continue
-        own, pairs = (counted and counted(members)) or _counted(conn, members)
-        for slot, (entry, _) in enumerate(members):
-            found[entry["id"], label] = shares(slot, members, own, pairs[slot]) | {"as_of": as_of}
+        limits = [limited(settings, entry, w) for entry, w in members]
+        ids = {entry["id"]: names for (entry, _), names in zip(members, limits, strict=True)}
+        kept = carried([e for e, _ in members], previous, as_of, label, ids)
+        if kept is None:
+            found_counts = (counted and counted(members)) or _counted(conn, members)
+            kept = _count(members, found_counts, limits, as_of)
+        for entry, w in members:
+            found[entry["id"], label] = served(settings, kept[entry["id"]], entry, w["period"])
     return found
 
 
+def limited(settings, entry, window):
+    """The sorted providers of entry's kind limited in window's period (estimate.limited())."""
+    period = window["period"]
+    return sorted(estimate.limited(settings, entry["kind"], period["start"], period["end"]))
+
+
+def _count(members, tallied, limits, as_of):
+    """{network id: overlap} of one window's members from its counts (own, pairs, others:
+    counts()) and each member's limited providers (limits, by slot), counted at as_of."""
+    own, pairs, others = tallied
+    found = {}
+    for slot, (entry, _) in enumerate(members):
+        names = set(limits[slot])
+        slots = {
+            n
+            for n, (other, _) in enumerate(members)
+            if other["kind"] == entry["kind"] and other["provider"] in names
+        }
+        made = shares(slot, members, own, pairs[slot])
+        ips, _, outside, seen = estimate.outside(others.get(slot, Counter()), slots)
+        block = {k: made[k] for k in ("exclusive_share", "shared_share")}
+        block |= {"ips": ips, "outside_normal": outside, "outside_normal_limited": seen}
+        found[entry["id"]] = made | {"counted": block | {"limited": limits[slot]}, "as_of": as_of}
+    return found
+
+
+def served(settings, found, entry, period):
+    """found (a counted or carried overlap) with the exclusive and shared share estimate.serve()
+    gives from its counted block, and that "estimate" (None: the counted shares)."""
+    exclusive, shared, used = estimate.serve(
+        settings,
+        found.get("counted"),
+        entry["provider"],
+        entry["kind"],
+        period["start"],
+        period["end"],
+        period["hours"],
+    )
+    return found | {"exclusive_share": exclusive, "shared_share": shared, "estimate": used}
+
+
+def counts(rows):
+    """Each network's counts from [(frozenset of the slots of one kind that saw some IPs, those
+    IPs)]: {slot: (IPs, shared)}, {slot: {peer slot: IPs both saw}} and {slot: Counter{frozenset
+    of the other slots that saw them: IPs}} (estimate.tally())."""
+    rows = list(rows)
+    own, pairs = {}, defaultdict(dict)
+    for slots, ips in rows:
+        for a in slots:
+            n, shared = own.get(a, (0, 0))
+            own[a] = (n + ips, shared + (ips if len(slots) > 1 else 0))
+            for b in slots - {a}:
+                pairs[a][b] = pairs[a].get(b, 0) + ips
+    return own, pairs, estimate.tally(rows)
+
+
 def _counted(conn, members):
-    """OVERLAP's counts of one window's members ((network, window) pairs, by slot): {slot: (IPs,
-    shared)} and {slot: {peer slot: shared IPs}}."""
+    """OVERLAP's counts of one window's members ((network, window) pairs, by slot), as
+    counts() gives them."""
     kinds = {kind: n for n, kind in enumerate(sorted({e["kind"] for e, _ in members}))}
     rows = [
         (slot, kinds[entry["kind"]], run_key, w["period"]["start"], w["period"]["end"])
         for slot, (entry, w) in enumerate(members)
         for run_key in w["_runs"]
     ]
-    own, pairs = {}, defaultdict(dict)
     if not rows:
-        return own, pairs
+        return counts(())
     columns = [[row[n] for row in rows] for n in range(5)]
-    for row in conn.cursor(row_factory=dict_row).execute(OVERLAP, columns):
-        if row["a"] == row["b"]:
-            own[row["a"]] = (row["ips"], row["shared"])
-        else:
-            pairs[row["a"]][row["b"]] = row["ips"]
-    return own, pairs
+    found = conn.cursor(row_factory=dict_row).execute(OVERLAP, columns)
+    return counts((frozenset(row["slots"]), row["ips"]) for row in found)
 
 
-def carried(networks, previous, as_of, label):
+def carried(networks, previous, as_of, label, limits):
     """{network id: overlap} of a daily window from the previous head (parts.previous()) when
     it has one for exactly these networks, counted the same UTC day as as_of and not after it,
-    with at least one pair; else None (the window is counted)."""
+    with at least one pair, each with a counted block naming the limited providers limits gives
+    its network now; else None (the window is counted)."""
     if label not in DAILY or not previous:
         return None
     old = {n["id"]: n["windows"].get(label, {}).get("overlap") for n in previous["networks"]}
@@ -123,9 +194,12 @@ def carried(networks, previous, as_of, label):
     if not any(found and found.get("peers") for found in old.values()):
         return None
     day = as_of.astimezone(UTC).date()
-    for found in old.values():
+    for key, found in old.items():
         counted = found and found.get("as_of") and datetime.fromisoformat(found["as_of"])
         if not counted or counted > as_of or counted.astimezone(UTC).date() != day:
+            return None
+        block = found.get("counted")
+        if not isinstance(block, dict) or block.get("limited") != limits[key]:
             return None
     return old
 

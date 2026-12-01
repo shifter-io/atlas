@@ -50,6 +50,7 @@ WINDOW_KEYS = {
     "standing",  # STANDING-FREEZE-1: measured, frozen or stopped
 }
 OVERLAP = {"exclusive_share", "shared_share", "compared_products", "peers", "as_of"}
+OVERLAP |= {"counted", "estimate"}  # OVERLAP-EST-3: internal, not served by the API
 # Distinct IPs of a provider's runs (all of one kind here) in a window.
 DISTINCT = (
     "SELECT count(DISTINCT o.ip_id) FROM ip_observations o JOIN test_runs r USING(run_key) "
