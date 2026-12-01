@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +23,9 @@ finally:
 
 # docs/index.html's lines before the move (SHARED-LISTS-3): its paragraphs 0010 to 0050 and 0010
 # to 0110 of these folders must give back exactly these bytes, and the page without the four
-# marker lines must be the page as it was.
+# marker lines must be the page as it was. A folder added since (not in MOVED) is a part of its own
+# lines, cut into a line of the old page: the page without it and the line break before it is the
+# old page too.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -34,6 +37,14 @@ MOVED = {
     ),
 }
 PAGE_BEFORE = "5f3ae50275878e32d234c926e99e7d8ae2491da1c4a09b559d3c47810273bc44"
+LATER_PART = re.compile(
+    r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
+)
+
+
+def without_later_parts(text: str) -> str:
+    """The page without the parts of folders added after the move."""
+    return LATER_PART.sub(lambda m: m.group(0) if m.group(1) in MOVED else "", text)
 
 
 @pytest.mark.parametrize("folder", sorted(MOVED))
@@ -44,7 +55,7 @@ def test_the_moved_paragraphs_are_the_old_page_byte_for_byte(folder: str) -> Non
 
 
 def test_the_page_without_its_marker_lines_is_the_old_page() -> None:
-    text = (ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+    text = without_later_parts((ROOT / "docs" / "index.html").read_text(encoding="utf-8"))
     kept = [line for line in text.splitlines(keepends=True) if not line.startswith("<!-- ")]
     assert len(text.splitlines()) - len(kept) == 4
     assert hashlib.sha256("".join(kept).encode("utf-8")).hexdigest() == PAGE_BEFORE
@@ -53,7 +64,7 @@ def test_the_page_without_its_marker_lines_is_the_old_page() -> None:
 def test_the_repository_pages_are_their_files() -> None:
     problems, _ = dp.check(ROOT)
     assert problems == []
-    assert set(dp.load(ROOT)) == set(MOVED)
+    assert set(MOVED) <= set(dp.load(ROOT))
 
 
 def part(name: str, lines: str) -> str:

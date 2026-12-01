@@ -48,3 +48,21 @@ answer's are null, `not_applicable`), `/v1/home` `insights.exclusivity[]`
 (which it orders) and the dataset file's copies. Display only: no Index Score
 component, rank or cost reads it.
 
+Estimated shares (OVERLAP-EST-1, the owner's decision of 2026-12-01). A network
+that limits our account shows us only a small repeating set of addresses while
+other customers get fresh ones, so a network whose pool overlaps it would look
+more exclusive than it is. For a network whose range overlaps a period in which
+another network of its kind limited our account, `exclusiveShare`,
+`sharedShare`, `exclusiveIps`, `exclusiveScore`, its rank and the `label` are
+estimated. The rule: the share of the network's addresses no normal network saw,
+times one minus the part the limited network caught of the network's addresses
+in its normal days, corrected for the network's newer addresses (at most the
+share no network at all saw). The pair rows (`peers`), `likelyUpstream`,
+`observedPoolIps`, the pools and the market totals stay counted, and
+`observedExclusiveIps` is `observedPoolIps ×` the served share, so it is
+estimated with it. The fields, their shape and the methodology id are
+unchanged; the snapshot keeps the counted figures beside the estimate, and they
+are not served (the database setting `overlap_estimate`, `estimated` or
+`counted`, chooses which the build serves; the methodology page, "Network
+scores, ranks and overlap", gives the check for a limited network).
+

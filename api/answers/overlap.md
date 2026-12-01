@@ -31,9 +31,9 @@ is stored per kind and range (`/v1/overlap/<kind>/<range>`), precomputed with th
 | `networks[].poolIps` | The range's `uniqueIps` (`stats.<r>.uniqueIps`, the K8 hour formula), the pool every other answer shows; the observed pool for a window without the formula's figure (EXCLUSIVE-ESTIMATE-1, #1283). | `poolBasis` |
 | `networks[].poolBasis` | `unique_ips`: the range's `uniqueIps`. Without its formula figure: `overlap_ips_ours`, the pairs' `ips_ours`, or `window_unique_ips`, the window's measured `pool.unique_ips` for a network with no pair. Null when none is known. | |
 | `networks[].observedPoolIps` | The measured pool the shares were computed on: the pairs' `ips_ours`, or the window's measured `pool.unique_ips` for a network with no pair. Null when neither is known. | `windows[r].overlap.peers[].ips_ours`, `pool.unique_ips` |
-| `networks[].exclusiveShare`, `sharedShare` | Share of the pool seen in no other network of the kind, and in at least one. A network with no peers is 1 and 0. | `windows[r].overlap.exclusive_share`, `shared_share` |
-| `networks[].exclusiveIps` | `poolIps × exclusiveShare`, rounded: the network's exit IPs no other network of the kind saw in the range, on the range's `uniqueIps` (the measured share × the hour formula's pool; the overlap is counted per network, so the network's share scales the network's total). A network's 30d at the 2026-11-16 19:10 build: 29.8% of 6.91M = 2.06M. Null when either is unknown. | |
-| `networks[].observedExclusiveIps` | `observedPoolIps × exclusiveShare`, rounded: the measured count (the `exclusiveIps` served before #1283). Null when either is unknown. | |
+| `networks[].exclusiveShare`, `sharedShare` | Share of the pool seen in no other network of the kind, and in at least one. A network with no peers is 1 and 0. The counted share, or an estimate for a network whose range overlaps a period in which another network of its kind limited our account (OVERLAP-EST-1, below). | `windows[r].overlap.exclusive_share`, `shared_share` |
+| `networks[].exclusiveIps` | `poolIps × exclusiveShare`, rounded: the network's exit IPs no other network of the kind saw in the range, on the range's `uniqueIps` (the served share, counted or estimated, × the hour formula's pool; the overlap is counted per network, so the network's share scales the network's total). A network's 30d at the 2026-11-16 19:10 build: 29.8% of 6.91M = 2.06M. Null when either is unknown. | |
+| `networks[].observedExclusiveIps` | `observedPoolIps × exclusiveShare`, rounded: the measured pool × the served share, counted or estimated (the `exclusiveIps` served before #1283). Null when either is unknown. | |
 | `networks[].exclusiveScore` | `{score, rank, rankedOf, status}`: `exclusiveIps` on the 1-10 scale, `max(1, 10 × exclusiveIps ÷ the highest exclusiveIps of the kind)`; `rank` by `exclusiveIps` among the networks with one (a tie shares the average place), `rankedOf` how many, `status` `ranked`. Null with `exclusiveIps` (same reason). Display only (`FIELDS.md`, "Exclusive score"; EXCLUSIVE-SCORE-1). | |
 | `networks[].label` | `fully_exclusive`, `mostly_exclusive`, `mixed` or `resale` (rule below). Null when a share is unknown. | |
 | `networks[].likelyUpstream` | `{slug, name, shareOfOurs}` of the network its pool sits mostly inside (rule below), or null. | |
@@ -53,6 +53,13 @@ Every figure of a body is on one basis: this kind's and this range's pools and p
 the measured ones; the IP counts are on the range's `uniqueIps` (#1283). It
 never mixes 24h pools with 30d pairs, the defect of the dataset's `totals.distinctIpsAcrossFleet`
 (OVL-7).
+
+One exception, in the same fields and shape (OVERLAP-EST-1): when a network's range overlaps a
+period in which another network of its kind limited our account (it showed us only a small
+repeating set of addresses), `exclusiveShare`, `sharedShare`, `exclusiveIps`,
+`observedExclusiveIps`, `exclusiveScore` and `label` are on the estimated share
+(`FIELDS.md`, "Exclusive score"). The pairs (`peers`), `likelyUpstream`, `observedPoolIps`,
+`poolIps` and every `market` figure stay counted.
 
 ## The rules (the old site's)
 
