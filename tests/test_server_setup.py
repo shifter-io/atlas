@@ -611,3 +611,11 @@ def test_plan_compares_the_orchestrator_unit_and_never_installs_it(tmp_path, env
     assert f"compare {unit} with this release's unit (a notice; a deploy never installs it)" in out
     assert [line for line in out.splitlines() if name in line and "compare" not in line] == []
     assert unit.read_text() == "[Service]\n"
+
+
+def test_orchestrator_drift_runs_python_isolated():
+    """UNIT-DRIFT-2: the comparison's python runs with -I, so no current folder or user site
+    module shadows the installed atlas package."""
+    body = block(SCRIPT.read_text(), "orchestrator_drift()")
+    calls = re.findall(r'"\$UV_PROJECT_ENVIRONMENT/bin/python"([^"]*)"\$py"', body)
+    assert calls == [" -I -c "]
