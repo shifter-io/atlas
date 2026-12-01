@@ -1191,7 +1191,8 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   `partial_targets` (the missing targets are the card targets not in
   `targets`). `rank` and `rankedOf` place the score among the networks of the
   kind with one (ties share the average place); `status` is `ranked`,
-  `partial_targets` (ranked too), `partial` (below), or `no_ranked_targets`
+  `partial_targets` (ranked too), `partial` (below), `held` (a held range's
+  score, not ranked: "Ranks of a held range"), or `no_ranked_targets`
   (null `score`, `rank`, `rankedOf`) without a try on any card target in the
   range. `targetsScored` is how many card targets back the score (the size of
   `targets`; also on `challengeScore`, its targets). Display
@@ -1985,7 +1986,13 @@ share the better rank), the Success x/10, challenge and browser overalls (`rank`
 ties share the average place), `ranks.uptimePct`, `valueRankAllTargets`, the targets' success,
 challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, and the
 `latency` tile rank. A held range has these ranks null, with
-the reason `held`, and no `previousRank`. It is listed after every ranked network: last on
+the reason `held`, and no `previousRank`. Its scores' `status` says so too (API-HELD-STATUS-1):
+a held score that was `ranked` or `partial_targets` has `status` `held` (`score_status`): the
+`successScore` and `challengeScore`, `browserOverall.<engine>.success` and every target score's
+`success`, `challenge` and `block` (`/v1/targets` cells' `scores`). The score is the held copy's,
+shown; any other status (`not_enough_data`, `no_ranked_targets`, ...) is kept, as it already says
+why there is no rank. A `/v1/targets` target's `scoreStatus` is the measured networks' shared one,
+never `held`. So a site that reads `status` never shows a held score as ranked. It is listed after every ranked network: last on
 `/v1/rankings`, `/v1/home` `networks[]` and `/v1/targets` (then by score and name), and, with no
 rank, last on `/v1/networks`. It is no `alternative` of a measured network. The ranks of the
 current groups stay current ranks, the held network among them like any other, because its
@@ -2319,11 +2326,17 @@ an ISO code or null).
 (CHART-HELD-1): a frozen range keeps the series of the build its values are from
 (`measurementState.valuesAsOf`), counted back from that build's own as-of time, so the
 answer adds the freeze age (`generatedAt` − that as-of time) to every `t` of `success`,
-`availability`, `latency`, `latencyUnderLoad` and `pool`. Each held point is drawn on the
+`availability`, `latency` and `latencyUnderLoad`. Each held point is drawn on the
 hour or day it covers, and the time since `valuesAsOf` has no point (not a zero):
 a 7d range with values as of 26 Nov 16:10, read on 30 Nov, serves its points on 20-26 Nov
-and none on 27-30 Nov. `partialLast` and `poolPartialLast` are read on these times, so
-a held range's last day, long over, is not partial. A measured range's points are
+and none on 27-30 Nov. `partialLast` is read on these times, so a held range's last day,
+long over, is not partial. The `pool` points are a current field (`currentFields` `pool`,
+"What a held range serves"): a held 7d range serves the current 30d window's last 7 UTC
+days, 24-30 Nov in that example, each day the same value as the 30d chart and `days[]`
+(null for a day without data, not the held copy's 0), and `poolPartialLast` is read on
+them, so today's point is partial (API-HELD-CHART-1, #1453: it served the held copy's days
+on that copy's own scale). A held 24h range, or a held range whose 30d window is held too,
+keeps its own `pool` points, moved like the others. A measured range's points are
 unchanged. `bands` are the current outages, already on this time base. There is one point per UTC hour
 for 24h (at most 24) and one per UTC day for 7d and 30d (at most 7 and 30), the newest
 partial: the calculator's series rows, each hour's or day's requests merged, its latency
@@ -2399,8 +2412,9 @@ SERIES-HOURLY-DAILY-1, #1311):
   formula"), in the 7d chart too, so a day has the same value in both charts, in the network
   answer's `days[]` and in the 7d and 30d changelog `pool` entries (CHART-DAYS-1, #1441: the 7d
   chart took the 7d window's own scale, which differs per window, and read about 0.89 of the
-  30d chart's day for one network on 30 Nov 2026). A held window (`measurementState.status`
-  `frozen` or `stopped`) keeps its own window's scale, as before: its series are kept from
+  30d chart's day for one network on 30 Nov 2026). A held 7d chart's points are the current
+  30d window's days (API-HELD-CHART-1, #1453), so the same values too. A held window's 7d
+  changelog `pool` entry keeps its own window's scale, as before: its series are kept from
   before the stop while its estimate, and so its scale, is the current build's. Null for a day
   without requests (before the data starts too); the newest is today, unfinished. A 7d point is
   not on the scale of `stats.7d.uniqueIps`, the 7d window's own estimate (each IP once over the
@@ -2453,7 +2467,7 @@ not served for that window (contract K8, owner decision Q6).
 | A window's unique IPs: provider `pool.uniqueIps24h`/`uniqueIps30d`, window statistics `uniqueIps`, network totals `uniqueIps` and `ipsSum`, the unique-IP tile and its rank, the dataset totals built from them | `unique_ips.value` |
 | A place or breakdown row's IPs: `geo[].ips` (and its share), `asns[].ips` (and its share), window statistics `datacenterIps` (and `ranges.<r>`, rankings and home rows), network and country place rows `ipsSum` (country, region, city, ASN), their ranks, `/v1/countries` `ipsSum` | the measured row's IPs × `breakdown_scale` |
 | The 24h IP chart (`series.uniqueIps24h`, chart and window `pool`) | one point per released hour (`series[]`, `t` from the hour's start) |
-| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour); the scale is the 30d window's in both ranges, a held window's its own (CHART-DAYS-1, #1441: one value per UTC day) |
+| A 7d/30d daily IP point (`series.uniqueIps30d`, chart and window `pool`, network `days[]`) | the measured day's IPs × `breakdown_scale`, like a place row (hourly figures are not added up: an IP seen in several hours would count once per hour); the scale is the 30d window's in both ranges (CHART-DAYS-1, #1441: one value per UTC day); a held 7d chart serves the current 30d window's days (API-HELD-CHART-1, #1453) |
 
 A test's figure is a whole day's unique IPs, so a 24h window counts each
 requested country once: its most recent daily test with a released hour in

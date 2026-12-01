@@ -25,8 +25,10 @@ func heldTestWindow(score Num, state string, rank, overall, overallRank, ranked 
 		Scores:           map[string]snap.Score{RankingProfile: {Score: score, Rank: rank, PreviousRank: 7, State: state}},
 		SuccessOverall:   over(),
 		ChallengeOverall: over(),
-		BrowserOverall:   map[string]snap.BrowserOverall{"chrome": {Success: snap.OverallScore{Score: overall, Rank: overallRank, RankedOf: ranked}}},
-		Targets: map[string]snap.TargetResult{"generic_http": {Scores: &snap.TargetScores{Success: snap.MetricScore{Score: 5, Rank: 2, RankedOf: 3}},
+		BrowserOverall: map[string]snap.BrowserOverall{"chrome": {Success: snap.OverallScore{Score: overall, Rank: overallRank, RankedOf: ranked,
+			Status: scoreRanked}}},
+		Targets: map[string]snap.TargetResult{"generic_http": {Scores: &snap.TargetScores{Success: snap.MetricScore{Score: 5, Rank: 2, RankedOf: 3,
+			Status: scoreRanked}, Challenge: snap.MetricScore{Status: notEnoughData}},
 			Browser: &snap.BrowserResult{Scores: &snap.TargetScores{}, Engines: map[string]snap.EngineResult{"chrome": {Scores: &snap.TargetScores{}}}}}},
 		Standing: &snap.WindowStanding{Status: status},
 	}
@@ -97,6 +99,28 @@ func TestHeldRanksAreTheMeasuredNetworksOwn(t *testing.T) {
 		b.SuccessOverall.Rank.OK() || b.SuccessOverall.RankedOf.OK() || b.ChallengeOverall.Rank.OK() ||
 		b.BrowserOverall["chrome"].Success.Rank.OK() || target.Rank.OK() || target.RankedOf.OK() || target.Score != 5 {
 		t.Errorf("held window keeps its scores without a rank: %+v %+v %+v %+v", balanced, *b.SuccessOverall, b.BrowserOverall, target)
+	}
+	// API-HELD-STATUS-1: a held score that was ranked says held; a status
+	// that already says why there is no rank is kept.
+	challenge := b.Targets["generic_http"].Scores.Challenge
+	if b.SuccessOverall.Status != scoreHeld || b.ChallengeOverall.Status != scoreHeld ||
+		b.BrowserOverall["chrome"].Success.Status != scoreHeld || target.Status != scoreHeld || challenge.Status != notEnoughData {
+		t.Errorf("held statuses: success %q, challenge %q, browser %q, target %q/%q", b.SuccessOverall.Status,
+			b.ChallengeOverall.Status, b.BrowserOverall["chrome"].Success.Status, target.Status, challenge.Status)
+	}
+	if c := got["c"].Windows["7d"]; c.SuccessOverall.Status != scoreRanked || c.Targets["generic_http"].Scores.Success.Status != scoreRanked {
+		t.Errorf("measured statuses: %q %q", c.SuccessOverall.Status, c.Targets["generic_http"].Scores.Success.Status)
+	}
+}
+
+// heldStatus marks held only a status that claims a rank.
+func TestAHeldScoreIsNotRanked(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{scoreRanked: scoreHeld, scorePartialTargets: scoreHeld, notEnoughData: notEnoughData,
+		scoreTooFewNetworks: scoreTooFewNetworks, scoreNoRankedTargets: scoreNoRankedTargets, "": ""} {
+		if got := heldStatus(in); got != want {
+			t.Errorf("heldStatus(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -181,6 +205,10 @@ func TestAHeldNetworkIsListedAfterTheRankedOnesWithoutARank(t *testing.T) {
 			t.Errorf("%s: na %v, reason %q", p, h.NA, h.ReasonOf(p))
 		}
 	}
+	if h.SuccessScore.Status != scoreHeld || rowOf(t, r7, "net00").SuccessScore.Status != scoreRanked {
+		t.Errorf("success status: held %q, measured %q", h.SuccessScore.Status, rowOf(t, r7, "net00").SuccessScore.Status)
+	}
+	heldTargetCells(t, pg)
 	// The network answer: no uptime rank, its tiles ranked with the
 	// current windows (its pool is theirs), not "1 of 1"; its latency, the
 	// held copy's, not ranked.
@@ -195,6 +223,45 @@ func TestAHeldNetworkIsListedAfterTheRankedOnesWithoutARank(t *testing.T) {
 	}
 	if up := pg.Network["net00/residential"].Stats["7d"].Ranks.UptimePct; up.Peers != 3 {
 		t.Errorf("measured uptime rank %+v: the held network is no peer", up)
+	}
+	if st.SuccessScore.Status != scoreHeld || st.ChallengeScore == nil || st.ChallengeScore.Status != scoreHeld {
+		t.Errorf("held stats statuses: success %+v, challenge %+v", st.SuccessScore.MetricScore, st.ChallengeScore)
+	}
+}
+
+// heldTargetCells checks the 7d /v1/targets body: the held network's cells
+// say held, the measured ones' ranked, and every target's shared status is
+// the measured networks' (API-HELD-STATUS-1).
+func heldTargetCells(t *testing.T, pg *Pages) {
+	t.Helper()
+	ans, ok := pg.Registered[targetsPath("residential", "7d", "")].(*TargetsAnswer)
+	if !ok {
+		t.Fatalf("no 7d targets body (unbuilt: %v)", pg.Unbuilt)
+	}
+	cells := 0
+	for _, n := range ans.Networks {
+		want := scoreRanked
+		if n.Slug == "net01" {
+			want = scoreHeld
+		}
+		for id, c := range n.Cells {
+			if c.Scores != nil && c.Scores.Success.Status != "" {
+				cells++
+				if c.Scores.Success.Status != want {
+					t.Errorf("%s %s: status %q, want %q", n.Slug, id, c.Scores.Success.Status, want)
+				}
+			}
+		}
+	}
+	for _, te := range ans.Targets {
+		for engine, st := range te.ScoreStatus {
+			if st.Status == scoreHeld {
+				t.Errorf("target %s %s: shared status %+v", te.ID, engine, st)
+			}
+		}
+	}
+	if cells == 0 {
+		t.Error("no scored cell: the test proves nothing")
 	}
 }
 

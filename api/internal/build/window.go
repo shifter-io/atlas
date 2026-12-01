@@ -211,7 +211,7 @@ func measuredWindowStats(p *model.Provider, sp *snap.Product, rangeID string, me
 		l := seriesLatency(w, s)
 		ws.Latency = append(ws.Latency, model.LatencyPoint{T: t, P50: l.P50, P90: l.P90, P99: l.P99})
 	}
-	ws.Pool = ipPoints(w, dayWindow(sp, w), rangeID, w.Series, age)
+	ws.Pool = poolPoints(sp, w, rangeID, meta.Days, age)
 	ws.UnderLoad = underLoadSeries(w, age)
 	ws.partial, ws.poolPartial = rowsPartial(w.Series, age, rangeID), pointsPartial(ws.Pool, rangeID)
 	ws.held, ws.heldEnd = w.Held(), end

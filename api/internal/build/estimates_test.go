@@ -159,9 +159,9 @@ func TestThe7dPoolEntryCountsDaysLikeItsChart(t *testing.T) {
 	}
 }
 
-// A held (frozen) window's daily points keep its own window's scale, as
-// before CHART-DAYS-1: its series are kept from before the stop, and the
-// held-window chart is its own task.
+// A held (frozen) window's changelog days keep its own window's scale, as
+// before CHART-DAYS-1: its series are kept from before the stop. Its chart's
+// pool is the current 30d window's days (API-HELD-CHART-1, #1453).
 func TestAHeldWindowsDaysKeepItsOwnScale(t *testing.T) {
 	t.Parallel()
 	p := decodeProduct(t, dayScaleProduct)
@@ -169,8 +169,8 @@ func TestAHeldWindowsDaysKeepItsOwnScale(t *testing.T) {
 	week.Standing = &snap.WindowStanding{Status: snap.StandingFrozen}
 	p.Windows["7d"] = week
 	ws := windowStats(&model.Provider{}, p, "7d", nil)
-	if len(ws.Pool) != 2 || ws.Pool[0].V != 100 || ws.Pool[1].V != 125 {
-		t.Errorf("held 7d pool %+v, want [100 125]", ws.Pool)
+	if len(ws.Pool) != 2 || ws.Pool[0].V != 120 || ws.Pool[1].V != 150 {
+		t.Errorf("held 7d pool %+v, want the 30d chart's [120 150]", ws.Pool)
 	}
 	if slots := countedDays(week, dayWindow(p, week)); len(slots) != 1 || slots[0].ips != 125 {
 		t.Errorf("held 7d counted days %+v", slots)
