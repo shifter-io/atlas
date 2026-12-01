@@ -163,8 +163,22 @@ func rankOveralls(found []overallRef) {
 	}
 }
 
+// scoreHeld is the status of a held window's score that was ranked
+// (API-HELD-STATUS-1): shown, the held copy's, and not ranked among the
+// measured networks, so its status no longer says ranked.
+const scoreHeld = "held"
+
+// heldStatus is a held window's score status: held for one that claims a
+// rank (ranked, partial_targets), any other kept (it says why no rank).
+func heldStatus(status string) string {
+	if status == scoreRanked || status == scorePartialTargets {
+		return scoreHeld
+	}
+	return status
+}
+
 // unrankHeld nulls a held window's ranks: its balanced rank and previous
-// rank, its overalls' and its target scores'.
+// rank, its overalls' and its target scores', and marks their statuses held.
 func unrankHeld(w snap.Window) {
 	if s, ok := w.Scores[RankingProfile]; ok {
 		s.Rank, s.PreviousRank = nan, nan
@@ -172,6 +186,15 @@ func unrankHeld(w snap.Window) {
 	}
 	for _, ref := range overallRefs(w) {
 		ref.set(nan, nan)
+	}
+	for _, o := range []*snap.SuccessOverall{w.SuccessOverall, w.ChallengeOverall} {
+		if o != nil {
+			o.Status = heldStatus(o.Status)
+		}
+	}
+	for engine, b := range w.BrowserOverall {
+		b.Success.Status = heldStatus(b.Success.Status)
+		w.BrowserOverall[engine] = b
 	}
 	for _, t := range w.Targets { // the scores are pointers: set in place
 		unrankScores(t.Scores)
@@ -189,7 +212,7 @@ func unrankScores(s *snap.TargetScores) {
 		return
 	}
 	for _, m := range []*snap.MetricScore{&s.Success, &s.Challenge, &s.Block} {
-		m.Rank, m.RankedOf = nan, nan
+		m.Rank, m.RankedOf, m.Status = nan, nan, heldStatus(m.Status)
 	}
 }
 

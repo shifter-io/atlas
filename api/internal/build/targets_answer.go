@@ -414,9 +414,10 @@ func fleetOf(id string, nets []TargetNetwork) (map[string]FleetMean, map[string]
 // shareStatus keeps an engine's target-level status: the first network's,
 // replaced by the first one ranked for the target (a status that is not
 // not_enough_data, which every such network shares).
-// Scores nil (a snapshot without scores) leaves it unchanged.
+// Scores nil (a snapshot without scores) and a held network's (held, its own,
+// API-HELD-STATUS-1) leave it unchanged.
 func shareStatus(status map[string]ScoreStatus, engine string, scores *model.TargetScores) {
-	if scores == nil {
+	if scores == nil || scores.Success.Status == scoreHeld {
 		return
 	}
 	m := scores.Success
