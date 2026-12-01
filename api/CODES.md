@@ -646,6 +646,7 @@ Used in: `* **.successScore.status`, `* **.exclusiveScore.status`, `* **.scores.
 | `too_few_networks` |  | Too few networks of the kind to rank. |
 | `no_ranked_targets` |  | None of its targets is ranked. |
 | `partial_targets` |  | Scored and ranked on the targets with tries: at least one card target had none in the window. |
+| `held` |  | Scored in a held range (not measured now): the held copy's score, shown, not ranked among the measured networks. |
 | `partial` |  | Scored on fewer card targets than a ranked score needs (8 by default) and than another network of its kind: shown, not ranked, and not the best its kind's scores are shifted to. |
 | `not_scored` |  | An Atlas Score trend point: the build of that hour or day published no Atlas Score for the network. |
 | `no_history` |  | An Atlas Score trend point: no published build's score is stored for that hour or day (before the history began). |

@@ -1188,7 +1188,8 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   `partial_targets` (the missing targets are the card targets not in
   `targets`). `rank` and `rankedOf` place the score among the networks of the
   kind with one (ties share the average place); `status` is `ranked`,
-  `partial_targets` (ranked too), `partial` (below), or `no_ranked_targets`
+  `partial_targets` (ranked too), `partial` (below), `held` (a held range's
+  score, not ranked: "Ranks of a held range"), or `no_ranked_targets`
   (null `score`, `rank`, `rankedOf`) without a try on any card target in the
   range. `targetsScored` is how many card targets back the score (the size of
   `targets`; also on `challengeScore`, its targets). Display
@@ -1982,7 +1983,13 @@ share the better rank), the Success x/10, challenge and browser overalls (`rank`
 ties share the average place), `ranks.uptimePct`, `valueRankAllTargets`, the targets' success,
 challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, and the
 `latency` tile rank. A held range has these ranks null, with
-the reason `held`, and no `previousRank`. It is listed after every ranked network: last on
+the reason `held`, and no `previousRank`. Its scores' `status` says so too (API-HELD-STATUS-1):
+a held score that was `ranked` or `partial_targets` has `status` `held` (`score_status`): the
+`successScore` and `challengeScore`, `browserOverall.<engine>.success` and every target score's
+`success`, `challenge` and `block` (`/v1/targets` cells' `scores`). The score is the held copy's,
+shown; any other status (`not_enough_data`, `no_ranked_targets`, ...) is kept, as it already says
+why there is no rank. A `/v1/targets` target's `scoreStatus` is the measured networks' shared one,
+never `held`. So a site that reads `status` never shows a held score as ranked. It is listed after every ranked network: last on
 `/v1/rankings`, `/v1/home` `networks[]` and `/v1/targets` (then by score and name), and, with no
 rank, last on `/v1/networks`. It is no `alternative` of a measured network. The ranks of the
 current groups stay current ranks, the held network among them like any other, because its
