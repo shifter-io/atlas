@@ -9,6 +9,7 @@ its own file here, and no two pull requests edit the same file (SHARED-LISTS-3).
 |---|---|
 | `index-latency/` | `docs/index.html`, "Time-weighted metrics and latency under load": the rules after the census wave, before "Why a fixed basket of 38 countries" |
 | `index-browser-scores/` | `docs/index.html`, "Browser targets": the score rules after the `browser_overall` paragraph, before `traffic.by_test` |
+| `index-network-overlap/` | `docs/index.html`, "Network scores, ranks and overlap": the overlap rules after the `overlap` paragraph, before the one on `exclusiveIps` |
 
 ## Adding a paragraph
 
