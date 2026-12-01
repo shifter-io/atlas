@@ -139,8 +139,9 @@ they warn when a test takes over 60 s or the step over 90 s, and fail when a tes
 What a run tests (CI-SPLIT-1): the merge queue, dispatches and `api`'s nightly run run
 every test. A pull request runs the tests its change can affect, as
 `scripts/ci/affected.py` decides it, and writes that scope to its job summary: `tier1`
-the test files that import a changed module (directly or not), the tests that run
-subprocesses or read the source tree, and those of the full-coverage gate's files;
+the test files that import a changed module (directly or not) and the tests that run
+subprocesses or read the source tree (the full-coverage gate of whole files then waits for
+the queue);
 `api` the changed Go packages and every package importing them. Any change the tests
 can read that is not a module (configuration, fixtures, SQL, scripts, CI files,
 lockfiles), a module `tests/conftest.py` reaches, or `internal/build` or

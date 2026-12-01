@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,6 @@ TREE = {
     "tests/test_campaign_scope.py": "from atlas.campaign import scope\n",
     "tests/test_do_api.py": "import atlas.campaign.do_api\n",
 }
-GATED_TESTS = ["tests/test_campaign_scope.py", "tests/test_do_api.py"]
 
 
 def _scope(tmp_path: Path, *files: str) -> list[str] | str:
@@ -102,14 +102,14 @@ def _scope(tmp_path: Path, *files: str) -> list[str] | str:
 
 def test_a_module_runs_the_tests_that_import_it_directly_or_not(tmp_path):
     # test_b imports b, which imports a; test_patched names a in a string.
-    expected = ["tests/test_b.py", "tests/test_patched.py", "tests/test_runs.py", *GATED_TESTS]
+    expected = ["tests/test_b.py", "tests/test_patched.py", "tests/test_runs.py"]
     assert _scope(tmp_path, "src/atlas/a.py") == sorted(expected)
     # A function-level import, and a relative import from a subpackage.
     assert "tests/test_e.py" in _scope(tmp_path, "src/atlas/d.py")
 
 
 def test_a_test_file_alone_runs_itself_the_always_set_and_the_gated_tests(tmp_path):
-    expected = ["tests/test_alone.py", "tests/test_runs.py", *GATED_TESTS]
+    expected = ["tests/test_alone.py", "tests/test_runs.py"]
     assert _scope(tmp_path, "tests/test_alone.py", "docs/x.md") == sorted(expected)
 
 
@@ -133,13 +133,14 @@ def test_anything_tests_can_read_that_is_not_a_reachable_module_runs_everything(
     assert _scope(tmp_path, "src/atlas/a.py", changed) == affected.ALL
 
 
-def test_the_gated_modules_are_the_coverage_gates_targets():
-    run = _step("ci.yml", "tier1", "Delete and project paths fully covered (lines and branches)")[
-        "run"
-    ]
-    for module in affected.GATED:
-        path = "src/" + module.replace(".", "/") + ".py"
-        assert (ROOT / path).is_file() and path in run, module
+def test_the_whole_file_coverage_gate_waits_for_the_queue_only_on_a_narrowed_run():
+    gate = _step("ci.yml", "tier1", "Delete and project paths fully covered (lines and branches)")
+    assert gate["if"] == "env.CODE == 'true' && env.PY_NARROW != 'true'"
+    # Why that is safe: a change to a file it measures tests everything, so runs the gate too.
+    targets = re.findall(r"src/atlas/[\w/]+\.py", gate["run"])
+    assert targets
+    for path in targets:
+        assert affected.python_scope([path], ROOT) == affected.ALL, path
 
 
 def test_every_test_file_of_the_repository_parses():

@@ -215,7 +215,8 @@ jobs:
             echo "tier1 tests: all" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "PY_NARROW=true" >> "$GITHUB_ENV"
-            echo "tier1 tests: $(wc -l < "$EV/tests.txt") test files the change can affect" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "tier1 tests: $(wc -l < "$EV/tests.txt") test files the change can affect;" \
+              "the full-coverage gate runs in the merge queue" | tee -a "$GITHUB_STEP_SUMMARY"
             sed 's/^/- /' "$EV/tests.txt" >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -404,7 +405,10 @@ jobs:
           EOF
 
       - name: Delete and project paths fully covered (lines and branches)
-        if: env.CODE == 'true'
+        # Whole files, so only after every test: on every queue run and on a pull request
+        # whose scope is every test. A narrowed pull request changed none of these files
+        # (most tests reach them, so a change there tests everything); the queue checks it.
+        if: env.CODE == 'true' && env.PY_NARROW != 'true'
         run: >-
           uv run --no-editable python scripts/ci/coverage_gate.py "$EV/coverage.json" .
           src/atlas/campaign/scope.py

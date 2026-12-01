@@ -16,8 +16,7 @@ run and dispatches test everything.
 python: the test files that import a changed module, directly or through other modules
 (imports anywhere in a file, the packages above an imported module, `from . import`, and
 strings naming a module, as in mock.patch("atlas.x.f")), plus every test file that runs a
-subprocess or reads the source tree or the scripts (ALWAYS), plus the tests that reach the
-modules tier1's full-coverage gate measures (GATED), so that gate keeps its whole input. ALL
+subprocess or reads the source tree or the scripts (ALWAYS). ALL
 for any other changed file the tests can read (configuration, fixtures, data, SQL, scripts,
 CI, lockfiles, anything outside a known place) and for a change tests/conftest.py reaches.
 go: the packages holding a changed .go file plus every package whose code or tests import one
@@ -53,8 +52,6 @@ GO_FILE = re.compile(r"^api/(.+/)?[^/]+\.go$")
 ALWAYS = re.compile(
     r"subprocess|sys\.executable|runpy|importlib|pkgutil|scripts|src/|[\"']src[\"']|\*\.py"
 )
-# coverage_gate.py's targets in ci.yml (tests/test_ci_affected.py keeps them equal).
-GATED = ("atlas.campaign.scope", "atlas.campaign.do_api")
 
 
 def python_area(path: str) -> bool:
@@ -149,8 +146,6 @@ def python_scope(files: list[str], root: Path) -> list[str] | str:
     reached = users(graph, start)
     if "conftest" in reached:
         return ALL
-    if start:
-        reached |= users(graph, set(GATED) & mods.keys())
     tests = {name for name in mods if name.startswith("test_")}
     always = {name for name in tests if start and ALWAYS.search(mods[name].read_text())}
     return sorted(f"tests/{name}.py" for name in (reached & tests) | always)
