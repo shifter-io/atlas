@@ -39,12 +39,13 @@ equal fleetsql's COUNTS over the window's observations.
 from __future__ import annotations
 
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, timedelta
 
 from psycopg.rows import tuple_row
 
 from .. import timing
+from .network_scores import counts
 
 KEEP = timedelta(days=31)
 # The month-to-date window's key among the window hours (CALC-SCALE-3, #1307): its IPs are those
@@ -246,7 +247,8 @@ class Vectors:
 
 def network_counts(vectors, members, scope_of):
     """network_scores._counted()'s counts of one window from its Vectors (CALC-SCALE-3, #1307):
-    {slot: (IPs, shared)} and {slot: {peer slot: IPs both saw}} of members [(network entry, its
+    {slot: (IPs, shared)}, {slot: {peer slot: IPs both saw}} and {slot: Counter{frozenset of the
+    other slots of its kind that saw them: IPs}} (OVERLAP-EST-3) of members [(network entry, its
     window with "_runs")], each IP counted for the networks of its kind whose scopes saw it, and
     shared when more than one did; scope_of maps a run key to its scope."""
     slot_of = {}
@@ -254,19 +256,15 @@ def network_counts(vectors, members, scope_of):
         for key in window["_runs"]:
             if key in scope_of:
                 slot_of[scope_of[key]] = (entry["kind"], slot)
-    own, pairs = {}, defaultdict(dict)
+    rows = Counter()  # the IPs of each set of slots of one kind that saw them
     for held, ips in vectors.holding(slot_of):
         kinds = defaultdict(set)
         for scope in held:
             if scope in slot_of:
                 kinds[slot_of[scope][0]].add(slot_of[scope][1])
         for slots in kinds.values():
-            for a in slots:
-                n, shared = own.get(a, (0, 0))
-                own[a] = (n + ips, shared + (ips if len(slots) > 1 else 0))
-                for b in slots - {a}:
-                    pairs[a][b] = pairs[a].get(b, 0) + ips
-    return own, pairs
+            rows[frozenset(slots)] += ips
+    return counts(rows.items())
 
 
 def pair_counts(vectors, members, scope_of):

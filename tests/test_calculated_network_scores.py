@@ -14,6 +14,7 @@ from calculated_cases import POLICY, lenient_policy
 from calculated_network_scores_cases import (
     AS_OF,
     assert_set_rule,
+    counted_block,
     coverages,
     place,
     run,
@@ -156,35 +157,41 @@ def test_overlap_shares_without_ips():
 
 
 def test_daily_overlaps_are_carried_within_a_utc_day():
-    """7d and 30d overlaps counted the same UTC day for the same networks are carried; the 24h
-    one, one of another day or after the cutoff, a changed set of networks or a window without
-    any pair is counted."""
+    """7d and 30d overlaps counted the same UTC day for the same networks, with the same limited
+    networks in their counted blocks, are carried; the 24h one, one of another day or after the
+    cutoff, a changed set of networks, a window without any pair, or a block missing or naming
+    other limited networks is counted."""
     pair = {"provider": "b", "shared_ips": 1}
     counted = {"shared_share": 0.5, "peers": [pair], "as_of": "2026-11-05T00:00:00+00:00"}
+    counted |= {"counted": {"limited": []}}
+    none = {"a": [], "b": []}
 
-    def previous(*ids, at=counted["as_of"], peers=(pair,)):
-        overlap = counted | {"as_of": at, "peers": list(peers)}
+    def previous(*ids, at=counted["as_of"], peers=(pair,), block=counted["counted"]):
+        overlap = counted | {"as_of": at, "peers": list(peers), "counted": block}
         windows = {label: {"overlap": overlap} for label in ("24h", "7d", "30d")}
         return {"networks": [{"id": i, "windows": windows} for i in ids]}
 
     nets = [{"id": "a"}, {"id": "b"}]
     noon = datetime(2026, 11, 5, 12, tzinfo=UTC)
-    assert network_scores.carried(nets, previous("a", "b"), noon, "30d") == {
-        "a": counted,
-        "b": counted,
-    }
-    assert network_scores.carried(nets, previous("a", "b"), noon, "7d") is not None
-    assert network_scores.carried(nets, previous("a", "b"), noon, "24h") is None
-    assert network_scores.carried(nets, None, noon, "30d") is None
-    assert network_scores.carried(nets, previous("a"), noon, "30d") is None
-    assert network_scores.carried(nets, previous("a", "b", "c"), noon, "30d") is None
+    carried = network_scores.carried
+    assert carried(nets, previous("a", "b"), noon, "30d", none) == {"a": counted, "b": counted}
+    assert carried(nets, previous("a", "b"), noon, "7d", none) is not None
+    assert carried(nets, previous("a", "b"), noon, "24h", none) is None
+    assert carried(nets, None, noon, "30d", none) is None
+    assert carried(nets, previous("a"), noon, "30d", none) is None
+    assert carried(nets, previous("a", "b", "c"), noon, "30d", none) is None
     before = previous("a", "b", at="2026-11-04T23:55:00+00:00")
-    assert network_scores.carried(nets, before, noon, "30d") is None
+    assert carried(nets, before, noon, "30d", none) is None
     after = previous("a", "b", at="2026-11-05T12:05:00+00:00")
-    assert network_scores.carried(nets, after, noon, "30d") is None
+    assert carried(nets, after, noon, "30d", none) is None
     unset = {"networks": [{"id": i, "windows": {"30d": {"overlap": None}}} for i in "ab"]}
-    assert network_scores.carried(nets, unset, noon, "30d") is None
-    assert network_scores.carried(nets, previous("a", "b", peers=()), noon, "7d") is None
+    assert carried(nets, unset, noon, "30d", none) is None
+    assert carried(nets, previous("a", "b", peers=()), noon, "7d", none) is None
+    # OVERLAP-EST-3: a network limited now and not then, or a head without the block.
+    assert carried(nets, previous("a", "b"), noon, "7d", {"a": [], "b": ["a"]}) is None
+    assert carried(nets, previous("a", "b", block=None), noon, "7d", none) is None
+    limited = previous("a", "b", block={"limited": ["a"]})
+    assert carried(nets, limited, noon, "30d", {"a": ["a"], "b": ["a"]}) is not None
 
 
 @pytest.mark.asyncio
@@ -236,6 +243,8 @@ async def test_overlap_counts_the_ips_of_the_pool(database, tmp_path):
             }
         ],
         "as_of": payload["as_of"],
+        "counted": counted_block(pytest.approx(0.9), pytest.approx(0.1), 100, 90),
+        "estimate": None,
     }
     gamma_day = nets["gamma"]["windows"]["24h"]["overlap"]
     assert (gamma_day["shared_share"], gamma_day["compared_products"]) == (0, 2)
