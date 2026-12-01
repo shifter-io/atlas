@@ -63,10 +63,6 @@ func either(d map[string]any, a, b string) jsnum.Num {
 	return num(d, b)
 }
 
-// tapeContractNull are the tape row fields whose nulls are part of the
-// contract (TAPE-VALUES-1), never listed in its na.
-var tapeContractNull = []string{"country", "region", "target", "severity", "values"}
-
 // valueMakers holds one function per event kind with numbers: its keys.
 var valueMakers = map[string]func(d map[string]any) EventValues{
 	"pulse_finished": pulseFinishedValues,
