@@ -2128,11 +2128,22 @@ product group), `productGroups`, `requestedCountries`, `days` and `ranges`.
 - Targets: `targets[]`, each target's `requests` and `bandwidthMb` summed over
   every group ("Traffic per target" above).
 
-A network's own answer has the same distinct fields: with one product group in
-the category they are that group's (`pool.unique_ips`, `metrics.latency_ms`,
-`series[].unique_ips`, and `ranges.<r>.datacenterIps`, its stats'
-`datacenterIps`); with several they are null, because the groups' IPs
-can repeat and percentiles do not add up.
+A network's own answer has the same distinct IP fields: with one product group in
+the category they are that group's (`pool.unique_ips`, `series[].unique_ips`,
+and `ranges.<r>.datacenterIps`, its stats' `datacenterIps`); with several they
+are null, because the groups' IPs can repeat.
+
+**One latency per network and range (API-LATENCY-NAME-1).** A network's
+`ranges.<r>.latencyP50/P90/P99` are its headline latency, the same values as
+`stats.<r>.latencyP50/P90/P99`, `/v1/rankings?range=<r>` `networks[].latencyP50`
+and `/v1/home` (the `generic_http` target's `latency_ms` over the country basket,
+"Window statistics of a measured provider" above); a held range's are its held
+copy's, as `stats.<r>`'s. Null where `stats.<r>.latencyP50` is, or without the
+range's stats. Until 2026-12-01 they were the one product group's own window
+`metrics.latency_ms` (a mix of every target's requests, never the basket), so one
+answer served two different `latencyP50` for a range (24h: 355 vs 337 ms), and
+null with several groups. Only the all-networks answer (`/v1/networks/all`) keeps
+the every-group fleet latency above: it has no headline of its own.
 
 ```json
 {"generatedAt":"2026-11-03T09:00:00.000Z","kind":"all","networks":18,"productGroups":720,"requestedCountries":["AA","AB","..."],

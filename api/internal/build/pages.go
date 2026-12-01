@@ -210,7 +210,10 @@ type RangeTotals struct {
 	// answer.
 	MeasurementState Measurement `json:"measurementState"`
 	// DatacenterIps is the one group's stats datacenterIps, as UniqueIps.
-	DatacenterIps Num            `json:"datacenterIps"`
+	DatacenterIps Num `json:"datacenterIps"`
+	// LatencyP50/P90/P99 are the network's headline latency, its
+	// stats.<range> latency (API-LATENCY-NAME-1); the all-networks answer's
+	// are the every-group fleet latency.
 	LatencyP50    Num            `json:"latencyP50"`
 	LatencyP90    Num            `json:"latencyP90"`
 	LatencyP99    Num            `json:"latencyP99"`
