@@ -313,6 +313,26 @@ units() {
 	if $changed; then run systemctl --user daemon-reload; fi
 }
 
+# orchestrator_drift prints, and never fixes, the lines where this environment's orchestrator unit
+# differs from the release's (UNIT-DRIFT-1). A deploy installs no orchestrator unit: only
+# `campaign manager orchestrator-enable --apply` writes it, and it refuses until browser-trust has
+# installed the CA bundle and revocation list the unit names. A failed comparison is only a notice.
+# The comparison covers the unit file only, never its drop-ins; `-I` keeps the current folder and
+# the user site off the import path.
+orchestrator_drift() {
+	local unit=$UNITS/$NAME-orchestrator.service lines
+	local py='import sys; from atlas.campaign.host_layout import Layout as L; print(*L(sys.argv[1]).orchestrator_drift(open(sys.argv[2]).read()), sep="\n")'
+	[ -f "$unit" ] || return 0
+	if $DRY; then plan "compare $unit with this release's unit (a notice; a deploy never installs it)"; return 0; fi
+	if ! lines=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I -c "$py" "$ENV" "$unit" 2>/dev/null); then
+		say "NOTICE: could not compare $unit with this release's unit"
+		return 0
+	fi
+	[ -n "$lines" ] || return 0
+	say "NOTICE: $unit differs from this release's unit; a deploy does not install it (docs/campaign.html#unit-drift):"
+	printf '%s\n' "$lines"
+}
+
 port_of() { if [ "$1" = blue ]; then echo "$BLUE_PORT"; else echo "$GREEN_PORT"; fi; }
 admin_of() { if [ "$1" = blue ]; then echo "$BLUE_ADMIN"; else echo "$GREEN_ADMIN"; fi; }
 
@@ -472,6 +492,7 @@ main() {
 	deploy
 	# Slack alerts for production only: staging installs none and removes none (the owner, 2026-11-14).
 	if [ "$ENV" = production ] && [ -f "$TPL/../server-alerts.sh" ]; then run bash "$TPL/../server-alerts.sh" install "$ENV"; fi
+	orchestrator_drift
 	say "$ENV serves $COMMIT"
 }
 
