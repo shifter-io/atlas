@@ -121,7 +121,8 @@ func TestNoPartialScoreChangesNothing(t *testing.T) {
 }
 
 // In the build's order, after the held ranks are unmixed (FREEZE-HELD-2): a
-// held network stays unranked with its stored score, a partial one is not
+// held network stays unranked with its stored score and status held
+// (API-HELD-STATUS-1), a partial one is not
 // ranked again, and the full ones are ranked among themselves.
 func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 	t.Parallel()
@@ -136,7 +137,7 @@ func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 		score, rank, of Num
 		status          string
 	}
-	wants := []want{{9.5, nan, nan, scoreRanked}, {10, nan, nan, scorePartial}, {10, 1, 2, scoreRanked}, {9, 2, 2, scoreRanked}}
+	wants := []want{{9.5, nan, nan, scoreHeld}, {10, nan, nan, scorePartial}, {10, 1, 2, scoreRanked}, {9, 2, 2, scoreRanked}}
 	for i, p := range s.Products {
 		o, w := p.Windows["24h"].SuccessOverall, wants[i]
 		if o.Score != w.score || o.Status != w.status || fmt.Sprint(o.Rank, o.RankedOf) != fmt.Sprint(w.rank, w.of) {
