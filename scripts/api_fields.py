@@ -123,7 +123,7 @@ def check(repo: Path) -> tuple[list[str], list[str]]:
     parts = split((repo / COMBINED).read_text(encoding="utf-8"))
     problems = [
         f"{COMBINED} {part.splitlines()[0]!r}: not what --write wrote from {FOLDER / name}"
-        for (hexdigest, name), part in zip(record, parts)
+        for (hexdigest, name), part in zip(record, parts, strict=False)
         if digest(part) != hexdigest
     ]
     if len(parts) != len(record):
