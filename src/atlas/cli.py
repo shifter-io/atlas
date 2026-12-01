@@ -121,6 +121,7 @@ def _operator_groups(commands) -> dict:
     from .daily import cli as daily
     from .dbserver import cli as dbserver
     from .onboarding import cli as onboarding
+    from .overlap import cli as overlap
 
     groups = {
         "onboarding": onboarding,
@@ -128,6 +129,7 @@ def _operator_groups(commands) -> dict:
         "daily": daily,
         "archive": archive,
         "dbip": dbip,
+        "overlap": overlap,
     }
     groups["db-server"] = dbserver
     for group in groups.values():
