@@ -43,6 +43,14 @@ var contractNull = map[string]bool{
 	"partialCostPer1kAllTargets": true,
 }
 
+// tapeContractNull are the tape row fields whose nulls are part of the
+// contract (TAPE-VALUES-1), never listed in its na: an event without a
+// country, region, target or severity (a census row has none; every editorial
+// row), and every null in its values. Too common a name for contractNull (a
+// place's country is not null by contract), so naOf skips them on a tape row
+// only, and they hold under every tape[] (API-NA-3).
+var tapeContractNull = []string{"country", "region", "target", "severity", "values"}
+
 // Array fields whose elements are named by a key in N/A paths, so a gap reads
 // "targets[google_search].delta24h" instead of a position.
 var identityKey = map[string]string{"targets": "target", "sources": "target", "products": "kind"}

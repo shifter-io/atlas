@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/shifter-io/atlas/api/internal/model"
 	"github.com/shifter-io/atlas/api/internal/snap"
 )
 
@@ -63,10 +64,20 @@ func (a *TargetsAnswer) listNA(engine string) error {
 		return nil
 	}
 	for i := range a.Targets {
-		// A catalog-only target has no engine or weight: it is not measured.
-		if err := add("targets[].", &a.Targets[i], naFacts{measured: a.Targets[i].measured, ran: true, priced: true}, "scoreStatus"); err != nil {
+		// A catalog-only target has no engine: it is not measured. A target
+		// the browser overall does not weigh has no scoreWeight by contract,
+		// as on /v1/meta (metaTargets; API-NA-3).
+		skip := []string{"scoreStatus"}
+		if model.SV(a.Targets[i].Engine) != model.EngineBrowser {
+			skip = append(skip, "scoreWeight")
+		}
+		if err := add("targets[].", &a.Targets[i], naFacts{measured: a.Targets[i].measured, ran: true, priced: true}, skip...); err != nil {
 			return err
 		}
+	}
+	// The default body mixes engines per cell, so it has no engine (API-NA-3).
+	if engine == "" {
+		votes["engine"] = map[string]int{NANotApplicable: 1}
 	}
 	for i := range a.Networks {
 		n := &a.Networks[i]
