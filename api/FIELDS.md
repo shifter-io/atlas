@@ -85,6 +85,14 @@ General rules:
   The page answers added from Phase 3 also give each path a reason code
   beside their `na` (`naReason`, `naReasons`; api/answers/README.md, "Missing
   data").
+- `/v1/coverage` `summary` counts the report (`build.go` `coverage`; API-DOCS-1):
+  `providers` (the dataset's providers), `providersBySource` (those providers by their
+  `source`: `{"measured": n}`, every provider being measured; the key is there with 0 when
+  there is none), `naFields` (every N/A path of the report: the dataset's own, each
+  provider's, target's, scope's and profile's, plus each record set's `naCount`),
+  `naFieldsBySource` (the providers' N/A paths alone, by provider `source`, with the same
+  `measured` key) and `snapshotPublished` (the dataset's `snapshot.available`: false while
+  no calculation is published). `/v1/coverage/{slug}` has no summary.
 - An empty Index Score says why (SCORE-REASONS-1): `score`, `grade`, `rank`
   and each `breakdown.<component>` have the code of the calculator's reason
   (`scores.balanced.reasons`, `components.<component>.reason`), the first of:
@@ -491,9 +499,13 @@ not read).
 `configs/pricing/<slug>-residential.json` are written by `scripts/pricing_handoff.py` from
 a pricing check (the check's file is read at run time, never committed). Each plan's
 `catalog` carries `poolKinds` (the pool's kinds, `proxy_kind` codes: `["residential",
-"mobile"]` for a residential and mobile pool), `unitRate` (the per-GB price paid without
-typing a code), `originalUnitRate`, `originalPrice`, `billing` (`payg`, `30_day`, `monthly`,
-`annual`), `audience` (served as the plan's `audience`), `discountSource` (`sale`,
+"mobile"]` for a residential and mobile pool), `poolFrom` (US dollars per GB:
+the lowest rate the provider advertises for the plan's whole pool, its "from $0.75/GB";
+the same number on every plan of a pool, today the lowest `unitRate` among them; only
+Shifter's catalog has it, and `scripts/pricing_handoff.py` keeps it from the earlier row
+when a check rewrites a plan; absent, not null, on a plan whose catalog has none),
+`unitRate` (the per-GB price paid without typing a code), `originalUnitRate`,
+`originalPrice`, `billing` (`payg`, `30_day`, `monthly`, `annual`), `audience` (served as the plan's `audience`), `discountSource` (`sale`,
 `auto_coupon` with its `code`, `annual_billing`, `subscription`, `volume`, or null), `url`,
 `source` and `checkedAt`; a code the buyer must type is the plan's `note` and is not applied.
 `site.pricing_history` holds the true dates: one row per true check (`effective_from` = the
@@ -2637,6 +2649,15 @@ within 100 ms answers 503 `busy` with `Retry-After: 1`: retry it then. Cached an
 | `/v1/countries/{cc}/regions?range=&q=&page=` | One page of the country's regions across networks, in the shape and rules of `/cities`. |
 | `/v1/places/region/{key}?range=` and `/v1/places/city/{key}?range=` | `generatedAt`, `dimension`, `key`, `range` and `rows`: every network's row in that region or city (the place key of the place lists, an opaque id: pass it URL-escaped as a list row gives it, never parse it), in list order, with `ipsSumRank` and `latencyRank` among the networks of the same kind, as a country answer ranks them. 404 when no network has that key in that range, known from the place keys the build gathers, without reading a row (SEC-COST-1). |
 | `/v1/networks/{slug}/places?kind=&dimension=country\|region\|city\|asn&range=&q=&country=&page=` | `q` keeps rows whose code, region, city or ASN name or `AS<number>` contain every word (not the country's name); `country` (a two-letter code, any case; 400 otherwise) keeps that country's rows (an ASN row has none, so none is kept). Each row also has `ipsRank: {rank, peers}` (COVERAGE-IPS-RANK-1), next to its `successScore`: the network's IP rank at that place, from the same stored values as a Coverage row's `ipsRank` and `ipsPeers` (below). The key is absent where the build has no stored rank: a list written before calculated v15, a row without IPs, a list merged from several network lists (the all-networks lists), a country's lists and the rows that have `ipsSumRank` instead (`/v1/countries/{cc}`, `/v1/places/{dim}/{key}`). It is also on the network answer's `ranges.<r>.countries[]`, which are the first rows of its country list. The dataset file's place rows do not carry it. |
+
+A row of a list across networks names its network (API-DOCS-1): the rows of
+`/v1/countries/{cc}` (`ranges.<range>[]`), `/v1/countries/{cc}/cities` and `/regions` and
+`/v1/places/{region|city}/{key}` each have `network` (the network's slug), `networkName`
+(its `name`, the one every answer that names a network uses: `site.providers.name`, else
+the snapshot product's `name`, else the capitalised id; "Provider" above) and `kind` (the
+row's product category). `places.go` `tagged` and `placelists.go` write the three from the
+network's overview row. A network's own lists (`/v1/networks/{slug}/places`,
+`ranges.<r>.countries[]`) and `/v1/networks/all/places` leave the three keys out.
 
 A City × ASN row's 12 values, by position:
 
