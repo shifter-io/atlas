@@ -244,6 +244,10 @@ type ScoreView struct {
 	// (measured networks; 0 when unknown). Not published as a field: the
 	// snapshot's components carry it, and labels are derived from it.
 	Peers Num `json:"-"`
+	// RankedPeers is how many networks of its kind and range have a
+	// standing rank (the number the rank is out of, API-PEERS-1); NaN when
+	// none has one. Served as the profile's score.peers.
+	RankedPeers Num `json:"-"`
 }
 
 // StandingRank is every-request.ts kindStanding's rank: the framework's rank,

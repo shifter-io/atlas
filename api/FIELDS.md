@@ -1910,13 +1910,22 @@ per build (3 + 12), each under 200 KB.
 `position` is the list order: measured
 networks by the `balanced` score of their product group for that
 range (`windows[range].scores.balanced`: `score`, `grade`, `rank`,
-`previous_rank`, the component values as `breakdown`, `peers` from the
-components' `inputs.peers`), highest first; networks without a score follow by
-name. `rank` stays the framework's rank among the ready networks of the same
-kind, so two kinds can each have a `rank` 1. `standing {rank, peers}` is
+`previous_rank`, the component values as `breakdown`), highest first; networks
+without a score follow by name. `rank` stays the framework's rank among the ready
+networks of the same kind, so two kinds can each have a `rank` 1. `standing {rank, peers}` is
 the old site's `kindStanding` number: `rank`, or 1 for a network with a score alone in
-its kind (`peers` 1), which the framework leaves unranked ("#1 of 1"). A
+its kind (the components' `inputs.peers` 1), which the framework leaves unranked ("#1 of 1"). A
 catalog network without a snapshot product has no score or rank.
+
+`peers` and `standing.peers` are the number a rank is out of (API-PEERS-1): the
+networks of the row's kind (and cohort) with a `standing.rank` in that range: a held
+network beside measured ones has none and is left out (`measurementState`, below); one
+alone in its kind still counts, as 1. Every row of a kind carries the same
+number, an unranked one too (a partial score, a held network), as `successScore.rankedOf`
+does, so "#`standing.rank` of `peers`" is always printable; null when no network of the
+kind has a rank in that range. The framework's `inputs.peers` counts every network with a
+score, an unranked one too, so it is not served: in a 24h range with 18 scored networks of
+which 17 ranked, `peers` is 17, not 18.
 
 `measurementState` (STANDING-FREEZE-1, the framework's
 `windows[range].standing`, `calculated/standing.py`) says whether the network
@@ -2184,9 +2193,9 @@ Besides the summed totals and places above, a network's answer carries what
   Left out: `geo` and `asns` (paged by `/places`), `series` (the chart
   answers) and `countryLatencyRanks` (the place rows carry their ranks). The whole
   provider stays in `/v1/dataset`. Beside the Provider's fields (NETWORK-EXTRAS-1):
-  - `score.peers`: the ready networks of its kind the score was set against
-    (`ScoreView.Peers`, the snapshot's `components.*.inputs.peers`); null when
-    unknown. `score.standing {rank, peers}`: the rankings rows' `standing`
+  - `score.peers`: the number its rank is out of, the rankings rows' `peers`
+    (the networks of its kind with a standing rank in the range, API-PEERS-1);
+    null when none has one. `score.standing {rank, peers}`: the rankings rows' `standing`
     (the framework's rank, or 1 for a scored network alone in its kind); its
     `note` ("#1 of 18 in its kind") was removed on 2026-11-13 (prose).
   - `pricing.listRate` (the cost basis, "The cost basis"), `pricing.hasTrial`
