@@ -11,6 +11,7 @@ and unit names onto this layout, and `unit_files` renders the `atlas-*` user-uni
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Any
@@ -131,6 +132,16 @@ class Layout:
                 text = text.replace(f"@{key}@", value)
             rendered.append((self.unit(name), text.encode(), 0o644))
         return rendered
+
+    def orchestrator_drift(self, installed: str) -> list[str]:
+        """UNIT-DRIFT-1: the lines where the installed orchestrator unit differs from this
+        release's (`- ` installed only, `+ ` release only; none when they match). A deploy
+        (`server-setup.sh`) prints them and installs nothing: only `orchestrator-enable` writes
+        the unit, after its check that the CA bundle and revocation list are on the server."""
+        name = self.unit(ASSETS[0])
+        release = next(data for unit, data, _ in self.unit_files() if unit == name).decode()
+        diff = difflib.ndiff(installed.splitlines(), release.splitlines())
+        return [line for line in diff if line.startswith(("- ", "+ "))]
 
     def _values(self) -> dict[str, str]:
         from ..enrichment import CURRENT, MMDB_ENV

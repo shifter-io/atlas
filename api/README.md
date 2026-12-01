@@ -229,7 +229,7 @@ are checked by `migrate`, not by `serve`.
 
 ## Endpoints
 
-All `GET` (and `HEAD`), JSON, `Access-Control-Allow-Origin: *`.
+All `GET` (and `HEAD`), JSON, `Access-Control-Allow-Origin: *` on every answer, errors included.
 
 Every 4xx and 5xx body is `{"error": {"code": ..., "params": {...}}}` (TYPED-ERRORS-1), `no-store`:
 a code of the `error` set in [CODES.md](CODES.md) and its parameters, never a sentence, so a site

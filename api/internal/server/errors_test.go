@@ -21,8 +21,9 @@ func (failingEvents) Events(context.Context, store.EventFilter) ([]store.Event, 
 	return nil, errors.New("database unreachable")
 }
 
-// wantError checks rec is status with body {"error": want}, uncached, and
-// that its code and its format and reason are registered (codes_errors.go).
+// wantError checks rec is status with body {"error": want}, uncached,
+// readable from any origin (API-CORS-1), and that its code and its format and
+// reason are registered (codes_errors.go).
 func wantError(t *testing.T, name string, rec *httptest.ResponseRecorder, status int, want string) {
 	t.Helper()
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != status || got != `{"error":`+want+`}` {
@@ -30,6 +31,9 @@ func wantError(t *testing.T, name string, rec *httptest.ResponseRecorder, status
 	}
 	if h := rec.Header(); h.Get("Cache-Control") != CacheNone || h.Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Errorf("%s: headers %v", name, h)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("%s: Access-Control-Allow-Origin %q, want *", name, got)
 	}
 	var body struct{ Error build.APIError }
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
