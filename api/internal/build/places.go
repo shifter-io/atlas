@@ -60,10 +60,10 @@ func rangeAnswer(head NetworkRow, kind string, groups []*snap.Product, nr *netRe
 	}
 	t.SuccessRate = ratio(t.Successes, t.Requests)
 	if len(groups) == 1 {
-		// One group: its own distinct IPs and latency are the network's.
+		// One group: its own distinct IPs are the network's. The latency is
+		// the network's headline, set with its stats (Pages.addDetails).
 		w := groups[0].Window(rangeID)
-		t.UniqueIps, t.LatencyP50, t.LatencyP90, t.LatencyP99 = ipsOf(w), w.Metrics.LatencyMs.P50, w.Metrics.LatencyMs.P90, w.Metrics.LatencyMs.P99
-		t.DatacenterIps = datacenterIps(w)
+		t.UniqueIps, t.DatacenterIps = ipsOf(w), datacenterIps(w)
 	}
 	rows := map[string][]PlaceRow{}
 	for _, d := range placeDimensions {

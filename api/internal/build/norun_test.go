@@ -35,6 +35,12 @@ func noRunInputs(t *testing.T) *store.Inputs {
 		day := windows["24h"].(map[string]any)
 		m := day["metrics"].(map[string]any)
 		m["completed"], m["successes"], m["success_rate"], m["latency_ms"] = 0, 0, nil, map[string]any{}
+		// The latency target ran neither: the headline latency is null too.
+		targets, _ := day["targets"].(map[string]any)
+		if http, ok := targets["generic_http"].(map[string]any); ok {
+			hm := http["metrics"].(map[string]any)
+			hm["completed"], hm["successes"], hm["success_rate"], hm["latency_ms"] = 0, 0, nil, map[string]any{}
+		}
 		day["pool"].(map[string]any)["unique_ips"], day["series"] = 0, []any{}
 		day["overlap"] = map[string]any{"exclusive_share": nil, "shared_share": nil, "compared_products": 0, "peers": []any{}}
 		day["estimated"] = map[string]any{"unique_ips": map[string]any{"value": 5000}, "breakdown_scale": 2,
@@ -66,7 +72,8 @@ func TestAWindowWithoutARunHasNoEstimateAndNoRunReasons(t *testing.T) {
 		{&homeRowOf(t, pg.Registered["/v1/home/24h"].(*HomeAnswer), noRunNetwork).NAList, []string{"uniqueIps"}},
 		{&pg.Network[noRunNetwork+"/residential"].NAList, []string{"ranges.24h.uniqueIps", "ranges.24h.ipsSum",
 			"ranges.24h.latencyP50", "ranges.24h.latencyP90", "ranges.24h.latencyP99"}},
-		{&pg.Network[noRunNetwork+"/residential"].Stats["24h"].NAList, []string{"uniqueIps", "attemptsPerSuccess", "downtimeMinutes"}},
+		{&pg.Network[noRunNetwork+"/residential"].Stats["24h"].NAList, []string{"uniqueIps", "attemptsPerSuccess", "downtimeMinutes",
+			"latencyP50", "latencyP90", "latencyP99"}},
 		{&pg.Network[noRunNetwork+"/residential"].Profile.NAList, []string{"pool.uniqueIps24h"}},
 		{&overlapRowOf(t, pg.Registered["/v1/overlap/residential/24h"].(*OverlapAnswer), noRunNetwork).NAList,
 			[]string{"exclusiveShare", "sharedShare", "label"}},
