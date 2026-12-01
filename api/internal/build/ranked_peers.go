@@ -9,8 +9,9 @@ import (
 // ranking row's `peers` and `standing.peers`, a profile's `score.peers` and
 // `score.standing.peers`) is the number the rank is out of: the networks of
 // the kind, cohort and range with a standing rank (the balanced rank, or 1
-// for a scored network alone in its kind, model.StandingRank), held networks
-// left out (they have no rank, FREEZE-HELD-2). Every network of the group
+// for a scored network alone in its kind, model.StandingRank). A held
+// network beside measured ones has no rank (FREEZE-HELD-2) and is left out;
+// one alone in its kind keeps its "#1 of 1". Every network of the group
 // carries the same number, ranked or not, as `successScore.rankedOf` does.
 // The framework's components' inputs.peers counts every network with a
 // score, an unranked one too (a partial or held one), so "#17 of 18" could
@@ -47,10 +48,11 @@ func setRankedPeers(s *snap.Snapshot) {
 }
 
 // standingRanked is whether window w's balanced score has a standing rank:
-// a measured window's rank, or a scored one alone in its kind.
+// its rank (a held window's is null, unmixHeldRanks), or 1 for a scored one
+// alone in its kind, held or not.
 func standingRanked(w snap.Window) bool {
 	score, ok := w.Scores[RankingProfile]
-	return ok && !w.Held() && model.StandingRank(score.Rank, score.Score, score.Peers()).OK()
+	return ok && model.StandingRank(score.Rank, score.Score, score.Peers()).OK()
 }
 
 // rankedPeers is a score's RankedPeers as served: NaN unless positive.

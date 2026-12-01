@@ -1914,8 +1914,9 @@ its kind (the components' `inputs.peers` 1), which the framework leaves unranked
 catalog network without a snapshot product has no score or rank.
 
 `peers` and `standing.peers` are the number a rank is out of (API-PEERS-1): the
-networks of the row's kind (and cohort) with a `standing.rank` in that range, held
-networks left out (`measurementState`, below). Every row of a kind carries the same
+networks of the row's kind (and cohort) with a `standing.rank` in that range: a held
+network beside measured ones has none and is left out (`measurementState`, below); one
+alone in its kind still counts, as 1. Every row of a kind carries the same
 number, an unranked one too (a partial score, a held network), as `successScore.rankedOf`
 does, so "#`standing.rank` of `peers`" is always printable; null when no network of the
 kind has a rank in that range. The framework's `inputs.peers` counts every network with a

@@ -67,8 +67,8 @@ func TestPeersCountsTheRankedNetworksOnEveryRow(t *testing.T) {
 }
 
 // A held window has no rank and is not counted, but carries its measured
-// peers' count; a network alone in its kind is #1 of 1; a kind and range
-// where no network has a rank has no count.
+// peers' count; a network alone in its kind is #1 of 1, held or not; a kind
+// and range where no network has a rank has no count.
 func TestRankedPeersLeaveOutHeldNetworks(t *testing.T) {
 	t.Parallel()
 	s := heldTestSnapshot(map[string]snap.Window{
@@ -81,13 +81,16 @@ func TestRankedPeersLeaveOutHeldNetworks(t *testing.T) {
 	lone.Scores[RankingProfile] = snap.Score{Score: 50, Rank: nan, State: "ready",
 		Components: map[string]snap.Component{"speed": {Value: 50, Inputs: []byte(`{"peers":1}`)}}}
 	none := heldTestWindow(40, "partial", nan, 4, 1, 1, snap.StandingMeasured)
+	loneHeld := heldTestWindow(50, "ready", nan, 5, 1, 1, snap.StandingFrozen)
+	loneHeld.Scores[RankingProfile] = lone.Scores[RankingProfile]
 	s.Products = append(s.Products,
 		snap.Product{Provider: "e", Kind: "datacenter", Cohort: "c", Windows: map[string]snap.Window{"7d": lone}},
-		snap.Product{Provider: "f", Kind: "mobile", Cohort: "c", Windows: map[string]snap.Window{"7d": none}})
+		snap.Product{Provider: "f", Kind: "mobile", Cohort: "c", Windows: map[string]snap.Window{"7d": none}},
+		snap.Product{Provider: "g", Kind: "isp", Cohort: "c", Windows: map[string]snap.Window{"7d": loneHeld}})
 	unmixHeldRanks(s)
 	setRankedPeers(s)
 	setRankedPeers(nil)
-	want := map[string]Num{"a": 2, "b": 2, "c": 2, "d": 2, "e": 1}
+	want := map[string]Num{"a": 2, "b": 2, "c": 2, "d": 2, "e": 1, "g": 1}
 	for _, p := range s.Products {
 		got := rankedPeers(p.Windows["7d"].Scores[RankingProfile])
 		if w, ok := want[p.Provider]; ok && got != w || !ok && got.OK() {

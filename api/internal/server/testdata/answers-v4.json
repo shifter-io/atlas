@@ -56,22 +56,22 @@
    "/v1/coverage/shifter": "080255d862ccfe021febe9843bcc1116c8e297f6f2e09067632068dc9e7e931c",
    "/v1/networks": "b8a589fc80e188c1f7854998cf3edf9ea4b125df5c6a165cdaa166e7d098c80f",
    "/v1/networks/all/all": "cb0347b7ec7c9225c379c71ae32d4c5a0af63d8aab6e2b6afefa3ea7c7b8e1b7",
-   "/v1/networks/shifter/residential": "83261c1a09f4eb58f9b5fe49021cfba816800339db5270d885d8398622c506f7",
-   "/v1/rankings/24h": "11cf0cc2e081cc40983a7b433a059c37a8dd5f44261fd89c47a433f375e20d5b",
+   "/v1/networks/shifter/residential": "2153300ed1ae2fe0dc9c556ef677729c090eabc2456f9063f83ac7a4e945d025",
+   "/v1/rankings/24h": "d0fba885fc0928ab0eff4b066625357715296db4fc524c789fe1a5264c88e70a",
    "/v1/rankings/24h/datacenter": "9ad26e9f6c3a8bc2823938b6be83fb644190c20062fccaea7b14e5ced22918b2",
    "/v1/rankings/24h/isp": "9ad26e9f6c3a8bc2823938b6be83fb644190c20062fccaea7b14e5ced22918b2",
    "/v1/rankings/24h/mobile": "9ad26e9f6c3a8bc2823938b6be83fb644190c20062fccaea7b14e5ced22918b2",
-   "/v1/rankings/24h/residential": "11cf0cc2e081cc40983a7b433a059c37a8dd5f44261fd89c47a433f375e20d5b",
-   "/v1/rankings/30d": "baa92d80cdefb34629229d37d40fabfd6f4d13b17a1506d11cdcfa403ec768e4",
+   "/v1/rankings/24h/residential": "d0fba885fc0928ab0eff4b066625357715296db4fc524c789fe1a5264c88e70a",
+   "/v1/rankings/30d": "a7163925b6c00985a7e554d106714270c9861809de0277b66f74380badfaba48",
    "/v1/rankings/30d/datacenter": "f4e998deee289b9561394f987b2f761e5304c5fd3aea832a4f49d50728c25800",
    "/v1/rankings/30d/isp": "f4e998deee289b9561394f987b2f761e5304c5fd3aea832a4f49d50728c25800",
    "/v1/rankings/30d/mobile": "f4e998deee289b9561394f987b2f761e5304c5fd3aea832a4f49d50728c25800",
-   "/v1/rankings/30d/residential": "baa92d80cdefb34629229d37d40fabfd6f4d13b17a1506d11cdcfa403ec768e4",
-   "/v1/rankings/7d": "06c6261cd00945b6dd693eb701d60eaabd61fa17e3d38ab4802ef06396b14343",
+   "/v1/rankings/30d/residential": "a7163925b6c00985a7e554d106714270c9861809de0277b66f74380badfaba48",
+   "/v1/rankings/7d": "64f7a62bb8513a6f6b1789410f396cf758c9a39d4a8aea7c8e6cbe1c9fda7884",
    "/v1/rankings/7d/datacenter": "fd95d6924c1446533ca463759e6aff934a6387fd615af81fdb3b7bd396b99667",
    "/v1/rankings/7d/isp": "fd95d6924c1446533ca463759e6aff934a6387fd615af81fdb3b7bd396b99667",
    "/v1/rankings/7d/mobile": "fd95d6924c1446533ca463759e6aff934a6387fd615af81fdb3b7bd396b99667",
-   "/v1/rankings/7d/residential": "06c6261cd00945b6dd693eb701d60eaabd61fa17e3d38ab4802ef06396b14343",
+   "/v1/rankings/7d/residential": "64f7a62bb8513a6f6b1789410f396cf758c9a39d4a8aea7c8e6cbe1c9fda7884",
    "GET /v1/countries/US/cities": "c2fecca7aee0d751c613a6b7699a7dd81c860ddc27c3440c2e4f7d2f98660ee1",
    "GET /v1/events": "b9a8d1ae77cee5e41909bda354488f4e3e5bd59bf31f5a5ac29ab08f25a6c975",
    "GET /v1/networks/all/places?dimension=city\u0026range=24h": "77b19d94e54f64a6d170797115b3a2c4094c1dc4187ecad4cd30644c30d39f86",
@@ -80,7 +80,7 @@
    "GET /v1/search?q=shift": "5792538638584cb0c97a8efc78cd740796ac5e87b8e281f17bc79e5286d95ec3",
    "dataset": "9de5ebfa24889d895340bd6ce2c9ca1734b2c6200c8b50e7c4bdee0640a1bcb3",
    "details": "fd7a87b18d24930b5aced8c14c50f6feaad957f0c3ee23456a9aa62e60911b05",
-   "pages": "69f13ac7eb72fb4850c7b764e749fd8602689bfbd7aeab6d3f49f092eca203b1"
+   "pages": "776d74fbb7ef78a10cdcfb7aa7a5595d2b11ee9b9b11772ec83b2702b89e029a"
   }
  }
 }
