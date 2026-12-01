@@ -50,7 +50,7 @@ def _areas(*files: str) -> list[str]:
         (["src/atlas/runner.py"], True, False),
         (["src/atlas/calculated/schema.sql"], True, True),
         (["configs/pricing/catalog.toml"], True, True),
-        (["formulas/x.json"], False, True),
+        (["formulas/x.json"], True, True),
         (["docs/onboarding.html"], True, False),
         (["tests/fixtures/campaign-data/x.md"], True, False),
         (["uv.lock"], True, False),
