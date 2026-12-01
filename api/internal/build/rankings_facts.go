@@ -10,7 +10,8 @@ import (
 
 // Standing is a ranking row's place in its kind by every-request.ts
 // kindStanding: the framework's rank, or 1 for a scored network alone in its
-// kind ("#1 of 1"); Peers is the ready networks of the kind.
+// kind ("#1 of 1"); Peers is the networks of the kind with a standing rank,
+// the same on every row of the kind (ranked_peers.go).
 type Standing struct {
 	Rank  Num `json:"rank"`
 	Peers Num `json:"peers"`

@@ -88,6 +88,7 @@ func scoreView(score snap.Score) model.ScoreView {
 	if peers := score.Peers(); peers.OK() {
 		v.Peers = peers
 	}
+	v.RankedPeers = rankedPeers(score)
 	for k, c := range score.Components {
 		v.Breakdown.Set(k, c.Value)
 	}

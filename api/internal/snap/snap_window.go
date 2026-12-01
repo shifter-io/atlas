@@ -76,6 +76,11 @@ type Score struct {
 	State        string               `json:"state"`
 	Components   map[string]Component `json:"components"`
 	Reasons      []string             `json:"reasons"`
+	// RankedPeers is not in the payload: the API sets it on the balanced
+	// score (build/ranked_peers.go) to how many networks of its kind, cohort
+	// and range have a standing rank, the number a rank is out of; NaN (or
+	// 0) when none has one.
+	RankedPeers Num `json:"-"`
 }
 
 func (v *Score) UnmarshalJSON(d []byte) error {
