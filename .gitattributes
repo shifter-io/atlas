@@ -13,3 +13,6 @@ formulas/*.json linguist-generated=true
 formulas/SUMMARY.md linguist-generated=true
 # The API changelog, written by scripts/api_changes.py from api/changes/ (SHARED-LISTS-1).
 api/CHANGES.md linguist-generated=true
+# The API field list and its record, written by scripts/api_fields.py from api/fields/ (SHARED-LISTS-2).
+api/FIELDS.md linguist-generated=true
+api/fields/written.txt linguist-generated=true

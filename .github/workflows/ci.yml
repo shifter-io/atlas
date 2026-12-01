@@ -145,6 +145,10 @@ jobs:
         # SHARED-LISTS-1: every change, as api/ alone runs no tests here.
         run: python3 scripts/api_changes.py --check
 
+      - name: API fields from their files (api/fields/, never a hand edit of api/FIELDS.md)
+        # SHARED-LISTS-2: every change, as api/ Markdown alone runs no tests here.
+        run: python3 scripts/api_fields.py --check
+
       - name: Docs pages' appended paragraphs from their files (docs/paragraphs/, never a hand edit)
         # SHARED-LISTS-3: every change, as docs/ alone runs no tests here.
         run: python3 scripts/doc_paragraphs.py --check
