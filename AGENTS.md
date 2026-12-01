@@ -19,6 +19,19 @@ API; do not add website code here. New numbers the website needs go into the API
 Build and test on remote machines (CI or a disposable test server), never on a
 workstation.
 
+Precheck: `scripts/precheck.sh`
+
+- The quick check before every push (PRECHECK-1): a worker runs the line above on a
+  disposable server (Maestro's `maestro-run "scripts/precheck.sh"`) and pushes only when it
+  passes. It runs the static checks the change needs with CI's own commands, which
+  `scripts/ci/precheck.py` reads from `ci.yml` and `api.yml`: privacy, AI attribution,
+  neutral wording, commit identities and gitleaks on every change; for Python ruff, ruff
+  format, C901, the source limits and the 85% changed-line floor on the tests that name the
+  changed modules (not judged when they need the database); for `api/` `gofmt` and `go vet`.
+  A file outside these areas, or no git history to list the changed files, runs every check.
+  A check it cannot run there is printed as `not checked`: that is not a pass, CI runs it.
+  Reviewers and QA can expect a pushed head to have passed it; CI stays the gate.
+
 - Framework: `.github/workflows/ci.yml` (`tier1`) runs on every ready pull request:
   privacy, commit-message, commit-identity and secret checks for every change, then
   for framework code `uv sync --locked`, ruff, the source limits, pytest with a
