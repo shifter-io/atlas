@@ -1,0 +1,1 @@
+- added: public `/healthz` `revision` (the binary's git revision; was `binary.revision`) (#1011).

@@ -1,0 +1,1 @@
+- changed: `/v1/networks/all` `network.name`: `"All networks"` → null, `not_applicable` (#977).

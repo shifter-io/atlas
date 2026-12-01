@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `profile.bestFor[]`; dataset file `providers[].bestFor[]` (#991; read `useCases[]`).

@@ -1,0 +1,1 @@
+- removed: `/v1/events` `events[].provider` (#993; read `events[].providerSlug`, `events[].providerName`).

@@ -1,0 +1,1 @@
+- added: `/v1/networks/{slug}` `days[].successScore.scoreWindow` `{start, end}` (ISO times), the 24 hours the day's score covers: the calculation's day, a slice of the 30d range counted from its start, so it starts at the build's time of day, not at midnight (DAYS-SCORE-1).

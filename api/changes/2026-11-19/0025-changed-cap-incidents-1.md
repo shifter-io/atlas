@@ -1,0 +1,1 @@
+- changed (values only, no shape change): in a truncated window the chart `bands` (`/v1/networks/{slug}/chart`) also cover the part older than the oldest listed outage, one band per run of adjacent series points with `availability` under 1, `severity` `major`, `country` null; they stopped at the 50th outage (CAP-INCIDENTS-1).

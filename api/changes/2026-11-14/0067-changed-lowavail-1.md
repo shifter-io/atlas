@@ -1,0 +1,1 @@
+- changed (values only, no shape change): `/v1/codes` set `country_status` meanings: `too_few_ips` is "Low availability" and `counts` also covers the first daily test under 10 of a country that had 50 or more, so `requestedCountryStatus[].status` `counts` can come with `uniqueIps` under 10 (LOWAVAIL-1, #1181; the rule is schema v19).

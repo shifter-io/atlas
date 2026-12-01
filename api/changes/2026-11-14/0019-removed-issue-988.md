@@ -1,0 +1,1 @@
+- removed: `/v1/home` `networks[].curve.labels`, `networks[].successSpark.labels`, `networks[].latencySpark.labels`, `networks[].successScoreSpark.labels` (the index into `labels`; and the dataset file's `pages` copies) (#988; read `timesIndex`).

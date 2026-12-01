@@ -1,0 +1,1 @@
+- added: `/v1/networks/{slug}` `profile.pricing.plans[].audience` (`plan_audience` code: `all`, `new_customers`) and `profile.pricing.plans[].catalog.poolKinds[]` (`proxy_kind` codes); the same on dataset file `providers[].pricing.plans[]` and `providers[].productMeasurements.<kind>.pricing.plans[]` (#987; `name` and `catalog.pool` stay until #991).

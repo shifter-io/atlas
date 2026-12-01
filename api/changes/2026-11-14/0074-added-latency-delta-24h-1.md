@@ -1,0 +1,1 @@
+- added: `/v1/codes` set `na_reason` codes `needs_two_days` and `day_not_covered` (LATENCY-DELTA-24H-1, #1227).

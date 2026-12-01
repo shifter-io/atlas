@@ -1,0 +1,1 @@
+- changed: `/v1/events` query `kind=`: groups only; an event code there answers 400 `invalid_parameter` with the groups as `allowed`, was a filter on that code (#993; use `event=<code>`).

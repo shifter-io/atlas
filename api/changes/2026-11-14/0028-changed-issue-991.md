@@ -1,0 +1,1 @@
+- changed: `/v1/networks/{slug}/reviews` `rows[].useCase`, `/v1/networks/{slug}` `reviews[].useCase`, dataset file `reviews[].useCase`: the reviewer's text (`"Web scraping"`) → a `use_case` code (`web_scraping`), null when the text is no code (#991).

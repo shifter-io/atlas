@@ -1,0 +1,1 @@
+- removed: `/v1/places/{region|city}/{key}` `rows[].country` (#978; `countryCode`).

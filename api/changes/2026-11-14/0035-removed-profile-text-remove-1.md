@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `profile.hq`; dataset file `providers[].hq` (PROFILE-TEXT-REMOVE-1, #991; read `hqCountry`, `hqCity`).

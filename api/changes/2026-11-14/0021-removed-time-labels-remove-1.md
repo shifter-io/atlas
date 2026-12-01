@@ -1,0 +1,1 @@
+- removed: `/v1/home` `labels` (the answer's lists of English point labels, "2 days ago", "23h 45m ago"; also in the dataset file's `pages` copies) (TIME-LABELS-REMOVE-1, #988; read `times`).

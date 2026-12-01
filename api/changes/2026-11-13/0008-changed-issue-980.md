@@ -1,0 +1,1 @@
+- changed: `/healthz` `fingerprint`: a string holding JSON → the JSON object (#980).

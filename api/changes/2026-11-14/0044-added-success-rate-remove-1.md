@@ -1,0 +1,1 @@
+- added: `/v1/networks/{slug}` `stats.<range>.attemptsPerSuccess`: the requests one success takes in the range, 1 ÷ its success rate; null without a rate, `no_successes` at 0 (SUCCESS-RATE-REMOVE-1, #900; in place of reading `stats.<range>.successRate`).

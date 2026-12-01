@@ -1,0 +1,1 @@
+- removed: dataset file `measuredMarket.views[].headlineSpark.labels`, `.successSpark.labels`, `.latencySpark.labels` (#988; `times` stays).

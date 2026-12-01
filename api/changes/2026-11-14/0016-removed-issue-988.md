@@ -1,0 +1,1 @@
+- removed: `/v1/meta` `ranges[].axis` and `ranges[].short` (and the dataset file's `pages` copy) (#988; `id`, `days` and `hours` stay).

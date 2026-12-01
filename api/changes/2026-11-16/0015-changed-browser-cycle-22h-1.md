@@ -1,0 +1,1 @@
+- changed (values only, no shape change): `/v1/meta` and the dataset file `scopes[].cadence.browserTriesPerTargetPerDay` is 109, was 100: the browser queue runs 100 tries per network and target every 22 hours (BROWSER-CYCLE-22H-1, #1265), 109.09 a day in whole tries.

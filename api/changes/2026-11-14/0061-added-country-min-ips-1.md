@@ -1,0 +1,1 @@
+- added: `/v1/networks/{slug}` `requestedCountryStatus[]`: each requested country's `country`, `status` (new `/v1/codes` set `country_status`: `counts`, `too_few_ips`, `no_daily_test`) and `uniqueIps` (the unique IPs its latest daily test there found, null without one), in country order; empty from a build without the methodology's `country_verdicts` (COUNTRY-MIN-IPS-1, #1137).

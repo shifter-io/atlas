@@ -1,0 +1,1 @@
+- changed: `/v1/events` query `product=` and `target=` longer than 100 bytes → 400 `too_long` (#1015).

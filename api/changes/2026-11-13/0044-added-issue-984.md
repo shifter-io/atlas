@@ -1,0 +1,1 @@
+- added: `/v1/events` `events[].event`: the event code, as a tape row's `event` (`hour_released` for `estimate_hour_released`; #984).

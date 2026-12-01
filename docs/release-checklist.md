@@ -28,7 +28,10 @@ change: it is the one list of the URLs to check.
 2. Run the site check on staging. Every URL must pass.
 3. Include the check's summary line and table in the deploy request. A request without them, or
    with any failure in them, is not ready.
-4. Read the release's public text (release notes, `api/CHANGES.md`, documentation, the methodology
+4. Bring `api/CHANGES.md` up to date with its line files: `python3 scripts/api_changes.py --check`
+   prints how many newer lines wait; when any do, run `python3 scripts/api_changes.py --write` and
+   merge that change in a pull request of its own before the deploy (`api/changes/README.md`).
+5. Read the release's public text (release notes, `api/CHANGES.md`, documentation, the methodology
    page) for neutral wording: no network singled out, the operator of Atlas included; a ranking or
    scoring change described as a method change for every network with its reason; any before/after
    table listing all networks (AGENTS.md, Public repository rules).

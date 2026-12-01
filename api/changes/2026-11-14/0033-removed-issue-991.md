@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `profile.protocol.label` and `profile.protocol.summary`; `protocol.targets` stays (#991; read `profile.measuredProduct` and `/v1/meta` `scopes[]`).

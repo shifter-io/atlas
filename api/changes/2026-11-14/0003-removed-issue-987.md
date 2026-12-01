@@ -1,0 +1,1 @@
+- removed: `pricing.plans[].catalog.bandwidth` (read the plan's `gb`) and `pricing.plans[].catalog.period` (read `catalog.billing`) on `/v1/networks/{slug}` `profile` and dataset file `providers[]` (#987).

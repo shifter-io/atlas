@@ -1,0 +1,1 @@
+- changed: `/v1/codes` set `event_group` is used in `/v1/events events[].kind`, was `events[].category`; `api/CODES.md` "Event data" lists the keys `values` are made from, no longer a served `data` (#993).

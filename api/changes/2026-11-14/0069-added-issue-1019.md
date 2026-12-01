@@ -1,0 +1,1 @@
+- added: the admin `/healthz` `limited`: the requests answered 429 `rate_limited` since the process started (#1019).

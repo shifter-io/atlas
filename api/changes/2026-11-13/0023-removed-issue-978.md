@@ -1,0 +1,1 @@
+- removed: `/v1/countries` `countries[].country` (#978; `countryCode`).

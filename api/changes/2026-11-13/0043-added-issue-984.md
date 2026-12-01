@@ -1,0 +1,1 @@
+- added: `/v1/events` query `event=<code>[,<code>…]`; `kind=` also takes the groups `census`, `pulse`, `incident`, `audit` (#984).

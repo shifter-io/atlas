@@ -1,0 +1,1 @@
+- changed: `/v1/networks/{slug}` `na[]` no longer lists `changelog[].title`, `changelog[].detail` or `changelog[].delta` (#990; the fields are gone).

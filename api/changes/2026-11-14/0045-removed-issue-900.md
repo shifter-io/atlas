@@ -1,0 +1,1 @@
+- removed: `/v1/codes` set `outcome` code `ok` (#900; no outcome mix serves it).

@@ -18,6 +18,11 @@ passthrough. Open pages poll `/v1/version` to update in place when the data chan
   or column that would fill it (`source`); the page answers added from Phase 3 give each path
   a reason code beside it (`naReason`, `naReasons`: api/answers/README.md, "Missing
   data"). `api/FIELDS.md` maps every field to its source.
+- `api/CHANGES.md` lists every served field added, changed or removed, by contract date.
+  To add a line, add a file in the folder `api/changes/<contract date>/`
+  (`<issue number>-<short name>.md`); never edit the combined file `api/CHANGES.md`:
+  `scripts/api_changes.py --write` writes it from those files, and CI fails a hand edit
+  (`api/changes/README.md`).
 - There are no demo networks. Every network comes from the framework (its published
   snapshot and provider list) or from a catalog row in `site.providers`. Rows an earlier
   build loaded as `is_demo = true` (the four design networks) are never read; `seed-demo`

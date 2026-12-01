@@ -1,0 +1,1 @@
+- added: `/v1/home` `market.successScoreCurve` `{values, times}` and `networks[].successScoreCurve` `{values, timesIndex}` (and the dataset file's `pages` copies): the old curves' points on the same times and grid, each the absolute 1-10 score 1 + 9 × that point's rate (`market.successScore`'s formula) to 2 decimals, `null` at a gap (#1072).

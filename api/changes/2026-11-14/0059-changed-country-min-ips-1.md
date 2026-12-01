@@ -1,0 +1,1 @@
+- changed (values only): the tape (`/v1/events`, every tape answer) has no event of a network in a country that does not count for it, and a network-wide `pulse_down` names only its counting countries (COUNTRY-MIN-IPS-1, #1137).

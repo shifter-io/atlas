@@ -1,0 +1,1 @@
+- added: `/v1/codes` set `plan_audience`; set `trial_kind` gains `credit`; set `proxy_kind` is used in `pricing.plans[].catalog.poolKinds[]`; `na_source` codes `site.pricing.trial_price`, `site.pricing.trial_credit`, `site.pricing.trial_gb`, `site.pricing.trial_days`, `site.pricing.trial_needs_card` (#987).
