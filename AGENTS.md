@@ -140,8 +140,9 @@ What a run tests (CI-SPLIT-1): the merge queue, dispatches and `api`'s nightly r
 every test. A pull request runs the tests its change can affect, as
 `scripts/ci/affected.py` decides it, and writes that scope to its job summary: `tier1`
 the test files that import a changed module (directly or not) and the tests that run
-subprocesses or read the source tree (the full-coverage gate of whole files then waits for
-the queue);
+subprocesses or read the source tree, and for a change under `api/` (other than its
+Markdown) the tests that read `api/` files (the full-coverage gate of whole files then
+waits for the queue);
 `api` the changed Go packages and every package importing them. Any change the tests
 can read that is not a module (configuration, fixtures, SQL, scripts, CI files,
 lockfiles), a module `tests/conftest.py` reaches, or `internal/build` or

@@ -16,9 +16,12 @@ run and dispatches test everything.
 python: the test files that import a changed module, directly or through other modules
 (imports anywhere in a file, the packages above an imported module, `from . import`, and
 strings naming a module, as in mock.patch("atlas.x.f")), plus every test file that runs a
-subprocess or reads the source tree or the scripts (ALWAYS). ALL
-for any other changed file the tests can read (configuration, fixtures, data, SQL, scripts,
-CI, lockfiles, anything outside a known place) and for a change tests/conftest.py reaches.
+subprocess or reads the source tree or the scripts (ALWAYS). A change to a file under api/
+(other than its Markdown) runs the ALWAYS tests and the test modules that name an api/ path
+(API_READ, as tests/test_catalog_targets.py reads api/scripts/ and tests/test_calc_api_head.py
+a .go file), and the tests importing them. ALL for any other changed file the tests can read
+(configuration, fixtures, data, SQL, scripts, CI, lockfiles, anything outside a known
+place) and for a change tests/conftest.py reaches.
 go: the packages holding a changed .go file plus every package whose code or tests import one
 of them, directly or not (`go list`). ALL for any other file of the Go area (go.mod, test
 data, fixtures, the SQL, the configuration, CI files).
@@ -38,8 +41,8 @@ ALL = "ALL"
 PY_DOCS_READ = ("docs/onboarding.html", "docs/api-web-map.md", "docs/api-web-map-gaps.json")
 # Markdown under these can be a golden (tests/fixtures/campaign-data/*.md).
 PY_READ = re.compile(r"^(src|tests|scripts|configs)/")
-# Changes no tier1 test reads: docs, Markdown, LICENSE, the API (api.yml tests it).
-PY_UNREAD = re.compile(r"^(docs/.*|.*\.md|LICENSE|api/.*)$")
+# Changes no tier1 test reads: docs, Markdown, LICENSE. Under api/, see python_area.
+PY_UNREAD = re.compile(r"^(docs/.*|.*\.md|LICENSE)$")
 # What the Go tests read outside api/: the framework schema the database tests load, the
 # configuration they hold the API to (BROWSER-CYCLE-22H-1), and CI files.
 GO_READ = re.compile(
@@ -52,9 +55,15 @@ GO_FILE = re.compile(r"^api/(.+/)?[^/]+\.go$")
 ALWAYS = re.compile(
     r"subprocess|sys\.executable|runpy|importlib|pkgutil|scripts|src/|[\"']src[\"']|\*\.py"
 )
+# A module under tests/ that names a path under api/ ("api/x" or Path(...) / "api" / "x"),
+# not a URL ("/admin/api/x"). The framework never reads api/ at run time: it ships apart.
+API_READ = re.compile(r"(?<![/\w])api/|[\"']api[\"']\s*/")
 
 
 def python_area(path: str) -> bool:
+    if path.startswith("api/"):
+        # Its data, SQL and Go files can be read by tier1's tests (API_READ); not its Markdown.
+        return go_area(path)
     return path in PY_DOCS_READ or bool(PY_READ.match(path)) or not PY_UNREAD.match(path)
 
 
@@ -136,18 +145,27 @@ def users(graph: dict[str, set[str]], start: set[str]) -> set[str]:
 def python_scope(files: list[str], root: Path) -> list[str] | str:
     mods = py_modules(root)
     by_path = {path.relative_to(root).as_posix(): name for name, path in mods.items()}
-    start = set()
+    start, api = set(), False
     for f in files:
         if f in by_path and f != "tests/conftest.py":
             start.add(by_path[f])
+        elif f.startswith("api/"):
+            api = api or python_area(f)
         elif python_area(f):
             return ALL
     graph = {name: imports(name, path, mods) for name, path in mods.items()}
     reached = users(graph, start)
     if "conftest" in reached:
         return ALL
+    if api:
+        tested = {name for name, path in mods.items() if path.parent == root / "tests"}
+        readers = {name for name in tested if API_READ.search(mods[name].read_text())}
+        if "conftest" in readers:
+            return ALL
+        reached |= users(graph, readers)
     tests = {name for name in mods if name.startswith("test_")}
-    always = {name for name in tests if start and ALWAYS.search(mods[name].read_text())}
+    # A script a test runs can read anything, api/ files too (scripts/server-setup.sh).
+    always = {name for name in tests if (start or api) and ALWAYS.search(mods[name].read_text())}
     return sorted(f"tests/{name}.py" for name in (reached & tests) | always)
 
 

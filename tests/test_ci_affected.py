@@ -45,9 +45,10 @@ def _areas(*files: str) -> list[str]:
     [
         (["docs/x.md", "README.md", "LICENSE"], False, False),
         (["api/README.md", "api/internal/server/NOTES.md"], False, False),
-        (["api/internal/server/x.go"], False, True),
-        (["api/fixtures/answer.md"], False, True),
-        (["api/go.sum"], False, True),
+        # tier1's tests read api/ files too (its SQL, fixtures, Go sources): not its Markdown.
+        (["api/internal/server/x.go"], True, True),
+        (["api/fixtures/answer.md"], True, True),
+        (["api/go.sum"], True, True),
         (["src/atlas/runner.py"], True, False),
         (["src/atlas/calculated/schema.sql"], True, True),
         (["configs/pricing/catalog.toml"], True, True),
@@ -93,6 +94,10 @@ TREE = {
     "tests/test_runs.py": "import subprocess\n",
     "tests/test_campaign_scope.py": "from atlas.campaign import scope\n",
     "tests/test_do_api.py": "import atlas.campaign.do_api\n",
+    "tests/test_reads_api.py": "SQL = ROOT / 'api' / 'scripts' / 'x.sql'\n",
+    "tests/test_reads_fixture.py": "from api_cases import CASES\n",
+    "tests/api_cases.py": "CASES = 'api/fixtures/cases.json'\n",
+    "tests/test_routes.py": "URL = '/admin/api/health'\n",
 }
 
 
@@ -108,7 +113,24 @@ def test_a_module_runs_the_tests_that_import_it_directly_or_not(tmp_path):
     assert "tests/test_e.py" in _scope(tmp_path, "src/atlas/d.py")
 
 
-def test_a_test_file_alone_runs_itself_the_always_set_and_the_gated_tests(tmp_path):
+def test_an_api_file_runs_the_tests_that_read_api_files_and_the_always_set(tmp_path):
+    readers = ["tests/test_reads_api.py", "tests/test_reads_fixture.py", "tests/test_runs.py"]
+    for changed in ("api/fixtures/cases.json", "api/internal/store/migrations/1.sql", "api/x.go"):
+        assert _scope(tmp_path, changed) == readers, changed
+    # With a module: both; the API's Markdown alone reads nothing, and a URL is no api/ path.
+    both = sorted([*readers, "tests/test_b.py", "tests/test_patched.py"])
+    assert _scope(tmp_path, "api/x.go", "src/atlas/a.py") == both
+    only_a = ["tests/test_b.py", "tests/test_patched.py", "tests/test_runs.py"]
+    assert _scope(tmp_path, "api/README.md", "src/atlas/a.py") == only_a
+
+
+def test_the_repositorys_api_readers_run_on_an_api_change():
+    scope = affected.python_scope(["api/fixtures/measured/head-v4-browser-scores.json"], ROOT)
+    for name in ("test_calc_network_target_scores", "test_dbserver", "test_calc_api_head"):
+        assert f"tests/{name}.py" in scope, name
+
+
+def test_a_test_file_alone_runs_itself_and_the_always_set(tmp_path):
     expected = ["tests/test_alone.py", "tests/test_runs.py"]
     assert _scope(tmp_path, "tests/test_alone.py", "docs/x.md") == sorted(expected)
 
@@ -253,7 +275,7 @@ def test_tier1_tests_a_pull_request_only_when_its_change_can_touch_them(tmp_path
     run = _step("ci.yml", "tier1", "What changed")["run"]
     for i, (files, event, code) in enumerate(
         [
-            (["docs/x.md", "api/internal/server/x.go"], "pull_request", "false"),
+            (["docs/x.md", "api/internal/server/NOTES.md"], "pull_request", "false"),
             (["src/atlas/runner.py"], "pull_request", "true"),
             (["docs/x.md"], "merge_group", "true"),
             (["docs/x.md"], "workflow_dispatch", "true"),
@@ -364,7 +386,8 @@ def test_the_measurement_steps_skip_only_on_a_narrowed_scope():
     ("files", "event", "skip_python", "skip_go"),
     [
         (["docs/x.md"], "pull_request", True, True),
-        (["api/internal/server/x.go"], "pull_request", True, False),
+        (["api/internal/server/NOTES.md"], "pull_request", True, True),
+        (["api/internal/server/x.go"], "pull_request", False, False),
         (["src/atlas/runner.py"], "pull_request", False, True),
         (["docs/x.md"], "schedule", False, False),
         (["docs/x.md"], "workflow_dispatch", False, False),

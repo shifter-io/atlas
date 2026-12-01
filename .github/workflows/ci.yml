@@ -18,9 +18,10 @@
 # Draft pull requests run nothing until they are marked ready. A pull request only
 # to docs/ (except docs/onboarding.html, docs/api-web-map.md and docs/api-web-map-gaps.json,
 # which tests read), LICENSE, Markdown outside
-# src/, tests/, scripts/ and configs/ (where Markdown can be a golden) or the API
-# (api/, tested by api.yml) runs only the privacy, commit-message, commit-identity
-# and secret checks (affected.py areas).
+# src/, tests/, scripts/ and configs/ (where Markdown can be a golden) or to the API's
+# Markdown outside api/fixtures/ runs only the privacy, commit-message, commit-identity
+# and secret checks (affected.py areas). A change to the API's other files runs the
+# tests that read api/ files (its SQL, fixtures and Go sources).
 name: ci
 
 on:
@@ -92,7 +93,7 @@ jobs:
             code=$(sed -n 's/^python=//p' <<< "$areas")
           fi
           case "$code" in true|false) ;; *) echo "no test decision for this change"; exit 1 ;; esac
-          [ "$code" = true ] || echo "tier1 tests: none (docs or API only)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$code" = true ] || echo "tier1 tests: none (docs only)" | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p "$RUNNER_TEMP/ev"
           printf 'BASE=%s\nCODE=%s\nEV=%s\n' "$BASE" "$code" "$RUNNER_TEMP/ev" | tee -a "$GITHUB_ENV"
 
