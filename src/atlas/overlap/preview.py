@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from psycopg.errors import UndefinedTable
 from psycopg.rows import tuple_row
 
 from ..browser.contracts import BROWSER_ENGINE
@@ -257,7 +258,10 @@ def chosen(conn, limits: Path | None, mode: str | None) -> estimate.Settings:
 def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
     """The report: settings, as_of, rows and failed checks ("problems"), read-only."""
     began, cursor = time.monotonic(), conn.cursor(row_factory=tuple_row)
-    head = cursor.execute(HEAD).fetchone()
+    try:
+        head = cursor.execute(HEAD).fetchone()
+    except UndefinedTable:
+        head = None  # a database no calculation has run on: no calculated tables yet
     if head is None:
         raise UserError("no published build (current_calculation is empty)")
     if head[1] is None:
