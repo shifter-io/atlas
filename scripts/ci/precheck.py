@@ -246,6 +246,9 @@ def coverage(root: Path, files: list[str] | None, base: str | None) -> Result:
     tests, orphans = tests_for(root, files)
     if orphans:
         return Result("coverage", "not checked", "no test file names " + ", ".join(orphans))
+    if not tests:
+        # Only deleted modules: an empty path list would make pytest run the whole suite.
+        return Result("coverage", "not checked", "no test file to run for the change")
     if len(tests) > MAX_TEST_FILES:
         return Result("coverage", "not checked", f"{len(tests)} test files name the change")
     block, env, cwd = step_script(root, CI, COVERAGE_STEP)

@@ -222,6 +222,11 @@ def test_coverage_is_judged_only_where_it_can_be(repo, monkeypatch):
     assert pc.coverage(repo, files, None).status == "not checked"
     write(repo, "src/atlas/n.py")
     assert "src/atlas/n.py" in pc.coverage(repo, ["src/atlas/n.py"], "main").note
+    # A deleted module alone: no test to run, never pytest with no paths (the whole suite).
+    monkeypatch.setattr(pc, "run_bash", lambda *a: pytest.fail("ran a command"))
+    gone = pc.coverage(repo, ["src/atlas/gone.py"], "main")
+    assert (gone.status, gone.note) == ("not checked", "no test file to run for the change")
+    monkeypatch.undo()
     monkeypatch.setattr(pc, "MAX_TEST_FILES", 0)
     assert pc.coverage(repo, files, "main").note == "1 test files name the change"
     monkeypatch.setattr(pc, "MAX_TEST_FILES", 40)
