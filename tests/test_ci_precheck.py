@@ -295,3 +295,52 @@ def test_main_without_history_runs_everything(repo, monkeypatch, capsys):
     assert "cannot list the changed files" in out
     assert line(out, "ok", "ruff") and line(out, "not checked", "limits")
     assert line(out, "not checked", "coverage") and line(out, "not checked", "vet")
+
+
+def run_commit(repo: Path, name: str = "src/atlas/up.py") -> None:
+    """The commit maestro-run makes of the uploaded working tree on top of HEAD."""
+    write(repo, name)
+    git(repo, "add", "-A")
+    run_ident = ["-c", "user.name=maestro-run", "-c", "user.email=maestro-run@localhost"]
+    git(repo, *run_ident, "commit", "-qm", "maestro-run: working tree")
+
+
+def subject(repo: Path) -> str:
+    return git(repo, "log", "-1", "--format=%s").strip()
+
+
+def test_maestro_runs_commit_is_set_aside_and_its_files_kept(repo):
+    write(repo, "docs/mine.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "mine")
+    run_commit(repo)
+    assert pc.set_aside_run_commit(repo) is True
+    assert subject(repo) == "mine"
+    assert (repo / "src/atlas/up.py").exists()
+    assert pc.changed_files(repo, "main") == ["docs/mine.md", "src/atlas/up.py"]
+    assert pc.set_aside_run_commit(repo) is False  # only the one commit, never the worker's
+
+
+def test_a_workers_own_commit_or_no_git_is_left_alone(repo, tmp_path_factory):
+    write(repo, "docs/mine.md")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "maestro-run: working tree")  # same subject, the worker's address
+    assert pc.set_aside_run_commit(repo) is False
+    assert subject(repo) == "maestro-run: working tree"
+    assert pc.set_aside_run_commit(tmp_path_factory.mktemp("synced")) is False
+
+
+def test_main_sets_the_commit_aside_before_the_checks(repo, monkeypatch, capsys):
+    seen = []
+
+    def fake_check(root, check, base):
+        seen.append(subject(root))
+        return pc.Result(check.name, "ok")
+
+    monkeypatch.setattr(pc, "run_check", fake_check)
+    run_commit(repo, "docs/up.md")
+    assert pc.main(["--root", str(repo), "--base", "main"]) == 0
+    out = capsys.readouterr().out
+    assert "set maestro-run's working-tree commit aside" in out
+    assert "1 changed files; areas: all" in out
+    assert seen and set(seen) == {"base"}
