@@ -1,20 +1,23 @@
 """api.yml reports on every pull request (CI-GATE-1): its changed-files step, run as CI runs it."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from test_ci_gates import git
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "api.yml"
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "api.yml"
 
 
 def workflow():
     return yaml.safe_load(WORKFLOW.read_text())
 
 
-def decide(tmp_path, changed, event="pull_request"):
+def decide(tmp_path, changed, event="pull_request", base="base"):
     """The `code` output of api-changes' diff step for a head that changes `changed`."""
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -28,9 +31,12 @@ def decide(tmp_path, changed, event="pull_request"):
         (repo / path).write_text("head\n")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "head")
+    # The decision's script, outside the compared commits.
+    (repo / "scripts" / "ci").mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "scripts" / "ci" / "affected.py", repo / "scripts" / "ci" / "affected.py")
     step = next(s for s in workflow()["jobs"]["api-changes"]["steps"] if s.get("id") == "diff")
     output = tmp_path / "output"
-    env = {**os.environ, "BASE": "base", "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event}
+    env = {**os.environ, "BASE": base, "GITHUB_OUTPUT": str(output), "GITHUB_EVENT_NAME": event}
     subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env, check=True)
     return output.read_text().strip()
 
@@ -47,14 +53,26 @@ def test_api_code_sql_fixtures_and_the_workflow_decide_code(tmp_path):
             "src/atlas/calculated/schema.sql",
             "api/fixtures/answer.md",
             ".github/workflows/api.yml",
+            # CI files can change every test (CI-SPLIT-1).
+            ".github/workflows/ci.yml",
+            "scripts/ci/timing.py",
+            "configs/pricing/catalog.toml",
         ]
     ):
         assert decide(tmp_path / str(i), [path]) == "code=true", path
 
 
-def test_nightly_and_dispatches_always_test(tmp_path):
+def test_the_queue_nightly_and_dispatches_always_test(tmp_path):
     assert decide(tmp_path / "s", ["docs/x.md"], event="schedule") == "code=true"
     assert decide(tmp_path / "d", ["docs/x.md"], event="workflow_dispatch") == "code=true"
+    # The queue tests everything, whatever the entry changed (CI-SPLIT-1).
+    assert decide(tmp_path / "q", ["docs/x.md"], event="merge_group") == "code=true"
+
+
+def test_a_pull_request_whose_change_cannot_be_listed_fails_the_decision(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError):
+        decide(tmp_path, ["api/internal/server/x.go"], base="no-such-base")
+    assert not (tmp_path / "output").exists()
 
 
 def test_api_reports_on_every_pull_request_and_fails_when_the_decision_failed():

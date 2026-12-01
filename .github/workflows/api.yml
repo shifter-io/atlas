@@ -3,14 +3,18 @@
 # included. main only ever gets what the queue tested, so pushes to main run nothing.
 # `api` is a required check of the merge queue (CI-GATE-1), so it reports on every
 # pull request and queue test: a first job, `api-changes`, on GitHub's runner (seconds,
-# no CI server), compares the head with the base (a pull request's base branch, a queue
-# test's base commit) and decides whether the change touches api/, the framework's SQL
-# (src/atlas/**/*.sql, the schema the database tests load), the configuration its tests
-# read (configs/browser-pulse*.toml, configs/pricing/, formulas/*.json) or this file. When it
-# does not, `api` ends green in seconds on GitHub's runner, without the server or the
-# database; when it does, `api` runs the build and tests below. If `api-changes` fails,
-# `api` fails. The commit-message, identity, secret and privacy checks run for every
-# change in ci.yml's tier1.
+# no CI server), compares a pull request's head with its base branch and decides whether
+# the change touches api/, the framework's SQL (src/atlas/**/*.sql, the schema the
+# database tests load), the configuration its tests read (configs/browser-pulse*.toml,
+# configs/pricing/, formulas/*.json) or a CI file (.github/, scripts/ci/), by
+# scripts/ci/affected.py areas (CI-SPLIT-1). When it does not, `api` ends green in seconds
+# on GitHub's runner, without the server or the database; when it does, `api` runs the
+# build and tests below, the Go tests of the packages the change can affect
+# (affected.py go: a changed package and every package importing it; all of them, and
+# the measurement tests below, whenever internal/build or internal/server is among them).
+# The merge queue, the nightly run and dispatches test everything. If `api-changes`
+# fails, `api` fails. The commit-message, identity, secret and privacy checks run for
+# every change in ci.yml's tier1.
 #
 # The build and tests run on one fresh one-job CI-SelfHosted server per run, labelled
 # ci-32cpu, with all their work in parallel there (CI-SPEED-2): gofmt, go vet and the Go
@@ -100,29 +104,15 @@ jobs:
       - id: diff
         name: Changed files
         env:
-          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: origin/${{ github.base_ref }}
         run: |
-          # A dispatch or schedule has no "before": compare with the parent.
-          case "$BASE" in ''|0000000000000000000000000000000000000000) BASE=HEAD~1 ;; esac
-          files=$(git diff --name-only --no-renames "$BASE...HEAD")
-          code=false
-          while IFS= read -r f; do
-            case "$f" in
-              api/fixtures/*|.github/workflows/api.yml) code=true ;;
-              api/*.md) ;;
-              api/*) code=true ;;
-              # The schema the database tests load.
-              src/atlas/*.sql) code=true ;;
-              # Configuration the Go tests hold the API to (the scopes' cadence, the
-              # pricing catalog): a change there must run them (BROWSER-CYCLE-22H-1).
-              configs/browser-pulse*.toml|configs/pricing/*|formulas/*.json) code=true ;;
-              # Other framework files are tier1's (ci.yml).
-              *) ;;
-            esac
-          done <<< "$files"
-          [ -n "$files" ] || code=true
-          # The nightly run and a dispatch test whatever the last commit changed.
-          case "$GITHUB_EVENT_NAME" in schedule|workflow_dispatch) code=true ;; esac
+          # The merge queue, the nightly run and dispatches test everything (CI-SPLIT-1).
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            areas=$(python3 scripts/ci/affected.py areas "$BASE")
+            code=$(sed -n 's/^go=//p' <<< "$areas")
+          fi
+          case "$code" in true|false) ;; *) echo "no test decision for this change"; exit 1 ;; esac
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   api:
@@ -161,11 +151,13 @@ jobs:
       - name: API untouched
         if: needs.api-changes.outputs.code != 'true'
         working-directory: .
-        run: echo "no change to api/, the framework SQL or api.yml; nothing to test"
+        run: echo "no change to api/, the framework SQL, its configuration or CI; nothing to test" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: needs.api-changes.outputs.code == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The base branch too, for a pull request's package scope.
+          fetch-depth: 0
           persist-credentials: false
       - name: Pinned Go in the server cache
         if: needs.api-changes.outputs.code == 'true'
@@ -192,6 +184,26 @@ jobs:
             echo "GOFLAGS=-mod=readonly"
             echo "GOTELEMETRY=off"
           } >> "$GITHUB_ENV"
+      - name: What this run tests
+        # A pull request: the packages its change can affect (scripts/ci/affected.py go), or
+        # ALL. Only a list without internal/build and internal/server, which hold the
+        # measurement tests, sets GO_NARROW=true and GO_PKGS; with no GO_NARROW every step
+        # below tests everything. The queue, the nightly run and dispatches: everything.
+        if: needs.api-changes.outputs.code == 'true'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          pkgs=ALL
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            pkgs=$(python3 ../scripts/ci/affected.py go "$BASE" | tr '\n' ' ')
+          fi
+          case " $pkgs " in *" ALL "*|*" ./internal/build "*|*" ./internal/server "*|"  ") pkgs=ALL ;; esac
+          if [ "$pkgs" = ALL ]; then
+            echo "api Go tests: every package" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'GO_NARROW=true\nGO_PKGS=%s\n' "$pkgs" >> "$GITHUB_ENV"
+            echo "api Go tests: the packages the change can affect: $pkgs" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: PostgreSQL 17
         if: needs.api-changes.outputs.code == 'true'
         working-directory: .
@@ -270,9 +282,16 @@ jobs:
           background vuln go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
           # TestPeakRSS on its own cluster (see the PostgreSQL step).
           peak_test() { ( export PG_TEST_ADMIN_FILE=$PG_PEAK_ADMIN_FILE; gotest peak -count=1 -v -run "$PEAK_RSS_TEST" ./internal/build/ ); }
-          background slow gotest slow -count=1 -run "$SLOW_TEST" ./internal/server/
-          background peak peak_test
-          background tests gotest tests -count=1 -p "$(nproc)" -skip "$SLOW_TEST|$PEAK_RSS_TEST|$LATENCY_TEST|$PAGE_LATENCY_TEST" ./...
+          # A pull request's packages (the "What this run tests" step), which hold none of
+          # the measurement tests; else every package and those tests.
+          full=true
+          pkgs=(./...)
+          if [ "${GO_NARROW:-}" = true ]; then full=false; read -ra pkgs <<< "$GO_PKGS"; fi
+          if [ "$full" = true ]; then
+            background slow gotest slow -count=1 -run "$SLOW_TEST" ./internal/server/
+            background peak peak_test
+          fi
+          background tests gotest tests -count=1 -p "$(nproc)" -skip "$SLOW_TEST|$PEAK_RSS_TEST|$LATENCY_TEST|$PAGE_LATENCY_TEST" "${pkgs[@]}"
           wait
 
           failed=0
@@ -286,6 +305,7 @@ jobs:
             failed=1
           done
           grep -E '^(--- FAIL|ok|FAIL)' "$EV/tests.log" || true
+          [ "$full" = true ] || exit "$failed"
           grep -E '^(--- |ok)' "$EV/slow.log" || true
           # Never an empty pass: the slowest test ran and passed.
           grep -qE "^--- PASS: TestEveryV4Answer " "$EV/slow.log" || { echo "TestEveryV4Answer did not pass"; failed=1; }
@@ -293,7 +313,7 @@ jobs:
           grep -qE "^--- PASS: TestPeakRSS " "$EV/peak.log" || { echo "TestPeakRSS did not pass"; failed=1; }
           exit "$failed"
       - name: go test, the latency test alone (database)
-        if: needs.api-changes.outputs.code == 'true'
+        if: needs.api-changes.outputs.code == 'true' && env.GO_NARROW != 'true'
         run: |
           log=$EV/latency.log
           status=0
@@ -305,7 +325,7 @@ jobs:
           grep -qE '^--- PASS: TestServeFromDatabase ' "$log"
           grep -qE 'p50 .* p99' "$log"
       - name: go test, the page latency test alone (database)
-        if: needs.api-changes.outputs.code == 'true'
+        if: needs.api-changes.outputs.code == 'true' && env.GO_NARROW != 'true'
         run: |
           log=$EV/page-latency.log
           start=$(date +%s)
