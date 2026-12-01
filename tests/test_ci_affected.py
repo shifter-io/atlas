@@ -264,7 +264,8 @@ def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
     for path in files.values():
         path.touch()
     return {
-        **os.environ,
+        # Not the CI job's own shard: public_scope.sh writes its summary only as shard 1.
+        **{k: v for k, v in os.environ.items() if k != "SHARD"},
         **{k: str(v) for k, v in files.items()},
         "RUNNER_TEMP": str(tmp_path),
         **extra,

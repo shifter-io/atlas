@@ -17,7 +17,8 @@ A task that adds, changes or removes a served field (`AGENTS.md`, "Changing an A
    the end.
 
 Never edit `api/CHANGES.md` in a task: a pull request that regenerates it conflicts with every
-other one that does. To fix a line, edit its file.
+other one that does. To fix a line, edit its file and run `--write` in the same pull request
+(`--check` fails while `api/CHANGES.md` holds the old text).
 
 ## The order
 
