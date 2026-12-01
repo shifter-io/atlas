@@ -259,7 +259,8 @@ def test_the_command_prints_and_writes_only_with_apply_and_never_twice(database,
         seed(conn, series())
     argv = ("--database-file", str(database), "--day", "2026-11-22")
     code, preview = run(capsys, *argv)
-    assert code == 0 and preview["applied"] is False
+    assert code == 0, preview
+    assert preview["applied"] is False
     assert [o["provider"] for o in preview["opened"]] == ["net-c", "net-k"]
     assert preview["networks"]["net-c"]["decision"] == "open"
     assert preview["networks"]["net-a"]["decision"] is None
@@ -306,7 +307,7 @@ def test_the_replay_reads_only(database, capsys):
         seed(conn, series())
     replay = ("--database-file", str(database), "--replay")
     code, replayed = run(capsys, *replay, "2026-11-15", "2026-11-30")
-    assert code == 0
+    assert code == 0, replayed
     assert {d["day"]: [o["provider"] for o in d["open"]] for d in replayed if d["open"]} == {
         "2026-11-22": ["net-c", "net-k"]
     }

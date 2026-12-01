@@ -52,7 +52,8 @@ DISTINCT_SQL = (
     "WHERE kind=%s AND period='day' AND complete AND starts>=%s AND starts<%s"
 )
 NEW_SQL = """WITH newest AS (
- SELECT DISTINCT ON ((as_of AT TIME ZONE 'UTC')::date) build_id,(as_of AT TIME ZONE 'UTC')::date day
+ SELECT DISTINCT ON ((as_of AT TIME ZONE 'UTC')::date) build_id,
+ (as_of AT TIME ZONE 'UTC')::date AS day
  FROM calculation_builds WHERE published AND as_of>=%(since)s AND as_of<%(until)s
  AND (as_of AT TIME ZONE 'UTC')::time>=%(evening)s
  ORDER BY (as_of AT TIME ZONE 'UTC')::date,as_of DESC)
