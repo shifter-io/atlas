@@ -60,6 +60,9 @@ General rules:
   - an incident's `endedAt` while `ongoing` (`profile.incidents[]`, every
     changelog `incident`).
   - target `group` for a target that is not a source of a group target.
+  - `scoreWeight` (`/v1/meta` and `/v1/targets` `targets[]`) of a target the browser
+    overall does not weigh: an HTTP target (`generic_http`, `generic_https`) or a
+    catalog-only one. A browser target without a weight is listed (API-NA-3).
   - In the page answers (api/answers/README.md, "Missing data"), the network
     profile lists each plan's null `gb`, `ips`, `catalog.tier` and `audience` by
     the plan's index (`pricing.plans[3].ips`; by its name before PRICING-CODES-1):
@@ -1130,8 +1133,8 @@ part of the methodology id. Where they weigh:
 
 - `scoreWeight` (`/v1/meta`, `/v1/targets` `targets[]`) is the target's weight
   in the **browser** overall (`browserOverall`): the eight browser targets'
-  `[browser_difficulty]`. `generic_http` and `generic_https` stay null: they
-  are not part of the browser overall at all.
+  `[browser_difficulty]`. `generic_http` and `generic_https` stay null by
+  contract (in no `na`, on both routes): they are not part of the browser overall at all.
 - In the **all-targets** challenge overall (`challengeScore`), each browser
   target weighs its `[browser_difficulty]` and each HTTP target its
   `[http_difficulty]`, 1.

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/shifter-io/atlas/api/internal/model"
+	"github.com/shifter-io/atlas/api/internal/store"
 	"github.com/shifter-io/atlas/api/internal/testscale"
 )
 
@@ -126,10 +127,17 @@ func TestOverlapNAIsNoRunOnlyWithoutARun(t *testing.T) {
 // Every page answer added from Phase 3, on a production-sized build without
 // catalog rows (as staging's): every null is listed in an na around it or
 // null by contract, every listed path is null or empty, and the reasons are
-// the catalog's, the window's and the cadence's.
+// the catalog's, the window's and the cadence's. Its tape has census rows
+// without a country, region or target (API-NA-3).
 func TestEveryPhase3AnswerListsItsNulls(t *testing.T) {
 	t.Parallel()
-	res := targetsScaleBuild(t, testscale.WeekInputs)
+	res := targetsScaleBuild(t, func(s testscale.Shape) (*store.Inputs, error) {
+		in, err := testscale.WeekInputs(s)
+		if err == nil {
+			in.TapeHeads = placelessTape(18)
+		}
+		return in, err
+	})
 	pg := res.Pages
 	bodies := map[string]any{}
 	for k, a := range pg.Rankings {
@@ -148,16 +156,17 @@ func TestEveryPhase3AnswerListsItsNulls(t *testing.T) {
 			}
 		}
 	}
-	// By design: the default targets body has no engine; a target the
-	// browser score does not weigh has no weight (meta lists only a browser
-	// target's).
-	exempt := map[string]bool{"engine": true, "targets[].scoreWeight": true}
+	// A target the browser score does not weigh has no weight by contract,
+	// a browser target's missing one is listed: scoreWeightNA checks both.
+	exempt := map[string]bool{"targets[].scoreWeight": true}
 	for name, b := range bodies {
 		for _, p := range naProblems(t, b, exempt) {
 			t.Errorf("%s: %s", name, p)
 		}
 	}
 	meta := pg.Registered["/v1/meta"].(MetaAnswer)
+	scoreWeightNA(t, meta, pg.Registered)
+	tapeNullsSeen(t, pg.Registered["/v1/home/24h"].(*HomeAnswer).Tape)
 	reasons := []struct {
 		of   *NAList
 		path string
@@ -181,6 +190,8 @@ func TestEveryPhase3AnswerListsItsNulls(t *testing.T) {
 		{&pg.Registered["/v1/home/24h"].(*HomeAnswer).NAList, "profiles", NACatalog},
 		{&pg.Registered["/v1/home/24h"].(*HomeAnswer).NAList, "market.cheapest", NACatalog},
 		{&pg.Registered["/v1/targets/residential/24h"].(*TargetsAnswer).NAList, "targets[].difficulty", NACatalog},
+		// The default body mixes engines per cell (API-NA-3).
+		{&pg.Registered["/v1/targets/residential/24h"].(*TargetsAnswer).NAList, "engine", NANotApplicable},
 		{&pg.Registered["/v1/targets/residential/24h"].(*TargetsAnswer).NAList, "networks[].cells.amazon_pdp.costPer1kSuccess", NACatalog},
 		{&pg.Registered["/v1/overlap/residential/24h"].(*OverlapAnswer).Networks[0].NAList, "peers", NAInsufficient},
 		{&meta.NAList, "profiles", NACatalog},
@@ -212,6 +223,86 @@ func TestEveryPhase3AnswerListsItsNulls(t *testing.T) {
 	for _, te := range pg.Registered["/v1/targets/residential/24h"].(*TargetsAnswer).Targets {
 		if model.SV(te.Engine) == model.EngineBrowser && len(te.ScoreStatus) != len(TargetEngines) {
 			t.Errorf("%s: score status %v", te.ID, te.ScoreStatus)
+		}
+	}
+}
+
+// A /v1/targets target the browser overall does not weigh (an HTTP or a
+// catalog-only one) has no scoreWeight by contract, as on /v1/meta; a browser
+// target's missing one is listed (API-NA-3).
+func TestTargetsListOnlyABrowserTargetsMissingWeight(t *testing.T) {
+	t.Parallel()
+	for engine, want := range map[string]bool{model.EngineHTTP: false, "": false, model.EngineBrowser: true} {
+		te := TargetEntry{ID: "x", Difficulty: 1, ScoreWeight: nan, Sources: []string{}, Fleet: map[string]FleetMean{},
+			ScoreStatus: map[string]ScoreStatus{}, measured: engine != ""}
+		if engine != "" {
+			te.Engine = model.S(engine)
+		}
+		a := &TargetsAnswer{Targets: []TargetEntry{te}, Networks: []TargetNetwork{}}
+		if err := a.listNA(TargetEngines[0]); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(a.NA, "targets[].scoreWeight") != want || slices.Contains(a.NA, "engine") {
+			t.Errorf("engine %q: na %v", engine, a.NA)
+		}
+	}
+}
+
+// placelessTape is testscale.TapeEvents with census rows as production
+// writes them: an hour release without a country or region, an overlap
+// audit without a country; the info kinds have no target.
+func placelessTape(networks int) []store.Event {
+	out := testscale.TapeEvents(networks)
+	for i := range out {
+		switch out[i].Kind {
+		case "estimate_hour_released":
+			out[i].Country, out[i].Region = nil, nil
+		case "ip_overlap":
+			out[i].Country = nil
+		}
+	}
+	return out
+}
+
+// tapeNullsSeen fails unless tape has a row without a country, one without
+// a region and one without a target: the walker saw each contract null.
+func tapeNullsSeen(t *testing.T, tape []model.TapeEvent) {
+	t.Helper()
+	var country, region, target bool
+	for _, r := range tape {
+		country, region, target = country || r.Country == nil, region || r.Region == nil, target || r.Target == nil
+	}
+	if !country || !region || !target {
+		t.Errorf("home tape (%d rows): a null country %v, region %v, target %v", len(tape), country, region, target)
+	}
+}
+
+// scoreWeightNA checks targets[].scoreWeight the same way on /v1/meta and
+// every /v1/targets body: null by contract (in no na) on a target the
+// browser overall does not weigh, listed on a browser target without one
+// (API-NA-3).
+func scoreWeightNA(t *testing.T, meta MetaAnswer, registered map[string]any) {
+	t.Helper()
+	contract, browserGap := 0, false
+	for _, mt := range meta.Targets {
+		if mt.ScoreWeight.OK() {
+			continue
+		}
+		browser := model.SV(mt.Engine) == model.EngineBrowser
+		browserGap = browserGap || browser
+		if !browser {
+			contract++
+		}
+		if slices.Contains(mt.NA, "scoreWeight") != browser {
+			t.Errorf("/v1/meta %s (engine %q): na %v", mt.ID, model.SV(mt.Engine), mt.NA)
+		}
+	}
+	if contract == 0 {
+		t.Error("/v1/meta: no target without a weight by contract")
+	}
+	for p, b := range registered {
+		if a, ok := b.(*TargetsAnswer); ok && slices.Contains(a.NA, "targets[].scoreWeight") != browserGap {
+			t.Errorf("%s: na %v, a browser target without a weight %v", p, a.NA, browserGap)
 		}
 	}
 }
@@ -327,7 +418,7 @@ func byContract(p string) bool {
 		return true
 	}
 	for {
-		if contractNull[p] {
+		if contractNull[p] || tapeByContract(p) {
 			return true
 		}
 		i := strings.Index(p, "[].")
@@ -336,6 +427,14 @@ func byContract(p string) bool {
 		}
 		p = p[i+3:]
 	}
+}
+
+// tapeByContract reports whether p, from an object holding a tape, is a tape
+// row's null by contract (tapeContractNull).
+func tapeByContract(p string) bool {
+	rest, ok := strings.CutPrefix(p, "tape[].")
+	field, _, _ := strings.Cut(rest, ".")
+	return ok && slices.Contains(tapeContractNull, field)
 }
 
 // reachesNull reports whether path (keys and []) reaches a null, or an
