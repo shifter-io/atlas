@@ -30,6 +30,13 @@ def register_jobs(
 
     scheduler.add("browser_plan", browser_plan_job, every_s=60, aligned=True)
 
+    async def overlap_limits_job() -> dict[str, Any]:
+        from ..overlap.detect import job
+
+        return await job(credentials_file)
+
+    scheduler.add("overlap_limits", overlap_limits_job, at_utc_minute=50)  # 00:50 UTC
+
 
 def _register_planners(scheduler: Scheduler, db: Database) -> None:
     async def census_plan() -> dict[str, Any]:
