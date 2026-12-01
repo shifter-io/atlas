@@ -15,6 +15,8 @@ checks step, read from .github/workflows/ci.yml or api.yml at run time (no secon
 A file outside these areas, or changed files that cannot be listed (no git history here, no
 base), runs every check. A check that cannot run here (no git history, no gitleaks, no Go) is
 listed as "not checked": CI runs it, it never counts as passed. Exit 1 when a check fails.
+When HEAD is maestro-run's commit of the uploaded working tree, it is set aside first
+(PRECHECK-2): the commit checks judge only the commits that will be pushed.
 """
 
 from __future__ import annotations
@@ -86,6 +88,8 @@ HINTS = {
     "vet": "fix what go vet reports (cd api && go vet ./...)",
 }
 PYTHON_FILES = ("pyproject.toml", "uv.lock")
+# The author address and subject of maestro-run's working-tree commit (Maestro's gitpack.py).
+RUN_COMMIT = "maestro-run@localhost\nmaestro-run: working tree"
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,21 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
     ).stdout
+
+
+def set_aside_run_commit(root: Path) -> bool:
+    """PRECHECK-2: when HEAD is the commit maestro-run makes of the uploaded working tree
+    (never pushed), move HEAD to its parent and keep its files as uncommitted changes, so the
+    commit checks judge only the commits that will be pushed. True when it did."""
+    if not (root / ".git").exists():
+        return False
+    try:
+        if git(root, "log", "-1", "--format=%ae%n%s", "HEAD").strip() != RUN_COMMIT:
+            return False
+        git(root, "reset", "-q", "--soft", "HEAD^")
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    return True
 
 
 def find_base(root: Path, wanted: str) -> str | None:
@@ -289,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", default="origin/main", help="the branch to compare with")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
+    if set_aside_run_commit(root):
+        print("precheck: set maestro-run's working-tree commit aside; its files are uncommitted")
     base = find_base(root, args.base)
     files = changed_files(root, base)
     selected = areas(files)
