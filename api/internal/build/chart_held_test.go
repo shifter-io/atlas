@@ -91,6 +91,8 @@ func TestAHeldWindowsChartIsDrawnOnTheDaysItCovers(t *testing.T) {
 			t.Errorf("%s: a point at %s, after the held values (%s)", name, last, heldEnd)
 		}
 	}
+	// Without a current 30d window the pool keeps its held values
+	// (chart_held_pool_test.go has one).
 	if c.Pool[6].V != 0 || c.Pool[4].V != 3000 {
 		t.Errorf("the pool keeps its held values: %+v", c.Pool)
 	}

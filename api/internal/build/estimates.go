@@ -122,12 +122,39 @@ func dayIps(days snap.Window, r snap.SeriesRow) Num { return scaledIps(days, r.U
 // dayWindow is the window whose breakdown scale window w's daily IP points
 // take (dayIps): the product's 30d window, or w itself while w is held
 // (frozen or stopped: its series are kept from before the stop, its
-// estimate is the current build's; the held-window chart is its own task).
+// estimate is the current build's; its chart's pool is currentPool's).
 func dayWindow(sp *snap.Product, w snap.Window) snap.Window {
 	if w.Held() {
 		return w
 	}
 	return sp.Window("30d")
+}
+
+// poolPoints is window w's pool chart (ipPoints; age gives a point's T on
+// w's time base). The pool is a current field of a held range
+// (FREEZE-HELD-2), so a held 7d window's daily points are currentPool's
+// (API-HELD-CHART-1, #1453).
+func poolPoints(sp *snap.Product, w snap.Window, rangeID string, days int, age func(string) Num) []model.SeriesPoint {
+	if cur := sp.Window("30d"); w.Held() && rangeID != "24h" && !cur.Held() && ranIn(cur) {
+		return currentPool(cur, days, age)
+	}
+	return ipPoints(w, dayWindow(sp, w), rangeID, w.Series, age)
+}
+
+// currentPool is the pool points of the range's days (the rows of the last
+// days days up to the window's end) from the product's current 30d window
+// cur, so each UTC day's value is the 30d chart's and days[]'s: a day
+// without data is null there too, not the held copy's 0. A held 30d window
+// has no current series and keeps its own (days[] reads the same).
+func currentPool(cur snap.Window, days int, age func(string) Num) []model.SeriesPoint {
+	from := snap.Ms(cur.Period.End) - float64(days)*dayMs
+	rows := []snap.SeriesRow{}
+	for _, r := range cur.Series {
+		if snap.Ms(r.At) >= from {
+			rows = append(rows, r)
+		}
+	}
+	return ipPoints(cur, cur, "30d", rows, age)
 }
 
 // ipPoints is window w's IP chart over its series rows (age gives a point's
