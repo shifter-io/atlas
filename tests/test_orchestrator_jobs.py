@@ -274,6 +274,7 @@ def test_job_table_registers_every_job_with_its_schedule():
         "coverage": {"every_s": 1800},
         "login_pause": minute,
         "browser_plan": aligned,
+        "overlap_limits": {"at_utc_minute": 50},
     }
     assert list(db.on_close) == ["reports"]
     stuck = {name: t.stuck_after_s for name, t in scheduler.tasks.items() if t.stuck_after_s}
