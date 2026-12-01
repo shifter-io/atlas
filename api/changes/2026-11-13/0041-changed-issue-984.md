@@ -1,0 +1,1 @@
+- changed: `/v1/events` `events[].values.hour`, `/v1/home` and `/v1/networks/{slug}` `tape[].values.hour`, dataset `tape[].values.hour`: filled wherever the event's `data.hour` is (an `ip_overlap`'s audited hour), was null there (#984).

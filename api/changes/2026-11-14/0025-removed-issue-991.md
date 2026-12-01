@@ -1,0 +1,1 @@
+- removed: `/v1/codes` set `na_source` codes `site.providers.hq` and `site.providers.best_for`; `na` and `/v1/coverage` no longer name `hq`, `bestFor` or `pricing.trial` gaps, and a null `pricing.trialKind` or `pricing.hasTrial` names the source `site.pricing.trial` (#991).

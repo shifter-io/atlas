@@ -1,0 +1,1 @@
+- removed: `/v1/events` query `category=`: now 400 `unknown_parameter` (#993; use `kind=<group>`).

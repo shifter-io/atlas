@@ -145,8 +145,13 @@ The owner's rule for every change to a served field (HTTP-COST-RETIRE-1, item 14
 - Never leave two fields with the same meaning.
 - Register every new code, and every field that holds codes, in the codes registry
   (`api/internal/build/codes_<area>.go`, so `api/CODES.md` follows), and add one line per
-  field added, changed or removed to `api/CHANGES.md`; a breaking change moves
+  field added, changed or removed to the API changelog; a breaking change moves
   `build.Contract` to its date.
+- The changelog's lines are one file each: add a file in the folder
+  `api/changes/<contract date>/`, named `<issue number>-<short name>.md`, never edit the
+  combined file `api/CHANGES.md` (`scripts/api_changes.py` writes it; how:
+  `api/changes/README.md`). `tier1` fails a hand edit of `api/CHANGES.md`. A list or count
+  many pull requests edit is one file per entry, put together by a script (SHARED-LISTS-1).
 
 `api/FIELDS.md` lists what was removed and when (for example "Removed on 2026-11-13
 (item 14)"); a scan test keeps each removed field out of every answer.

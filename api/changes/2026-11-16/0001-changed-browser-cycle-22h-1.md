@@ -1,0 +1,2 @@
+
+- changed (values only, no shape change; from the operator's settings install at its `queue_start`, BROWSER-CYCLE-22H-1, #1265): every browser (network, target) runs every 22 hours, was 28 hours on average (a daily queue that moved each pair 4 hours later each day), so each `/v1/targets?range=24h` cell of a browser target and of `social_web` and `ai_answers` holds one complete run of each source (100 tries) instead of none in about 4 hours of every 28; 7d and 30d hold about 9% more browser tries.

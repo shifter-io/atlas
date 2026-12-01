@@ -1,0 +1,1 @@
+- removed: `/v1/home` `market.curve.labels`, `market.successSpark.labels`, `market.latencySpark.labels`, `market.successScoreSpark.labels` (and the dataset file's `pages` copies) (#988; each series' `times` stays).

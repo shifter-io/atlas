@@ -1,0 +1,1 @@
+- changed: `/healthz` with any query parameter: the report → 400 `unknown_parameter` (#1011).

@@ -1,0 +1,1 @@
+- added: `targetsScored` on every `successScore` and `challengeScore` that carries `targets` (`/v1/networks/{slug}` `ranges.<r>`, `stats.<r>` and `days[]`, `/v1/rankings` and `/v1/overlap` `networks[]`, the dataset file's copies): how many card targets back the score (PARTIAL-RANK-1).

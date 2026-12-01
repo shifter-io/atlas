@@ -1,0 +1,1 @@
+- removed: `/v1/events` `events[].data` (#993; read `events[].values`).

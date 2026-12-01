@@ -1,0 +1,1 @@
+- removed: `/v1/home` `market.curve` and `networks[].curve` (the success-rate histories; their `times`/`timesIndex`, their `na` and `naReasons` entries and the dataset file's `pages` copies) (SUCCESS-CURVE-1, #1072; read `successScoreCurve`).

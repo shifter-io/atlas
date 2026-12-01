@@ -1,0 +1,1 @@
+- changed: `/v1/networks/{slug}/runs` `rows[].rejectionReason`, `/v1/networks/{slug}` `communityRuns[].rejectionReason`, dataset file `communityRuns[].rejectionReason`: text → a `run_rejection_reason` code; a reason that is no code is `other` (#991).

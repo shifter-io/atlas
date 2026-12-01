@@ -1,0 +1,1 @@
+- added: dataset `lists.<slug>.<kind>.<range>.<dimension>.columns` (#978).

@@ -1,0 +1,1 @@
+- changed (order only): `/v1/home` `insights.exclusivity[]` is the top 5 by `exclusiveScore` (equal scores by name, null last), was by `exclusiveShare`; `value` is still the share. 7d at the 2026-11-16 13:10 build: networks A, B, C, D, E, was B, C, F, G, A (#1242).

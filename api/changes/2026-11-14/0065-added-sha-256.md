@@ -1,0 +1,1 @@
+- added: route `GET /v1/methodology/<methodologyId>.json`: the bytes whose SHA-256 is the id (`api/README.md`, "Methodology files", says how the id is computed), `application/json`, cached a year and immutable; 404 `not_found` for an id without rules (#1179).

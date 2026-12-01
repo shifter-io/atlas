@@ -1,0 +1,1 @@
+- added: `/v1/networks/{slug}` `ranges.<range>.targets[].networkBlocked` (`true`, `false` or null), the network's flag for the target in that range, equal to that range's `/v1/targets` cell; null on `/v1/networks/all` (`not_applicable`) (NETWORK-BLOCKED-2).

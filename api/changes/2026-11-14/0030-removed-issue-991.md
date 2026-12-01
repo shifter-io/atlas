@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}/reviews` `rows[].verificationLabel` and `rows[].monthlySpend`; the same on `/v1/networks/{slug}` `reviews[]` and dataset file `reviews[]` (#991; read `verification`, `monthlySpendMin`, `monthlySpendMax`).

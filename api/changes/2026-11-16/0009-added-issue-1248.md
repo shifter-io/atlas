@@ -1,0 +1,1 @@
+- added: `/v1/codes` set `na_reason` code `needs_two_periods`; `day_not_covered` now reads "A day or period the latency change compares has too few tested countries or successes." (#1248).

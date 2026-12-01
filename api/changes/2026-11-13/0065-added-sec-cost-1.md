@@ -1,0 +1,1 @@
+- added: error code `busy` (503, `Retry-After: 1`, `no-store`) on every answer computed on request (list pages and searches, place pages, `/v1/search`, events answers) while the server computes as many as it may; a made-up place key answers 404 without reading rows (SEC-COST-1, #1018).

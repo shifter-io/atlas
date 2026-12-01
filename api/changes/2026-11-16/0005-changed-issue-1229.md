@@ -1,0 +1,1 @@
+- changed: `/v1/codes` set `score_basis`: `days[].successScore.basis` is `daily_tests` ("The network's daily tests' success by requests, scored by its distance from the best network of its kind."); `all_targets` is removed. Breaking: the contract moves to 2026-11-16 (#1229).

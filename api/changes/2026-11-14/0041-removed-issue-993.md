@@ -1,0 +1,1 @@
+- removed: `/v1/events` `events[].category` (#993; read `events[].kind`).

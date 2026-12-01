@@ -1,0 +1,1 @@
+- added: `latencyDeltaAsOf`, the last UTC day (`YYYY-MM-DD`) the periods `latencyDeltaPct` compares cover: the day before the calculation's day, earlier for a value kept from an earlier day; null when `latencyDeltaPct` is null (its reason): `/v1/rankings` and `/v1/home` `networks[]`, `/v1/networks/{slug}` `stats.<r>` and the dataset file (#1285).

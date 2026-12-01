@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `profile.trust.leakChecks[].detail`; dataset file `providers[].trust.leakChecks[].detail`, `providers[].productMeasurements.<kind>.trust.leakChecks[].detail` (#991; read `name`, `passed`).

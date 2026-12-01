@@ -1,0 +1,1 @@
+- changed: `values.durationS` → `values.durationSeconds` on `/v1/events` `events[]`, `/v1/home` and `/v1/networks/{slug}` `tape[]`, dataset `tape[]` (#984).

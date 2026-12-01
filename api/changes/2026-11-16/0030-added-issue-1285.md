@@ -1,0 +1,1 @@
+- added: `profile.performance.latencyDelta24hAsOf` (and the dataset file's `performance.latencyDelta24hAsOf`): the last UTC day (`YYYY-MM-DD`) `latencyDelta24h` compares, earlier for a value kept from an earlier day; null with it (#1285).

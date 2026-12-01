@@ -1,0 +1,1 @@
+- changed: `trialKind` (`/v1/rankings` `networks[]`, `/v1/networks/{slug}` `profile.pricing`): new code `credit` for a trial of free credit; oxylabs `paid` → `credit` (#987).

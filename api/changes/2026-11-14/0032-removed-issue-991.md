@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `profile.pricing.trial` (the text); dataset file `providers[].pricing.trial`, `providers[].productMeasurements.<kind>.pricing.trial` (#991; read `trialKind`, `hasTrial`, `trialPrice`, `trialCredit`, `trialGb`, `trialDays`, `trialNeedsCard`).

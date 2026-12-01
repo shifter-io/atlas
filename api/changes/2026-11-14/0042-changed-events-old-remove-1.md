@@ -1,0 +1,1 @@
+- changed: `/v1/events` `events[].kind`: the raw event kind (`pulse_down`, `estimate_hour_released`) → the group, an `event_group` code (`census`, `pulse`, `incident`, `audit`), as on tape rows; the code stays in `events[].event` (EVENTS-OLD-REMOVE-1, #993).

@@ -1,0 +1,1 @@
+- removed: `/v1/networks/{slug}` `stats.<range>.range.axis` and `stats.<range>.range.short`; dataset file `measuredMarket.views[].range`, `.fleet.range`, `.fastest.stats.range`, `.mostReliable.stats.range` `axis` and `short` (and the `pages` copies) (#988; `range.id` and `range.days` stay).

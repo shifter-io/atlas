@@ -1,0 +1,1 @@
+- changed: `/v1/codes` set `range`: its `usedIn` no longer lists `* **.range.short` and `/v1/meta ranges[].short` (#988).

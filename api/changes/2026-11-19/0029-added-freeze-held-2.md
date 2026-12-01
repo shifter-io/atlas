@@ -1,0 +1,1 @@
+- added: the `/v1/codes` `na_reason` value `held`: a held range's null rank (FREEZE-HELD-2).

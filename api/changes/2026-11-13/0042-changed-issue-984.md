@@ -1,0 +1,1 @@
+- changed: `/v1/events` query `q=`: matches the network name and slug, the event code, the country and the target, no longer the tape's English text (#984).

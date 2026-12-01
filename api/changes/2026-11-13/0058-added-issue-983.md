@@ -1,0 +1,1 @@
+- added: the same entries' `values.deltaPct` on `price` entries (#983).

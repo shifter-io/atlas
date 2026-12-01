@@ -1,0 +1,1 @@
+- changed: `/v1/codes` set `score_basis`: `days[].successScore.basis` is `card_targets` ("The network's success on the 8 card targets, each scored by its distance from the best network of its kind, equal weights."); `daily_tests` is removed. Breaking: the contract moves to 2026-11-19.
