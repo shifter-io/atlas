@@ -4,6 +4,7 @@ One repository, two parts:
 
 - The framework: the Python library and CLI in `src/atlas/` (tests in `tests/`,
   scripts in `scripts/`, configs in `configs/`, guides in `docs/`). See `README.md`.
+  A docs section with a generated part: add a file in its `docs/paragraphs/` folder, never edit the generated section.
 - The API: the Go service `siteapi` in `api/` behind the Atlas website, with its
   tests, migrations and documentation (`api/README.md`, `api/FIELDS.md`). It moved here
   from the `proxy-index-api` repository with its history; that repository is frozen and

@@ -33,6 +33,8 @@ change: it is the one list of the URLs to check.
    merge that change in a pull request of its own before the deploy (`api/changes/README.md`).
    Do the same for `api/FIELDS.md` with `scripts/api_fields.py`: `--check` lists the sections
    edited since its last `--write` (`api/fields/README.md`); both can go in one pull request.
+   The same for the docs pages' appended paragraphs: `python3 scripts/doc_paragraphs.py --check`,
+   then `--write` when any wait, in that pull request (`docs/paragraphs/README.md`).
 5. Read the release's public text (release notes, `api/CHANGES.md`, documentation, the methodology
    page) for neutral wording: no network singled out, the operator of Atlas included; a ranking or
    scoring change described as a method change for every network with its reason; any before/after
