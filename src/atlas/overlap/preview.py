@@ -15,7 +15,8 @@ The checks (exit 1 when one fails): the state's as_of must be the head's (run it
 builds), else nothing is compared; the counted share must equal the published one, the head's
 `counted` block when it has one, within 0.001 for 24 hours and 0.01 for longer ranges, which the
 build carries from the day's first build; one counted in a `counted` block at the head's own
-as_of (not carried) must match exactly.
+as_of (not carried) must match exactly. Each pair of a network and a network limited in the
+range adds a pair row and its checks (pairs.py).
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from ..browser.contracts import BROWSER_ENGINE
 from ..calculated.browser import engine
 from ..calculated.policy import effective
 from ..errors import UserError
-from . import estimate
+from . import estimate, pairs
 
 HOURS = (24, 168, 720)
 DAY_TOLERANCE, LONG_TOLERANCE, EXACT = 0.001, 0.01, 1e-9
@@ -192,13 +193,18 @@ def network_row(w: Window, counter: Counter, settings: estimate.Settings) -> dic
     }
 
 
+def range_tolerance(w: Window) -> float:
+    """The allowed difference of a share the build may carry from the day's first build."""
+    return DAY_TOLERANCE if w.hours <= 24 else LONG_TOLERANCE
+
+
 def problem(row: dict, w: Window, as_of: datetime) -> str | None:
     """Why the counted share differs from the published one, or None (module docstring)."""
     block = w.overlap.get("counted")
     reference = (block or w.overlap).get("exclusive_share")
     counted_at = w.overlap.get("as_of")
     fresh = block is not None and counted_at and datetime.fromisoformat(counted_at) == as_of
-    tolerance = EXACT if fresh else DAY_TOLERANCE if w.hours <= 24 else LONG_TOLERANCE
+    tolerance = EXACT if fresh else range_tolerance(w)
     counted = row["counted"]
     if reference is None and counted is None:
         return None
@@ -223,12 +229,14 @@ def rank(rows: list[dict], key: str, into: str) -> None:
         row[into] = None if value is None else 1 + sum(v > value for v in others)
 
 
-def compare(windows, vectors, scope_of, settings, as_of) -> tuple[list[dict], list[str]]:
-    """(the rows, the failed checks) of windows against vectors {hours: [(scopes, IPs)]}."""
-    tallies = {}
+def compare(windows, vectors, scope_of, settings, as_of) -> tuple[list[dict], list[str], list]:
+    """(the rows, the failed checks, the pair rows) of windows against vectors
+    {hours: [(scopes, IPs)]}."""
+    tallies, combos = {}, {}
     for hours in {w.hours for w in windows}:
         members = {(w.provider, w.kind) for w in windows if w.hours == hours}
         found = combinations(vectors.get(hours, ()), scope_of, members)
+        combos |= {(hours, kind): rows for kind, rows in found.items()}
         tallies[hours] = {kind: estimate.tally(rows.items()) for kind, rows in found.items()}
     rows, problems = [], []
     for w in windows:
@@ -238,7 +246,8 @@ def compare(windows, vectors, scope_of, settings, as_of) -> tuple[list[dict], li
             problems.append(found)
     rank(rows, "exclusive_ips_published", "rank_before")
     rank(rows, "exclusive_ips_served", "rank_after")
-    return rows, problems
+    pair_rows, pair_problems = pairs.compare(windows, combos, settings, range_tolerance)
+    return rows, problems + pair_problems, pair_rows
 
 
 def chosen(conn, limits: Path | None, mode: str | None) -> estimate.Settings:
@@ -270,7 +279,8 @@ def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
         raise UserError("the published build's methodology is not stored")
     as_of, config = datetime.fromisoformat(head[0]), head[1]
     report = {"as_of": as_of.isoformat(), "mode": settings.mode, "problem": settings.problem}
-    report |= {"groups": [g["id"] for g in settings.groups], "rows": [], "vector_rows": 0}
+    report |= {"groups": [g["id"] for g in settings.groups], "rows": [], "pairs": []}
+    report["vector_rows"] = 0
     state = cursor.execute(STATE).fetchone()
     if state is None or state[0] != as_of:
         at = state and state[0].isoformat()
@@ -287,7 +297,8 @@ def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
     for hours, scopes, ips in cursor.execute(VECTORS, (list(HOURS),)):
         vectors[hours].append((scopes, ips))
     report["vector_rows"] = sum(len(v) for v in vectors.values())
-    report["rows"], report["problems"] = compare(windows, vectors, scope_of, settings, as_of)
+    found = compare(windows, vectors, scope_of, settings, as_of)
+    report["rows"], report["problems"], report["pairs"] = found
     report["seconds"] = round(time.monotonic() - began, 3)
     return report
 
@@ -300,16 +311,21 @@ def cell(value) -> str:
     return ", ".join(value) if isinstance(value, list) else str(value)
 
 
+def table(rows: list[dict], columns) -> list[str]:
+    lines = ["| " + " | ".join(title for title, _ in columns) + " |", "|" + "---|" * len(columns)]
+    return lines + ["| " + " | ".join(cell(r[key]) for _, key in columns) + " |" for r in rows]
+
+
 def markdown(report: dict) -> str:
     lines = [
         f"Overlap preview at {report['as_of']}: mode {report['mode']}, groups "
         f"{', '.join(report['groups']) or 'none'}; read {report['vector_rows']} vector rows in "
         f"{report.get('seconds', 0)} s.",
         "",
-        "| " + " | ".join(title for title, _ in COLUMNS) + " |",
-        "|" + "---|" * len(COLUMNS),
+        *table(report["rows"], COLUMNS),
     ]
-    lines += ["| " + " | ".join(cell(r[key]) for _, key in COLUMNS) + " |" for r in report["rows"]]
+    if report.get("pairs"):
+        lines += ["", "Pairs with a limited network:", "", *table(report["pairs"], pairs.COLUMNS)]
     if report["problem"]:
         lines += ["", f"Stored settings: {report['problem']} (served as counted)."]
     lines += ["", *(f"FAILED: {p}" for p in report["problems"])] if report["problems"] else []

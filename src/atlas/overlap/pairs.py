@@ -1,0 +1,133 @@
+"""The preview's pair rows (OVERLAP-EST-10): for each network window and each peer when exactly one
+of the two is limited in the window, the share of the network's IPs the peer also saw (ours) and
+of the peer's IPs the network saw (theirs), as published, as counted and as
+estimate.serve_pairs serves them.
+
+The checks, each a failed line in the preview: counted equals published under the shares' rule
+(exactly when the head keeps its counted peer rows in `overlap.counted.peers`); every served
+share is in [0, 1] and not below its counted value; one side's served ours is the other side's
+served theirs, within what rounding the rows to whole IPs allows; a limited network's served
+ips_ours is its counted pool.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable
+
+from . import estimate
+
+EXACT = 1e-9  # the float noise a share comparison ignores
+STAGES = ("published", "counted", "served")
+COLUMNS = (
+    ("network", "provider"),
+    ("peer", "peer"),
+    ("kind", "kind"),
+    ("range", "range"),
+    *((f"{side} {stage}", f"{side}_{stage}") for side in ("ours", "theirs") for stage in STAGES),
+)
+
+
+def counted_peers(combos: Counter, provider: str, order: list[str]) -> tuple[int, list[dict]]:
+    """(provider's IPs, its counted peer rows) of one kind and range's combinations
+    {frozenset(providers): IPs}, the peers in order."""
+    totals, shared = Counter(), Counter()
+    for providers, ips in combos.items():
+        totals.update(dict.fromkeys(providers, ips))
+        if provider in providers:
+            shared.update(dict.fromkeys(providers - {provider}, ips))
+    ips = totals[provider]
+    rows = [
+        {"provider": p, "product_id": None, "shared_ips": shared[p], "ips_ours": ips}
+        | {"ips_theirs": totals[p]}
+        for p in order
+        if shared[p]
+    ]
+    return ips, rows
+
+
+def _shares(row: dict | None) -> tuple[float, float]:
+    """(ours, theirs) of a peer row; no row shares nothing."""
+    if row is None or not row["shared_ips"]:
+        return 0.0, 0.0
+    return row["shared_ips"] / row["ips_ours"], row["shared_ips"] / row["ips_theirs"]
+
+
+def _row(w, peer: str, published, counted, served) -> dict:
+    found = {"provider": w.provider, "peer": peer, "kind": w.kind, "range": w.label}
+    for stage, row in zip(STAGES, (published, counted, served), strict=True):
+        found["ours_" + stage], found["theirs_" + stage] = _shares(row)
+    found["ips_ours"] = served and served["ips_ours"]
+    found["ips_theirs"] = served and served["ips_theirs"]
+    return found
+
+
+def _problems(row: dict, tolerance: float, pool: int | None) -> list[str]:
+    where = f"{row['provider']} toward {row['peer']} {row['kind']} {row['range']}"
+    found = []
+    for side in ("ours", "theirs"):
+        published, counted, served = (row[f"{side}_{stage}"] for stage in STAGES)
+        if abs(counted - published) > tolerance:
+            found.append(f"{where}: {side} counted {counted} but published {published}")
+        if not 0 <= served <= 1:
+            found.append(f"{where}: {side} served {served} is not in [0, 1]")
+        if served < counted - EXACT:
+            found.append(f"{where}: {side} served {served} is below counted {counted}")
+    if pool is not None and row["ips_ours"] not in (None, pool):
+        found.append(f"{where}: ips_ours {row['ips_ours']} is not the counted pool {pool}")
+    return found
+
+
+def window_rows(w, combos: Counter, order, settings, tolerance) -> tuple[list[dict], list[str]]:
+    """The pair rows of one network window and their failed checks."""
+    limits = estimate.limited(settings, w.kind, w.since, w.until)
+    if not limits:
+        return [], []
+    ips, counted = counted_peers(combos, w.provider, order)
+    products = {p: (None, 0) for p in order}
+    served = estimate.serve_pairs(
+        settings, counted, w.provider, w.kind, (w.since, w.until, w.hours), ips, products
+    )
+    block = w.overlap.get("counted") or {}
+    published = block.get("peers") if block.get("peers") is not None else w.overlap.get("peers")
+    exact = block.get("peers") is not None
+    rows, problems = [], []
+    by = [{r["provider"]: r for r in found or ()} for found in (published, counted, served)]
+    for peer in order:
+        if peer == w.provider or (peer in limits) == (w.provider in limits):
+            continue
+        if not any(peer in rows_by for rows_by in by):
+            continue
+        rows.append(_row(w, peer, *(rows_by.get(peer) for rows_by in by)))
+        pool = ips if w.provider in limits else None
+        problems += _problems(rows[-1], EXACT if exact else tolerance(w), pool)
+    return rows, problems
+
+
+def symmetry(rows: list[dict]) -> list[str]:
+    """One side's served ours against the other side's served theirs, within rounding: half an
+    IP of this side's pool plus half an IP of the other side's ips_theirs."""
+    by = {(r["kind"], r["range"], r["provider"], r["peer"]): r for r in rows}
+    problems = []
+    for (kind, label, provider, peer), row in by.items():
+        other = by.get((kind, label, peer, provider))
+        if other is None or not row["ips_ours"] or not other["ips_theirs"]:
+            continue
+        allowed = 0.5 / row["ips_ours"] + 0.5 / other["ips_theirs"] + EXACT
+        if abs(row["ours_served"] - other["theirs_served"]) > allowed:
+            problems.append(
+                f"{provider} toward {peer} {kind} {label}: served ours {row['ours_served']} but "
+                f"{peer}'s served theirs {other['theirs_served']}"
+            )
+    return problems
+
+
+def compare(windows, combos: dict, settings, tolerance: Callable) -> tuple[list[dict], list[str]]:
+    """(the pair rows, the failed checks) of windows against combos {(hours, kind): Counter}."""
+    rows, problems = [], []
+    for w in windows:
+        order = [v.provider for v in windows if (v.hours, v.kind) == (w.hours, w.kind)]
+        found = window_rows(w, combos.get((w.hours, w.kind), Counter()), order, settings, tolerance)
+        rows += found[0]
+        problems += found[1]
+    return rows, problems + symmetry(rows)

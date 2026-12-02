@@ -3,8 +3,13 @@
 `atlas overlap reference` works out, for each normal network X of a group of networks that limit
 our account, the part of X's addresses no normal network saw (U) that a member caught too (V)
 during the group's early days, before the limit: `p24` = sum V / sum U over the per-day files,
-`plong` = V / U over the whole early period, and an `age` factor from a recent range that compares
-X's addresses first shown before the limit (old) with the newer ones. It prints one row per
+`plong` = V / U over the whole early period, and `age` 1.0 (the owner's decision of 2 Dec: the age
+factor from a recent range, comparing X's addresses first shown before the limit (old) with the
+newer ones, measured how long addresses last, so each row prints it under "diagnostics" only).
+For each member L sharing at least MIN_PAIR addresses with X in the early file, X's entry gets
+`pairs[L]`: the share of X's addresses L also showed (ours) and of L's that X showed (theirs),
+the mean over the per-day files (`ours24`, `theirs24`) and over the early period (`ourslong`,
+`theirslong`), which estimate.serve_pairs serves on the pair rows. It prints one row per
 network and the group; with `--apply` it adds or replaces the group in `overlap_limits`
 (estimate.write_limits), after a day check against the calculator's own day counts.
 
@@ -35,6 +40,7 @@ from . import estimate
 COLUMNS = ("nets", "old_nets", "ips")
 MIN_U = 10_000  # a network with fewer early U addresses gets no reference row
 MIN_V_OLD = 1_000  # fewer caught old addresses give no age correction
+MIN_PAIR = 1_000  # fewer early addresses shared with a member give no pair shares
 DAY_TOLERANCE = 0.01  # the day check's largest relative difference
 DAY_ROWS = """SELECT provider,unique_ips FROM calculated_unique_ips
  WHERE period='day' AND kind=%s AND starts=%s"""
@@ -133,6 +139,38 @@ def age(rows: list[Row], network: str, excluded: frozenset, catchers: frozenset)
     return {"age": value, "u_old": u_old, "v_old": v_old, "u_new": u_new, "v_new": v_new}
 
 
+def pair_shares(rows: Iterable[Row], network: str, member: str) -> tuple[int, float, float]:
+    """(shared, ours, theirs) of one network and member: the addresses both showed, as a share
+    of the network's addresses and of the member's."""
+    shared = mine = theirs = 0
+    for row in rows:
+        if network in row.nets:
+            mine += row.ips
+            shared += row.ips if member in row.nets else 0
+        theirs += row.ips if member in row.nets else 0
+    return shared, _ratio(shared, mine), _ratio(shared, theirs)
+
+
+def _share(value: float) -> float:
+    """Six significant digits: a share above 0 never rounds to 0 (estimate's pair check)."""
+    return float(f"{value:.6g}")
+
+
+def pairs(combos: Combos, network: str, members: frozenset) -> dict:
+    """{member: the four pair shares} of each member sharing at least MIN_PAIR early addresses
+    with network; the 24-hour shares are the mean over the per-day files."""
+    found = {}
+    for member in sorted(members):
+        shared, ours, theirs = pair_shares(combos.early, network, member)
+        if shared < MIN_PAIR:
+            continue
+        day = [pair_shares(rows, network, member)[1:] for rows in combos.days.values()]
+        ours24, theirs24 = (sum(s[n] for s in day) / len(day) if day else 0.0 for n in (0, 1))
+        values = {"ours24": ours24, "theirs24": theirs24, "ourslong": ours, "theirslong": theirs}
+        found[member] = {key: _share(value) for key, value in values.items()}
+    return found
+
+
 def reference(combos: Combos, members: frozenset) -> tuple[dict, list[dict], list[str]]:
     """The group's reference by network, one row per network, and the networks too small for one.
 
@@ -146,11 +184,14 @@ def reference(combos: Combos, members: frozenset) -> tuple[dict, list[dict], lis
             continue
         day = [counts(day_rows, network, members, members) for day_rows in combos.days.values()]
         u24, v24 = sum(c[1] for c in day), sum(c[2] for c in day)
-        aged = age(combos.recent, network, members, members)
-        entry = {"p24": _ratio(v24, u24), "plong": _ratio(v_long, u_long), "age": aged.pop("age")}
+        entry = {"p24": _ratio(v24, u24), "plong": _ratio(v_long, u_long), "age": 1.0}
         result[network] = {key: round(value, 6) for key, value in entry.items()}
-        detail = {"u24": u24, "v24": v24, "u_long": u_long, "v_long": v_long, **aged}
-        rows.append({"network": network, **result[network], **detail})
+        if found := pairs(combos, network, members):
+            result[network][estimate.PAIRS] = found
+        aged = age(combos.recent, network, members, members)
+        detail = {"u24": u24, "v24": v24, "u_long": u_long, "v_long": v_long}
+        diagnostics = {**aged, "age": round(aged["age"], 6)}
+        rows.append({"network": network, **result[network], **detail, "diagnostics": diagnostics})
     return result, rows, small
 
 

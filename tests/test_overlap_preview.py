@@ -16,7 +16,7 @@ from atlas.calculated import store
 from atlas.calculated.browser import engine
 from atlas.calculated.calculator import calculate
 from atlas.cli import main
-from atlas.overlap import estimate, preview
+from atlas.overlap import estimate, pairs, preview
 from atlas.storage import connect
 
 pytest_plugins = ["test_storage"]
@@ -30,7 +30,8 @@ def limits(end):
     member = {"provider": "alpha", "since": (end - timedelta(days=34)).isoformat(), "until": None}
     early = {"since": (end - timedelta(days=40)).isoformat()}
     early["until"] = (end - timedelta(days=35)).isoformat()
-    reference = {"beta": {"p24": 0.5, "plong": 0.5, "age": 1.0}}
+    pair = {"ours24": 0.3, "theirs24": 0.3, "ourslong": 0.3, "theirslong": 0.3}
+    reference = {"beta": {"p24": 0.5, "plong": 0.5, "age": 1.0, "pairs": {"alpha": pair}}}
     group = {"id": "limit-x", "kind": "residential", "members": [member], "early": early}
     return {"version": 1, "groups": [group | {"reference": reference}]}
 
@@ -101,7 +102,14 @@ async def test_counted_equals_published_and_the_estimate_follows_serve(database,
     assert {(r["counted"], r["served"], r["factor"]) for r in beta} == {(0.8, 0.45, 0.5)}
     assert {(r["outside_normal"], r["outside_normal_limited"]) for r in beta} == {(90, 10)}
     assert all(r["served"] == r["counted"] for r in report["rows"] if r["provider"] != "beta")
-    assert "limit-x" in printed
+    assert "limit-x" in printed and "Pairs with a limited network" in printed
+    # beta and alpha share 10 of their 100 IPs; the early days measured 30% both ways.
+    found = {(r["provider"], r["peer"], r["range"]): r for r in report["pairs"]}
+    assert {key[:2] for key in found} == {("alpha", "beta"), ("beta", "alpha")}
+    assert len(found) == 6
+    for row in found.values():
+        assert row["ours_published"] == row["ours_counted"] == pytest.approx(0.1)
+        assert (row["ours_served"], row["theirs_served"]) == (0.3, 0.3)
     with connect(database) as conn:
         assert estimate.read(conn).groups == ()  # nothing written
 
@@ -206,3 +214,53 @@ def test_markdown_names_a_stored_settings_problem():
     assert "Stored settings: overlap_limits is not set" in preview.markdown(report)
     assert preview.cell(["g1", "g2"]) == "g1, g2" and preview.cell(None) == "-"
     assert preview.window(("a", "r", "24h", PERIOD, None, 7, None, 0)).pool_ips == 7
+
+
+def pair_window(provider, peers=None, counted=None):
+    overlap = {"peers": peers or []} | ({"counted": {"peers": counted}} if counted else {})
+    return preview.Window(provider, "r", "24h", 24, T0 - timedelta(days=1), T0, overlap, 100)
+
+
+def peer(provider, shared, ours=100, theirs=100):
+    return {"provider": provider, "shared_ips": shared, "ips_ours": ours, "ips_theirs": theirs}
+
+
+def test_pair_checks_compare_counted_with_published_and_exactly_with_counted_peers():
+    """alpha limits our account; alpha and beta each have 100 IPs and share 10."""
+    group = limits(T0)["groups"][0] | {"kind": "r"}
+    settings = estimate.Settings("estimated", estimate.check({"version": 1, "groups": [group]}))
+    combos = {(24, "r"): Counter({frozenset({"alpha", "beta"}): 10, frozenset({"alpha"}): 90})}
+    combos[24, "r"][frozenset({"beta"})] = 90
+    windows = [
+        pair_window("alpha", [peer("beta", 10.05)]),
+        pair_window("beta", [peer("alpha", 20)]),
+    ]
+    rows, problems = pairs.compare(windows, combos, settings, preview.range_tolerance)
+    assert [(r["provider"], r["peer"]) for r in rows] == [("alpha", "beta"), ("beta", "alpha")]
+    assert problems == [
+        "beta toward alpha r 24h: ours counted 0.1 but published 0.2",
+        "beta toward alpha r 24h: theirs counted 0.1 but published 0.2",
+    ]
+    windows[0] = pair_window("alpha", counted=[peer("beta", 10.05)])
+    _, problems = pairs.compare(windows, combos, settings, preview.range_tolerance)
+    assert len(problems) == 4 and "ours counted 0.1 but published 0.1005" in problems[0]
+    none = estimate.Settings("estimated", ())
+    assert pairs.compare(windows, combos, none, preview.range_tolerance) == ([], [])
+
+
+def test_pair_checks_name_shares_out_of_range_below_counted_pools_and_asymmetry():
+    row = {"provider": "a", "peer": "b", "kind": "r", "range": "24h", "ips_ours": 90}
+    row |= {"ips_theirs": 100, "ours_published": 0.5, "ours_counted": 0.5, "ours_served": 1.2}
+    row |= {"theirs_published": 0.5, "theirs_counted": 0.5, "theirs_served": 0.4}
+    found = pairs._problems(row, 0.001, 100)
+    assert found == [
+        "a toward b r 24h: ours served 1.2 is not in [0, 1]",
+        "a toward b r 24h: theirs served 0.4 is below counted 0.5",
+        "a toward b r 24h: ips_ours 90 is not the counted pool 100",
+    ]
+    other = row | {"provider": "b", "peer": "a", "ours_served": 0.4, "theirs_served": 1.0}
+    assert pairs.symmetry([row, other]) == [
+        "a toward b r 24h: served ours 1.2 but b's served theirs 1.0",
+    ]
+    assert pairs.symmetry([row, other | {"theirs_served": 1.2005}]) == []
+    assert pairs.symmetry([row]) == []
