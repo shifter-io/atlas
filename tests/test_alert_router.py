@@ -250,6 +250,10 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "manager:job_failed:raw_upload:reset:20261116T17": ("page", 180 * MIN),
         "manager:job_failed:coverage": ("page", 15 * MIN),
         "manager:job_stuck:calculate:4242": ("now", 0),
+        # A failed calculation waits for its own retry (ALERT-RETRY-1), before the generic lines.
+        "manager:job_failed:calculate": ("page", 100 * MIN),
+        "check-failed:manager job calculate": ("page", 100 * MIN),
+        "check-failed:manager job coverage": ("page", 60 * MIN),
         "manager:job_stuck:raw_upload:4243": ("page", 15 * MIN),
         "check-failed:queue": ("page", 60 * MIN),
         "network-down:network proxy-cheap residential": ("page", 30 * MIN),
@@ -485,3 +489,49 @@ def test_an_ended_hour_first_seen_late_never_pages_and_other_rows_stay(world) ->
     assert list(json.loads((world.state / "router.json").read_text())["open"]) == [
         "manager:pulse_nodes_lost:soon"
     ]
+
+
+CALC = "manager:job_failed:calculate"
+CALC_CHECK = "manager job calculate"
+MIDNIGHT = 1_796_169_600  # 2026-12-02 00:00 UTC
+
+
+def calc_failed(world: World, until: float) -> list[tuple]:
+    """Runs the router every minute while the calculate job's last run is failed, as the manager
+    row and the job check report it; returns every post."""
+    posts = []
+    while world.now < until:
+        posts += world.run(
+            opened(CALC, kind="job_failed", text="calculate failed", since=str(MIDNIGHT + 396)),
+            opened(CALC_CHECK, text="the last run failed: database error"),
+            "sweep\tmanager:",
+        )
+        world.later(1)
+    return posts
+
+
+def test_a_failed_calculation_its_retry_heals_within_100_minutes_never_pages(world) -> None:
+    """ALERT-RETRY-1, 2 Dec: failed at 00:06:36, its retry (a first build of a day) ok at 01:10."""
+    world.now = MIDNIGHT + 6 * MIN + 36
+    assert calc_failed(world, MIDNIGHT + 70 * MIN) == []
+    assert world.run("sweep\tmanager:", f"ok\t{CALC_CHECK}") == []
+    events = json.loads((world.state / "router.json").read_text())["events"]
+    assert {e["status"] for e in events} == {"healed"}
+
+
+def test_a_failed_calculation_whose_retry_fails_too_pages_once_after_100_minutes(world) -> None:
+    world.now = MIDNIGHT + 6 * MIN + 36
+    assert calc_failed(world, MIDNIGHT + 106 * MIN) == []
+    posts = calc_failed(world, MIDNIGHT + 150 * MIN)  # still failed at 02:30
+    assert [p[0] for p in posts] == ["page", "page"]  # the manager row and the job check, once each
+    manager, check = sorted(p[1] for p in posts)
+    assert "manager alert: calculate failed\nSince 00:06 UTC (1 h 40 min)." in manager
+    assert "It did not heal by itself within 1 h 40 min." in manager
+    assert "manager job calculate: check failed: the last run failed" in check
+
+
+def test_a_login_refused_during_a_failed_calculation_still_pages_at_once(world) -> None:
+    world.now = MIDNIGHT + 6 * MIN + 36
+    login = opened(LOGIN, kind="proxy_login_refused", text="proxyempire refused our login (407)")
+    [(kind, text, _)] = world.run(login, opened(CALC, kind="job_failed", text="calculate failed"))
+    assert kind == "page" and "refused our login (407)" in text
