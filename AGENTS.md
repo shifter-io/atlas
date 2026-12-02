@@ -33,7 +33,7 @@ Precheck: `scripts/precheck.sh`
   A check it cannot run there is printed as `not checked`: that is not a pass, CI runs it.
   Reviewers and QA can expect a pushed head to have passed it; CI stays the gate.
 
-Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffic.py`, `src/atlas/browser/__init__.py`, `src/atlas/verdicts.py`, `src/atlas/no_exit_answers.py`, `src/atlas/*.sql`, `src/atlas/overlap/`, `src/atlas/orchestrator/`, `src/atlas/campaign/`, `src/atlas/providers/credentials.py`, `src/atlas/proxy_login.py`, `scripts/server-*`, `scripts/ci/`, `.github/workflows/`, `api/internal/store/`, `api/internal/config/`, `api/internal/build/overlap*`, `api/internal/build/*score*`
+Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffic.py`, `src/atlas/browser/__init__.py`, `src/atlas/verdicts.py`, `src/atlas/no_exit_answers.py`, `src/atlas/*.sql`, `src/atlas/overlap/`, `src/atlas/orchestrator/`, `src/atlas/campaign/`, `src/atlas/providers/credentials.py`, `src/atlas/providers/dbconnect.py`, `src/atlas/dbserver/ingest.py`, `src/atlas/proxy_login.py`, `scripts/db/ingest-role*`, `scripts/server-*`, `scripts/ci/`, `.github/workflows/`, `api/internal/store/`, `api/internal/config/`, `api/internal/build/overlap*`, `api/internal/build/*score*`
 
 - Review lanes (LEAN-1, Maestro's `RULES.md`): a pull request touching a path above (`*` also matches `/`) is `careful`: a reviewer, then a separate QA run.
   Every other one (`docs` or `normal`) gets one reviewer who does review and QA in one pass and sets both `maestro/review` and `maestro/qa`.
