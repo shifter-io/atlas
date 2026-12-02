@@ -58,7 +58,9 @@ One exception, in the same fields and shape (OVERLAP-EST-1): when a network's ra
 period in which another network of its kind limited our account (it showed us only a small
 repeating set of addresses), `exclusiveShare`, `sharedShare`, `exclusiveIps`,
 `observedExclusiveIps`, `exclusiveScore` and `label` are on the estimated share
-(`FIELDS.md`, "Exclusive score"). The pairs (`peers`), `likelyUpstream`, `observedPoolIps`,
+(`FIELDS.md`, "Exclusive score"). The part the limited network caught in its normal days is carried
+as it was measured, with no correction for the network's newer addresses. No field marks a value
+as an estimate; only these docs explain it. The pairs (`peers`), `likelyUpstream`, `observedPoolIps`,
 `poolIps` and every `market` figure stay counted.
 
 ## The rules (the old site's)
