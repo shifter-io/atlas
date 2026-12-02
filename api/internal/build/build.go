@@ -121,9 +121,13 @@ func scanFleet(fleet []*entry) fleetScan {
 			k := []string{p.Slug, o.Slug}
 			sort.Strings(k)
 			key := strings.Join(k, "|")
-			if _, ok := pairs[key]; !ok {
-				pairOrder = append(pairOrder, key)
+			// Each side may count the pair on its own row: the larger
+			// count, as the overlap market's (countPair).
+			if v, ok := pairs[key]; ok {
+				pairs[key] = max(v, o.SharedIps.F())
+				continue
 			}
+			pairOrder = append(pairOrder, key)
 			pairs[key] = o.SharedIps.F()
 		}
 		for _, inc := range p.Incidents {

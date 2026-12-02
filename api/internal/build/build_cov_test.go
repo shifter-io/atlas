@@ -179,6 +179,19 @@ func TestScanFleetCountsResellersAndRecentIncidents(t *testing.T) {
 	}
 }
 
+// A pair whose sides count it differently counts once, at the larger
+// count, in either catalog order.
+func TestScanFleetCountsAnAsymmetricPairAtTheLargerSide(t *testing.T) {
+	wide, narrow := &model.Provider{Slug: "wide"}, &model.Provider{Slug: "narrow"}
+	wide.Overlap.Overlaps = []model.PoolOverlap{{Slug: "narrow", SharedIps: 640}}
+	narrow.Overlap.Overlaps = []model.PoolOverlap{{Slug: "wide", SharedIps: 160}}
+	for _, order := range [][]*entry{{{P: wide}, {P: narrow}}, {{P: narrow}, {P: wide}}} {
+		if s := scanFleet(order); s.shared != 640 {
+			t.Errorf("%s first: shared %v, want 640", order[0].P.Slug, s.shared)
+		}
+	}
+}
+
 // A network without measurements of a kind has no view of it, and an unknown
 // range id reads as the widest range.
 func TestNoProductViewAndTheDefaultRange(t *testing.T) {
