@@ -28,6 +28,7 @@ func sidesPeer(id int, shared, ours, theirs float64) snap.OverlapPeer {
 // narrow's; narrow's counts 160 of its 402 against 250 of wide's. The
 // snapshot's one row for the pair is the side named by first (store/network.go
 // keeps the first network's). withPeers false: the windows carry no peers.
+// The entries are wide then narrow, narrow first when first is 2.
 func sidesContext(first int, withPeers bool) *Context {
 	wide, narrow := sidesPeer(2, 640, 1000, 1608), sidesPeer(1, 160, 402, 250)
 	row := ovRow("30d", 1, 2, 640, 1000, 1608)
@@ -38,8 +39,11 @@ func sidesContext(first int, withPeers bool) *Context {
 	if !withPeers {
 		ww, nw = sidesWindow(1000), sidesWindow(402)
 	}
-	return &Context{GeneratedAt: "now", Entries: []*entry{ovEntry("wide", 1, ww), ovEntry("narrow", 2, nw)},
-		Snapshot: &snap.Snapshot{Overlap: []snap.OverlapRow{row}}}
+	entries := []*entry{ovEntry("wide", 1, ww), ovEntry("narrow", 2, nw)}
+	if first == 2 {
+		entries[0], entries[1] = entries[1], entries[0]
+	}
+	return &Context{GeneratedAt: "now", Entries: entries, Snapshot: &snap.Snapshot{Overlap: []snap.OverlapRow{row}}}
 }
 
 // Each side of a pair reads its own row: its pool, its shares the right way
@@ -74,7 +78,8 @@ func TestEachSideOfAPairReadsItsOwnRow(t *testing.T) {
 }
 
 // The market counts the pair once, at the larger side's 640, scaled by
-// sumOfPools ÷ observedSumOfPools (2) as before.
+// sumOfPools ÷ observedSumOfPools (2) as before, whichever side it reads
+// first (first 2: narrow's 160 first).
 func TestTheMarketCountsAnAsymmetricPairOnce(t *testing.T) {
 	t.Parallel()
 	for _, first := range []int{1, 2} {
