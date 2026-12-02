@@ -170,8 +170,9 @@ worked out, never "nothing". Lint, format, type, limit and coverage checks alway
 whole change. Today the `atlas` package imports most modules on import, so nearly every
 framework change still runs every test.
 
-No post-merge jobs (LEAN-2): every merge-queue check is quick, so nothing runs after the
-merge and pushes to `main` still run no CI. On the 30 queue runs of 1 and 2 December 2026,
+No post-merge jobs (LEAN-2): no queue check is a separate slow job that could move, so nothing
+runs after the merge and pushes to `main` still run no CI. On the 30 queue runs of 1 and 2
+December 2026,
 `tier1` took a median 242 s (p90 252 s) and `api` 217 s (p90 228 s), side by side on their
 own servers, and the queue gate's checks a few seconds. `tier1`'s time is its 6,472 tests
 spread evenly over 32 workers (each busy 166–192 s, the slowest test 65 s), not a separate

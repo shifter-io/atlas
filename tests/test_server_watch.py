@@ -210,7 +210,11 @@ def test_manager_jobs_read_with_the_managers_login(server: Server) -> None:
     assert all("default_transaction_read_only=on" in e["PGOPTIONS"] for e in envs)
 
 
-def test_calculation_age_ingest_and_connections(server: Server) -> None:
+# The calculation's age, the ingest's and the API login's connections: one test each, from the
+# same production manager (one test held all three, over 60 s in CI, CI-TIME-2).
+
+
+def test_calculation_age(server: Server) -> None:
     manager(server)
     server.set("calc-age", "21660")  # two 3-hour builds back to back: normal (CALC-LIMITS-3)
     assert server.check() == []
@@ -225,7 +229,15 @@ def test_calculation_age_ingest_and_connections(server: Server) -> None:
     once(
         server, "calculation", "no published calculation yet", lambda: server.set("calc-age", "60")
     )
+
+
+def manager_and_hourly(server: Server) -> None:
+    manager(server)
     server.unit("atlas-hourly.timer", LastTriggerUSec=f"@{T0 + 86400}")  # on time all test
+
+
+def test_ingest_age(server: Server) -> None:
+    manager_and_hourly(server)
     server.set("ingest-age", "5460")
     once(
         server,
@@ -233,6 +245,10 @@ def test_calculation_age_ingest_and_connections(server: Server) -> None:
         "the newest stored test run is 91 min old",
         lambda: server.set("ingest-age", "60"),
     )
+
+
+def test_api_connections(server: Server) -> None:
+    manager_and_hourly(server)
     server.set("connections", "16\t-1")  # no role limit: 20
     once(
         server,
