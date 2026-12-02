@@ -124,15 +124,16 @@ def place(conn, run_key, observed):
 def expected_overlap(sets, products, as_of):
     """The full-mode set rule (calculator.build()'s, per network): shares against the union of
     the other networks with IPs, and one row per network sharing an IP, counted at as_of. With
-    no limit settings the counted block (OVERLAP-EST-3) holds the same shares, U is the network's
-    exclusive IPs, V none, and the served shares are the counted ones (estimate null)."""
+    no limit settings the counted block (OVERLAP-EST-3) holds the same shares and peer rows
+    (OVERLAP-EST-12), U is the network's exclusive IPs, V none, and the served shares and peers
+    are the counted ones (estimate null)."""
     found = {}
     for name, own in sets.items():
         peers = sorted(q for q in sets if q != name and sets[q])
         if not own:
             found[name] = {"exclusive_share": None, "shared_share": None}
             found[name] |= {"compared_products": 0, "peers": [], "as_of": as_of}
-            found[name] |= {"counted": counted_block(None, None, 0, 0), "estimate": None}
+            found[name] |= {"counted": counted_block(None, None, 0, 0, []), "estimate": None}
             continue
         shared = set().union(*(sets[q] for q in peers)) & own
         rows = [
@@ -148,21 +149,22 @@ def expected_overlap(sets, products, as_of):
             "compared_products": len(peers),
             "peers": rows,
             "as_of": as_of,
-            "counted": counted_block(1 - ratio, ratio, len(own), exclusive),
+            "counted": counted_block(1 - ratio, ratio, len(own), exclusive, rows),
             "estimate": None,
         }
     return found
 
 
-def counted_block(exclusive_share, shared_share, ips, exclusive):
+def counted_block(exclusive_share, shared_share, ips, exclusive, peers):
     """An overlap's counted block with no network limited in its window: U is its exclusive
-    IPs and V none."""
+    IPs, V none, and peers its counted peer rows."""
     return {
         "exclusive_share": exclusive_share,
         "shared_share": shared_share,
         "ips": ips,
         "outside_normal": exclusive,
         "outside_normal_limited": 0,
+        "peers": peers,
         "limited": [],
     }
 

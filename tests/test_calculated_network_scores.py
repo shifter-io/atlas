@@ -29,6 +29,7 @@ from test_calculated_network import assert_one_group, by_provider, stable
 from atlas.calculated import network_scores, store
 from atlas.calculated.calculator import calculate
 from atlas.calculated.policy import DIMENSIONS, grade, load
+from atlas.overlap.estimate import Settings
 from atlas.storage import connect
 
 pytest_plugins = ["test_storage"]
@@ -194,6 +195,26 @@ def test_daily_overlaps_are_carried_within_a_utc_day():
     assert carried(nets, limited, noon, "30d", {"a": ["a"], "b": ["a"]}) is not None
 
 
+def test_served_peers_of_an_overlap_without_counted_peers():
+    """OVERLAP-EST-12: a carried overlap whose block has no peers (a head made before) keeps its
+    peers as the counted ones, now in its block; one without a block serves what it has."""
+    entry = {"provider": "a", "kind": "residential"}
+    period = {"start": datetime(2026, 11, 5, tzinfo=UTC), "hours": 24}
+    period["end"] = period["start"] + DAY
+    row = {"provider": "b", "product_id": 2, "shared_ips": 1, "ips_ours": 4, "ips_theirs": 3}
+    block = {"exclusive_share": 0.75, "shared_share": 0.25, "ips": 4, "limited": []}
+    old = {"peers": [row], "counted": block}
+    products = {"residential": {"a": (1, 4), "b": (2, 3)}}
+    found = network_scores.served(Settings(), old, entry, period, products)
+    assert found["peers"] == [row] and found["counted"] == block | {"peers": [row]}
+    assert network_scores.served(Settings(), {"peers": []}, entry, period, products) == {
+        "peers": [],
+        "exclusive_share": None,
+        "shared_share": None,
+        "estimate": None,
+    }
+
+
 @pytest.mark.asyncio
 async def test_overlap_counts_the_ips_of_the_pool(database, tmp_path):
     """alpha and beta share 10 of their 100 IPs, gamma none; alpha's run crosses the 24h
@@ -229,21 +250,22 @@ async def test_overlap_counts_the_ips_of_the_pool(database, tmp_path):
     assert set(nets) == {"alpha", "beta", "gamma"}
     products = {p: n["product_id"] for p, n in nets.items()}
     day = nets["alpha"]["windows"]["24h"]["overlap"]
+    peers = [
+        {
+            "provider": "beta",
+            "product_id": products["beta"],
+            "shared_ips": 10,
+            "ips_ours": 100,
+            "ips_theirs": 100,
+        }
+    ]
     assert day == {
         "exclusive_share": pytest.approx(0.9),
         "shared_share": pytest.approx(0.1),
         "compared_products": 2,
-        "peers": [
-            {
-                "provider": "beta",
-                "product_id": products["beta"],
-                "shared_ips": 10,
-                "ips_ours": 100,
-                "ips_theirs": 100,
-            }
-        ],
+        "peers": peers,
         "as_of": payload["as_of"],
-        "counted": counted_block(pytest.approx(0.9), pytest.approx(0.1), 100, 90),
+        "counted": counted_block(pytest.approx(0.9), pytest.approx(0.1), 100, 90, peers),
         "estimate": None,
     }
     gamma_day = nets["gamma"]["windows"]["24h"]["overlap"]
