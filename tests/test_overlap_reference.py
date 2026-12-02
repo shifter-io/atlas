@@ -98,16 +98,52 @@ def test_age_never_raises_the_share_and_is_1_without_new_addresses():
     assert age([old, caught_old], "net-c", MEMBERS, MEMBERS)["age"] == 1.0
 
 
-def test_reference_gives_p24_plong_and_age_and_skips_small_networks_and_members():
+def test_reference_gives_p24_plong_age_1_and_pairs_and_skips_small_networks_and_members():
     values, rows, small = reference.reference(load(FIXTURES), MEMBERS)
+    pairs = {key: values[key].pop("pairs") for key in values}
     assert values == {
-        "net-c": {"p24": 0.375, "plong": 0.4, "age": round(15 / 19, 6)},
+        "net-c": {"p24": 0.375, "plong": 0.4, "age": 1.0},
         "net-d": {"p24": 0.1, "plong": 0.1, "age": 1.0},
     }
     assert small == ["net-e", "net-g"]
-    detail = {"u24": 8000, "v24": 3000, "u_long": 10000, "v_long": 4000, "u_old": 6000}
-    detail |= {"v_old": 2000, "u_new": 3500, "v_new": 500}
-    assert rows[0] == {"network": "net-c", **values["net-c"], **detail}
+    detail = {"u24": 8000, "v24": 3000, "u_long": 10000, "v_long": 4000}
+    diagnostics = {"age": round(15 / 19, 6), "u_old": 6000, "v_old": 2000}
+    diagnostics |= {"u_new": 3500, "v_new": 500}
+    assert rows[0] == {
+        "network": "net-c",
+        **values["net-c"],
+        "pairs": pairs["net-c"],
+        **detail,
+        "diagnostics": diagnostics,
+    }
+    # The early file: net-c 17,000, net-d 15,000, net-a 4,500, net-b 1,000 addresses. The days:
+    # net-c with net-a 1,000 of 4,000 and 2,300 on the 15th, with net-b 2,000 of 5,000 and 2,000
+    # on the 16th; net-d with net-a 1,000 of 5,000 and 2,300 on the 15th, none on the 16th.
+    expected = {
+        "net-c": {
+            "net-a": (0.125, 1000 / 2300 / 2, 3000 / 17000, 3000 / 4500),
+            "net-b": (0.2, 0.5, 1000 / 17000, 1.0),
+        },
+        "net-d": {"net-a": (0.1, 1000 / 2300 / 2, 1000 / 15000, 1000 / 4500)},
+    }
+    for network, members in expected.items():
+        assert pairs[network].keys() == members.keys()  # net-d shares nothing with net-b
+        for member, shares in members.items():
+            found = tuple(pairs[network][member][key] for key in estimate.PAIR_KEYS)
+            assert found == pytest.approx(shares, rel=1e-5)
+
+
+def test_the_pair_shares_of_the_operators_early_file():
+    """One network and one member of the operator's real early file (made-up ids), MIN_PAIR."""
+    early = read_combos(FIXTURES / "pairs" / "combos-early.csv")
+    shared, ours, theirs = reference.pair_shares(early, "net-a", "net-b")
+    assert (shared, round(ours, 4), round(theirs, 4)) == (1_321_815, 0.6404, 0.3984)
+    found = reference.pairs(Combos({"2026-11-15": early}, early, []), "net-a", frozenset({"net-b"}))
+    assert (found["net-b"]["ourslong"], found["net-b"]["theirslong"]) == (0.640376, 0.39844)
+    assert found["net-b"]["ours24"] == found["net-b"]["ourslong"]
+    small = [Row(frozenset({"net-a", "net-b"}), frozenset(), 999)]
+    assert reference.pairs(Combos({}, small, []), "net-a", frozenset({"net-b"})) == {}
+    assert reference._share(1e-9) == 1e-9  # six significant digits: never 0
 
 
 def test_reference_prints_the_rows_and_a_group_that_passes_the_check(capsys):
