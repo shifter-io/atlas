@@ -39,6 +39,16 @@ change: it is the one list of the URLs to check.
    page) for neutral wording: no network singled out, the operator of Atlas included; a ranking or
    scoring change described as a method change for every network with its reason; any before/after
    table listing all networks (AGENTS.md, Public repository rules).
+6. Check that the API gained or lost no key (API-KEYSETS-1). Capture the public answers into a
+   folder before the staging deploy and into a second folder after it, one JSON file per answer
+   under the same names in both (for example `overlap-7d.json`, `home-24h.json`,
+   `net-<slug>.json`), then run `python3 scripts/api_keysets.py <before folder> <after folder>`.
+   It exits 0 when no file has a difference; it prints each difference (a key added or removed,
+   a value changing type, a file in one folder only) and exits 1 otherwise. Its docstring gives
+   the rules: list items are compared by the union of their keys, event `values` per event kind,
+   and `null` or an empty list is no evidence either way. A difference the release means to make
+   is listed in `api/CHANGES.md`; any other blocks the deploy. Put its summary line in the deploy
+   request, with its `WARN` lines (a key now missing from some items of a list) if there are any.
 
 ## Right after the production deploy
 
