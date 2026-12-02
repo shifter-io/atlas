@@ -337,9 +337,18 @@ jobs:
           serial=0
           wait "$collecting"
           if [ "$(cat "$EV/serial-collect")" != 5 ]; then
+            # After a clean collection (exit 0), only the files that hold serial tests: importing
+            # every test module again took most of the set's time (CI-TIME-2). Otherwise, or
+            # when no file is read from it, the whole selection, which then reports the problem.
+            serial_files=()
+            if [ "$(cat "$EV/serial-collect")" = 0 ]; then
+              mapfile -t serial_files < <(sed -nE 's/^(tests\/[^:]+\.py)(::.*|: [0-9]+)$/\1/p' \
+                "$EV/serial-collect.log" | sort -u)
+            fi
+            [ "${#serial_files[@]}" -gt 0 ] || serial_files=("${selected[@]}")
             uv run --no-editable pytest -p no:cacheprovider -rs -p no:xdist -m serial \
               --cov=atlas --cov-branch --cov-append --cov-report= \
-              --junitxml="$EV/junit-serial.xml" --durations=25 "${selected[@]}" | tee -a "$EV/pytest.log" || serial=$?
+              --junitxml="$EV/junit-serial.xml" --durations=25 "${serial_files[@]}" | tee -a "$EV/pytest.log" || serial=$?
           fi
           # diff-cover reads the XML, coverage_gate.py the JSON.
           background coverage-xml uv run --no-editable coverage xml -q -o "$EV/coverage.xml"
