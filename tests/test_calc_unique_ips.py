@@ -13,7 +13,7 @@ from calculated_cases import lenient_policy
 from test_calc_fleet import fleet_history
 from test_calc_ipstate import observed as ipstate_observed
 from test_calc_ipstate import stored as ipstate_stored
-from test_calculated_hourly_reads import DAY, HOUR, PRODUCT_IPS, floor_hour
+from test_calculated_hourly_reads import DAY, PRODUCT_IPS, floor_hour
 from test_calculated_incremental import assert_equal
 
 from atlas.calculated import ipstate, unique_ips
@@ -67,22 +67,29 @@ COLUMNS = """SELECT column_name FROM information_schema.columns
 WHERE table_name='ip_enrichment' ORDER BY ordinal_position"""
 
 
-def month_first():
-    """The most recent 1st of a month at 06:00 UTC that is past: its midnight ends a month."""
-    now = datetime.now(UTC)
-    first = now.replace(day=1, hour=6, minute=0, second=0, microsecond=0)
-    return first if first <= now else (first - DAY).replace(day=1)
+# The builds' end (a whole hour; the builds run at its day's midnight) on fixed dates, never the
+# clock: a month's last day, its 1st at 06:00 (its first midnight closes the month), the 2nd at
+# 09:00 (the fixture's gamma saw no IP on the 1st: a month to date of 0), the 3rd, and a year's
+# end. Ahead of the database clock, as the calculator's 31-day collection of old runs reads it.
+ENDS = {
+    "last-day": datetime(2037, 2, 28, 12, tzinfo=UTC),
+    "1st": datetime(2037, 3, 1, 6, tzinfo=UTC),
+    "2nd": datetime(2037, 3, 2, 9, tzinfo=UTC),
+    "3rd": datetime(2037, 3, 3, 9, tzinfo=UTC),
+    "year-end": datetime(2036, 12, 31, 23, tzinfo=UTC),
+    "new-year": datetime(2037, 1, 1, 6, tzinfo=UTC),
+}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("at", ["now", "month"])
-async def test_the_stored_unique_ips_equal_the_observations(database, tmp_path, at):
+@pytest.mark.parametrize("end", list(ENDS.values()), ids=list(ENDS))
+async def test_the_stored_unique_ips_equal_the_observations(database, tmp_path, end):
     """The review's regression: production's cutoffs are a few minutes past the hour, so no
     rolling or month row was written and the hour rows started at the cutoff's minutes. The
     month to date comes from the IP state's month window (CALC-SCALE-3); at a month's first
-    midnight ("month") the close counts the month that ends there and the next build moves the
-    window to the new month, every vector still equal to the observations."""
-    end = floor_hour(datetime.now(UTC)) + HOUR if at == "now" else month_first()
+    midnight ("1st", "new-year") the close counts the month that ends there and the next build
+    moves the window to the new month, every vector still equal to the observations. Every
+    network has its month row, 0 when it saw no IP since the month began ("2nd")."""
     h = await fleet_history(database, tmp_path, end)
     midnight = end.replace(hour=0)
     # A test at 00:00 sees an IP new to its network: the day closed at midnight leaves it out.
@@ -109,9 +116,9 @@ async def test_the_stored_unique_ips_equal_the_observations(database, tmp_path, 
         (p, k, midnight - DAY): ips
         for (p, k, _), ips in observed(database, midnight - 30 * DAY, midnight).items()
     }
-    month = midnight - DAY
-    month = month.replace(day=1)
-    assert stored(database, "month") == observed(database, month, midnight)
+    month = (midnight - DAY).replace(day=1)
+    none = {(p, k, month): 0 for p, k, _ in rolling}
+    assert stored(database, "month") == none | observed(database, month, midnight)
     assert len(rolling) >= 3  # the fixture's networks
 
 
