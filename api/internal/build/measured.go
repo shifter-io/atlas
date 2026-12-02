@@ -283,10 +283,13 @@ func requestRate(m snap.Metrics) Num {
 	return m.SuccessRate
 }
 
-// overlapPeers maps the snapshot's 30d pair rows for one product into PoolOverlap entries.
+// overlapPeers maps the snapshot's 30d pair rows for one product into
+// PoolOverlap entries. A pair the product's own 30d window has a peer row for
+// reads that row (ownPeers), as /v1/overlap does; otherwise the pair's one row.
 func overlapPeers(s *snap.Snapshot, p *snap.Product, slugOf map[int]string, nameOf map[string]string) []model.PoolOverlap {
 	out := []model.PoolOverlap{}
 	id := int(p.ProductID.F())
+	own := ownPeers(p, "30d")
 	for _, r := range s.Overlap {
 		if r.Window != "30d" || r.Cohort != p.Cohort {
 			continue
@@ -306,9 +309,13 @@ func overlapPeers(s *snap.Snapshot, p *snap.Product, slugOf map[int]string, name
 		if !ok {
 			continue
 		}
+		shared := r.SharedIps
+		if row, ok := own[other]; ok {
+			shared, ours, theirs = row.SharedIps, row.IpsOurs, row.IpsTheirs
+		}
 		name := nameOf[slug]
-		out = append(out, model.PoolOverlap{Slug: slug, Name: model.S(name), SharedIps: r.SharedIps,
-			ShareOfOurs: r.SharedIps / ours, ShareOfTheirs: r.SharedIps / theirs, RequestsBothSides: nan})
+		out = append(out, model.PoolOverlap{Slug: slug, Name: model.S(name), SharedIps: shared,
+			ShareOfOurs: shared / ours, ShareOfTheirs: shared / theirs, RequestsBothSides: nan})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].SharedIps > out[j].SharedIps })
 	return out

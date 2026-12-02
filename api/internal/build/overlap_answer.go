@@ -206,22 +206,32 @@ func kindPairs(s *snap.Snapshot, byID map[int]*entry, kind, rangeID string) map[
 	return out
 }
 
-// ownPeerRows is each network's own peer rows in the range (a v4 window's
-// overlap.peers), by its product id and then the peer's, the first row per
-// peer. Empty for windows without peers.
+// ownPeerRows is each network's own peer rows in the range (ownPeers), by
+// its product id. Empty for windows without peers.
 func ownPeerRows(byID map[int]*entry, kind, rangeID string) map[int]map[int]snap.OverlapPeer {
 	out := map[int]map[int]snap.OverlapPeer{}
 	for id, e := range byID {
-		for _, p := range e.Snap[kind].Window(rangeID).Overlap.Peers {
-			if !p.ProductID.OK() {
-				continue
-			}
-			if out[id] == nil {
-				out[id] = map[int]snap.OverlapPeer{}
-			}
-			if _, dup := out[id][int(p.ProductID.F())]; !dup {
-				out[id][int(p.ProductID.F())] = p
-			}
+		if own := ownPeers(e.Snap[kind], rangeID); own != nil {
+			out[id] = own
+		}
+	}
+	return out
+}
+
+// ownPeers is a network's own peer rows of a window (a v4 window's
+// overlap.peers) by the peer's product id, the first row per peer; nil
+// without peers (older payloads, group windows).
+func ownPeers(sp *snap.Product, window string) map[int]snap.OverlapPeer {
+	var out map[int]snap.OverlapPeer
+	for _, p := range sp.Window(window).Overlap.Peers {
+		if !p.ProductID.OK() {
+			continue
+		}
+		if out == nil {
+			out = map[int]snap.OverlapPeer{}
+		}
+		if _, dup := out[int(p.ProductID.F())]; !dup {
+			out[int(p.ProductID.F())] = p
 		}
 	}
 	return out

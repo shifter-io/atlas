@@ -143,3 +143,29 @@ func collectKeys(path string, v any, keys map[string]bool) {
 		}
 	}
 }
+
+// The provider answer's overlap.overlaps (overlapPeers) reads each side's
+// own 30d row too: its own sharedIps and the shares /v1/overlap serves.
+// Without peers it keeps the pair's one row.
+func TestTheProviderOverlapsReadEachSidesOwnRow(t *testing.T) {
+	t.Parallel()
+	slugOf, nameOf := map[int]string{1: "wide", 2: "narrow"}, map[string]string{"wide": "Net wide", "narrow": "Net narrow"}
+	for _, first := range []int{1, 2} {
+		c := sidesContext(first, true)
+		served := byNetwork(OverlapFor(c, "residential", "30d"))
+		for _, e := range c.Entries {
+			got := overlapPeers(c.Snapshot, e.Snap["residential"], slugOf, nameOf)
+			want := served[e.P.Slug].Peers[0]
+			own := e.Snap["residential"].Window("30d").Overlap.Peers[0]
+			if len(got) != 1 || got[0].Slug != want.Slug || got[0].SharedIps != own.SharedIps ||
+				!near(got[0].ShareOfOurs, want.ShareOfOurs.F()) || !near(got[0].ShareOfTheirs, want.ShareOfTheirs.F()) {
+				t.Errorf("first %d %s: overlaps %+v, /v1/overlap %+v", first, e.P.Slug, got, want)
+			}
+		}
+	}
+	c := sidesContext(1, false)
+	got := overlapPeers(c.Snapshot, c.Entries[1].Snap["residential"], slugOf, nameOf)
+	if len(got) != 1 || got[0].SharedIps != 640 || !near(got[0].ShareOfOurs, 640.0/1608) || !near(got[0].ShareOfTheirs, 0.64) {
+		t.Errorf("mirrored narrow %+v", got)
+	}
+}
