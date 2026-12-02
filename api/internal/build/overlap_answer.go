@@ -159,13 +159,20 @@ type networkPairs struct {
 
 // kindPairs reads the snapshot's overlap rows of the range between two of
 // the kind's networks (byID: by product id), from both sides. A v4 build's
-// rows are its networks' windows[r].overlap.peers (store/network.go).
+// rows are its networks' windows[r].overlap.peers (store/network.go), one
+// per pair: each side then reads its own window's peer row (ownPeerRows),
+// so the two sides may carry different counts. Without one (older payloads,
+// group windows) both sides read the pair's one row, mirrored.
 func kindPairs(s *snap.Snapshot, byID map[int]*entry, kind, rangeID string) map[int]*networkPairs {
 	out := map[int]*networkPairs{}
 	if s == nil {
 		return out
 	}
+	own := ownPeerRows(byID, kind, rangeID)
 	side := func(id, other int, shared, ours, theirs Num) {
+		if p, ok := own[id][other]; ok {
+			shared, ours, theirs = p.SharedIps, p.IpsOurs, p.IpsTheirs
+		}
 		np := out[id]
 		if np == nil {
 			np = &networkPairs{ours: nan}
@@ -195,6 +202,37 @@ func kindPairs(s *snap.Snapshot, byID map[int]*entry, kind, rangeID string) map[
 			pi, pj := np.peers[i], np.peers[j]
 			return pi.SharedIps > pj.SharedIps || pi.SharedIps == pj.SharedIps && pi.Slug < pj.Slug
 		})
+	}
+	return out
+}
+
+// ownPeerRows is each network's own peer rows in the range (ownPeers), by
+// its product id. Empty for windows without peers.
+func ownPeerRows(byID map[int]*entry, kind, rangeID string) map[int]map[int]snap.OverlapPeer {
+	out := map[int]map[int]snap.OverlapPeer{}
+	for id, e := range byID {
+		if own := ownPeers(e.Snap[kind], rangeID); own != nil {
+			out[id] = own
+		}
+	}
+	return out
+}
+
+// ownPeers is a network's own peer rows of a window (a v4 window's
+// overlap.peers) by the peer's product id, the first row per peer; nil
+// without peers (older payloads, group windows).
+func ownPeers(sp *snap.Product, window string) map[int]snap.OverlapPeer {
+	var out map[int]snap.OverlapPeer
+	for _, p := range sp.Window(window).Overlap.Peers {
+		if !p.ProductID.OK() {
+			continue
+		}
+		if out == nil {
+			out = map[int]snap.OverlapPeer{}
+		}
+		if _, dup := out[int(p.ProductID.F())]; !dup {
+			out[int(p.ProductID.F())] = p
+		}
 	}
 	return out
 }
