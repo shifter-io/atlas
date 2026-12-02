@@ -3,9 +3,10 @@
 `atlas overlap reference` works out, for each normal network X of a group of networks that limit
 our account, the part of X's addresses no normal network saw (U) that a member caught too (V)
 during the group's early days, before the limit: `p24` = sum V / sum U over the per-day files,
-`plong` = V / U over the whole early period, and `age` 1.0 (the owner's decision of 2 Dec: the age
-factor from a recent range, comparing X's addresses first shown before the limit (old) with the
-newer ones, measured how long addresses last, so each row prints it under "diagnostics" only).
+`plong` = V / U over the whole early period, and `age` fixed at 1.0 (the owner's decision of
+2 Dec: no age correction). The measured age ratio, from a recent range comparing X's addresses
+first shown before the limit (old) with the newer ones, measures how long addresses last rather
+than the overlap, so each row prints it under "diagnostics" only and it is never stored.
 For each member L sharing at least MIN_PAIR addresses with X in the early file, X's entry gets
 `pairs[L]`: the share of X's addresses L also showed (ours) and of L's that X showed (theirs),
 the mean over the per-day files (`ours24`, `theirs24`) and over the early period (`ourslong`,
@@ -15,6 +16,11 @@ network and the group; with `--apply` it adds or replaces the group in `overlap_
 
 `atlas overlap backtest` pretends a normal network (the catcher) limits our account too and
 checks that its early part, with the age factor, still predicts the recent part.
+
+The release gate then runs `atlas overlap preview` (preview.py), whose checks follow the gate's
+rules: a served pair share may sit half an IP below its counted one, a carried 7d or 30d row is
+compared only with `--strict`, and the published share is checked against the served one only
+with the stored settings (a run with `--limits` or `--mode` is a what-if).
 
 Both read the CSV files of scripts/db/overlap-combos.sql from one folder: combos-day-<day>.csv
 (one per full early day), combos-early.csv and combos-recent.csv. Each row is a combination of
