@@ -30,7 +30,7 @@ is stored per kind and range (`/v1/overlap/<kind>/<range>`), precomputed with th
 | `networks[].slug`, `name` | The network. | catalog |
 | `networks[].poolIps` | The range's `uniqueIps` (`stats.<r>.uniqueIps`, the K8 hour formula), the pool every other answer shows; the observed pool for a window without the formula's figure (EXCLUSIVE-ESTIMATE-1, #1283). | `poolBasis` |
 | `networks[].poolBasis` | `unique_ips`: the range's `uniqueIps`. Without its formula figure: `overlap_ips_ours`, the pairs' `ips_ours`, or `window_unique_ips`, the window's measured `pool.unique_ips` for a network with no pair. Null when none is known. | |
-| `networks[].observedPoolIps` | The measured pool the shares were computed on: the pairs' `ips_ours`, or the window's measured `pool.unique_ips` for a network with no pair. Null when neither is known. | `windows[r].overlap.peers[].ips_ours`, `pool.unique_ips` |
+| `networks[].observedPoolIps` | The measured pool the shares were computed on: the pairs' `ips_ours`, or the window's measured `pool.unique_ips` for a network with no pair. Null when neither is known. Always this network's own counted pool, also beside a network that limits our account (below). | `windows[r].overlap.peers[].ips_ours`, `pool.unique_ips` |
 | `networks[].exclusiveShare`, `sharedShare` | Share of the pool seen in no other network of the kind, and in at least one. A network with no peers is 1 and 0. The counted share, or an estimate for a network whose range overlaps a period in which another network of its kind limited our account (OVERLAP-EST-1, below). | `windows[r].overlap.exclusive_share`, `shared_share` |
 | `networks[].exclusiveIps` | `poolIps × exclusiveShare`, rounded: the network's exit IPs no other network of the kind saw in the range, on the range's `uniqueIps` (the served share, counted or estimated, × the hour formula's pool; the overlap is counted per network, so the network's share scales the network's total). A network's 30d at the 2026-11-16 19:10 build: 29.8% of 6.91M = 2.06M. Null when either is unknown. | |
 | `networks[].observedExclusiveIps` | `observedPoolIps × exclusiveShare`, rounded: the measured pool × the served share, counted or estimated (the `exclusiveIps` served before #1283). Null when either is unknown. | |
@@ -38,19 +38,19 @@ is stored per kind and range (`/v1/overlap/<kind>/<range>`), precomputed with th
 | `networks[].label` | `fully_exclusive`, `mostly_exclusive`, `mixed` or `resale` (rule below). Null when a share is unknown. | |
 | `networks[].likelyUpstream` | `{slug, name, shareOfOurs}` of the network its pool sits mostly inside (rule below), or null. | |
 | `networks[].measurementState` | `{status, lastMeasuredAt, frozenSince, valuesAsOf}`, as `/v1/rankings` `networks[].measurementState`: `status` `frozen` or `stopped` marks a held network (CHART-HELD-1, "Held networks" below), and its `currentFields` (FREEZE-HELD-2) names the groups served from the current window. | `windows[r].standing` |
-| `networks[].peers[]` | Every network of the kind it shares exit IPs with in the range, most shared first (ties by slug): `slug`, `sharedIps`, `shareOfOurs` (measured shared ÷ `ips_ours`), `shareOfTheirs` (measured shared ÷ `ips_theirs`). `sharedIps` is on this network's pool: `shareOfOurs × poolIps`, rounded (#1283), so one pair's two rows can differ; the shares and the order are the measured pair's. | `windows[r].overlap.peers`, as the snapshot's overlap rows of the range |
+| `networks[].peers[]` | Every network of the kind it shares exit IPs with in the range, most shared first (ties by slug): `slug`, `sharedIps`, `shareOfOurs` (measured shared ÷ `ips_ours`), `shareOfTheirs` (measured shared ÷ `ips_theirs`). `sharedIps` is on this network's pool: `shareOfOurs × poolIps`, rounded (#1283), so one pair's two rows can differ. Each side reads its own row. The shares are the counted ones, except for a pair with a network that limits our account ("Pairs with a network that limits our account", below): there each share is the larger of the counted share and the share measured in that network's normal days, and each side's `sharedIps` is on its own pool. | `windows[r].overlap.peers`, as the snapshot's overlap rows of the range |
 | `market.networks` | How many networks are in `networks[]`. | |
 | `market.sumOfPools` | Σ `poolIps`. | |
 | `market.observedSumOfPools` | Σ `observedPoolIps`. The market's other counts are the measured ones × `sumOfPools ÷ observedSumOfPools` (#1283). | |
-| `market.sharedIps` | The measured shared IPs of every pair, each pair once, × `sumOfPools ÷ observedSumOfPools`, rounded. | |
-| `market.distinctIps` | The distinct IPs across the kind's networks in the range, each IP once however many networks saw it: the unique IPs of the kind's fleet entry (cohort `*:<kind>`, CALC-PAGE-INPUTS-1), which the calculator counts as `count(DISTINCT ip_id)` over the kind's runs in the window, for 24h, 7d and 30d, × `sumOfPools ÷ observedSumOfPools`, rounded (#1283). Null with `insufficient_data` when the snapshot publishes no such entry; never `sumOfPools − sharedIps`, which counts an IP of k networks k(k−1)/2 times (OVERLAP-DISTINCT-2). | `fleet[]` row `*:<kind>`, `unique_ips` |
+| `market.sharedIps` | The shared IPs of every pair, each pair once, on its larger side (the larger of its two rows' shared counts on their own counted pools, OVERLAP-EST-11), × `sumOfPools ÷ observedSumOfPools`, rounded. With the served pair rows below, it is on those rows. | |
+| `market.distinctIps` | The distinct IPs across the kind's networks in the range, each IP once however many networks saw it: the unique IPs of the kind's fleet entry (cohort `*:<kind>`, CALC-PAGE-INPUTS-1), which the calculator counts as `count(DISTINCT ip_id)` over the kind's runs in the window, for 24h, 7d and 30d, × `sumOfPools ÷ observedSumOfPools`, rounded (#1283). Null with `insufficient_data` when the snapshot publishes no such entry; never `sumOfPools − sharedIps`, which counts an IP of k networks k(k−1)/2 times (OVERLAP-DISTINCT-2). Always counted, also beside a network that limits our account: an address seen by several networks cannot be rebuilt from pairs. | `fleet[]` row `*:<kind>`, `unique_ips` |
 | `market.basis` | `kind_fleet`: `distinctIps` is the kind's fleet entry. Null with `distinctIps`. | |
-| `market.duplicatedShare` | `1 − distinctIps / sumOfPools` (at least 0), on the measured counts (the kind fleet's unique IPs ÷ `observedSumOfPools`), unchanged by #1283; null with `insufficient_data` with no pool or no `distinctIps`. | |
+| `market.duplicatedShare` | `1 − distinctIps / sumOfPools` (at least 0), on the measured counts (the kind fleet's unique IPs ÷ `observedSumOfPools`), unchanged by #1283 and always counted, as `distinctIps`; null with `insufficient_data` with no pool or no `distinctIps`. | |
 | `market.likelyResellers` | The slugs of the networks with a `likelyUpstream`, the largest `shareOfOurs` first. | |
 | `na`, `naReason`, `naReasons` | The market's nulls with their reason; each `networks[]` row carries its own, with `peers` when empty. Every range's pairs are computed (24h every build, 7d and 30d once a UTC day). A network with no run in the range has `no_run_in_window`, every other null `insufficient_data`; `likelyUpstream` is null by contract (`answers/README.md`, "Missing data"). | |
 
 Every figure of a body is on one basis: this kind's and this range's pools and pairs. The shares are
-the measured ones; the IP counts are on the range's `uniqueIps` (#1283). It
+the measured ones (but for the two exceptions below); the IP counts are on the range's `uniqueIps` (#1283). It
 never mixes 24h pools with 30d pairs, the defect of the dataset's `totals.distinctIpsAcrossFleet`
 (OVL-7).
 
@@ -60,8 +60,27 @@ repeating set of addresses), `exclusiveShare`, `sharedShare`, `exclusiveIps`,
 `observedExclusiveIps`, `exclusiveScore` and `label` are on the estimated share
 (`FIELDS.md`, "Exclusive score"). The part the limited network caught in its normal days is carried
 as it was measured, with no correction for the network's newer addresses. No field marks a value
-as an estimate; only these docs explain it. The pairs (`peers`), `likelyUpstream`, `observedPoolIps`,
-`poolIps` and every `market` figure stay counted.
+as an estimate; only these docs explain it. `observedPoolIps`, `poolIps` and the market's
+`sumOfPools`, `distinctIps` and `duplicatedShare` stay counted; the pair rows follow the next rule.
+
+### Pairs with a network that limits our account
+
+The second exception, in the same fields and shape (OVERLAP-EST-10 to OVERLAP-EST-13): a network
+that limits our account shows us only a small repeating set of addresses, so its counted overlap
+with any other network of its kind is too small. For a pair with such a network, in a range that
+overlaps a period in which it limited our account, each share of the pair's rows (`shareOfOurs`
+and `shareOfTheirs`, on both sides) is the larger of the counted share and the share measured in
+that network's normal days, so it is never below today's count. Each side's `sharedIps` stays on
+its own pool (`shareOfOurs × poolIps`, rounded), so the two rows of the pair still differ when the
+pools do, and the peers are ordered on these served rows. A pair with no counted row is added the
+same way; a pair of two networks that both limit our account stays counted. `observedPoolIps` stays
+each network's own counted pool. `market.sharedIps` counts each pair once, on its larger side, on
+these rows. `market.distinctIps` and `duplicatedShare` stay counted: an address seen by several
+networks cannot be rebuilt from pairs. `likelyUpstream` keeps its rule unchanged (the owner's
+decision of 2026-12-02): it reads the first served row as below. No field marks a value as served
+this way; only these docs explain it. The database setting `overlap_estimate` (`estimated` or
+`counted`) switches these rows together with the estimated shares; in `counted`, every row is the
+counted one.
 
 ## The rules (the old site's)
 
@@ -104,7 +123,9 @@ const likelyUpstream =
 So a network's `likelyUpstream` is its first peer when more than 45% of its pool is in that
 network and that share is more than 3 times the other's share inside it, that is, the other pool
 is more than 3 times larger. Peers are most shared first, which for one network is also most of
-its pool first. `market.likelyResellers` are the networks with one.
+its pool first. `market.likelyResellers` are the networks with one. The rule is the same for
+every network and reads the served rows (`peers`), so beside a network that limits our account it
+reads that pair's served shares (the owner's decision of 2026-12-02).
 
 The `label` and the upstream are separate rules, as on the old site: a network can be
 `resale` with no `likelyUpstream` (its shared part spread over several networks), and the other
