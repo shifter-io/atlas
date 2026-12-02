@@ -1,0 +1,140 @@
+package build
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/shifter-io/atlas/api/internal/snap"
+)
+
+// sidesWindow is a 30d window of a v4 network with the hour formula's
+// unique IPs at twice its observed pool and its own peer rows.
+func sidesWindow(pool float64, peers ...snap.OverlapPeer) map[string]snap.Window {
+	w := estWindow(0.5, 0.5, pool, 2*pool)
+	w.Overlap.Peers = peers
+	return map[string]snap.Window{"30d": w}
+}
+
+func sidesPeer(id int, shared, ours, theirs float64) snap.OverlapPeer {
+	return snap.OverlapPeer{Provider: "p", ProductID: Num(id), SharedIps: Num(shared), IpsOurs: Num(ours), IpsTheirs: Num(theirs)}
+}
+
+// sidesContext: "wide" (product 1) and "narrow" (product 2) whose rows
+// differ: wide's row counts 640 shared of its 1000 against 1608 of
+// narrow's; narrow's counts 160 of its 402 against 250 of wide's. The
+// snapshot's one row for the pair is the side named by first (store/network.go
+// keeps the first network's). withPeers false: the windows carry no peers.
+func sidesContext(first int, withPeers bool) *Context {
+	wide, narrow := sidesPeer(2, 640, 1000, 1608), sidesPeer(1, 160, 402, 250)
+	row := ovRow("30d", 1, 2, 640, 1000, 1608)
+	if first == 2 {
+		row = ovRow("30d", 2, 1, 160, 402, 250)
+	}
+	ww, nw := sidesWindow(1000, wide), sidesWindow(402, narrow)
+	if !withPeers {
+		ww, nw = sidesWindow(1000), sidesWindow(402)
+	}
+	return &Context{GeneratedAt: "now", Entries: []*entry{ovEntry("wide", 1, ww), ovEntry("narrow", 2, nw)},
+		Snapshot: &snap.Snapshot{Overlap: []snap.OverlapRow{row}}}
+}
+
+// Each side of a pair reads its own row: its pool, its shares the right way
+// round, none above 1, whichever side's row the snapshot kept.
+func TestEachSideOfAPairReadsItsOwnRow(t *testing.T) {
+	t.Parallel()
+	for _, first := range []int{1, 2} {
+		n := byNetwork(OverlapFor(sidesContext(first, true), "residential", "30d"))
+		wide, narrow := n["wide"], n["narrow"]
+		if wide.ObservedPoolIps != 1000 || narrow.ObservedPoolIps != 402 {
+			t.Errorf("first %d: observed pools %v and %v", first, wide.ObservedPoolIps, narrow.ObservedPoolIps)
+		}
+		if len(wide.Peers) != 1 || len(narrow.Peers) != 1 {
+			t.Fatalf("first %d: peers %+v and %+v", first, wide.Peers, narrow.Peers)
+		}
+		wp, np := wide.Peers[0], narrow.Peers[0]
+		if wp.Slug != "narrow" || !near(wp.ShareOfOurs, 0.64) || !near(wp.ShareOfTheirs, 640.0/1608) || wp.SharedIps != 1280 {
+			t.Errorf("first %d: wide's peer %+v", first, wp)
+		}
+		if np.Slug != "wide" || !near(np.ShareOfOurs, 160.0/402) || !near(np.ShareOfTheirs, 0.64) || np.SharedIps != 320 {
+			t.Errorf("first %d: narrow's peer %+v", first, np)
+		}
+		if math.Round(wp.ShareOfTheirs.F()*1000) != 398 || math.Round(np.ShareOfOurs.F()*1000) != 398 {
+			t.Errorf("first %d: shares %v and %v, want 0.398", first, wp.ShareOfTheirs, np.ShareOfOurs)
+		}
+		for _, p := range []OverlapPeer{wp, np} {
+			if p.ShareOfOurs > 1 || p.ShareOfTheirs > 1 {
+				t.Errorf("first %d: a share above 1 in %+v", first, p)
+			}
+		}
+	}
+}
+
+// The market counts the pair once, at the larger side's 640, scaled by
+// sumOfPools ÷ observedSumOfPools (2) as before.
+func TestTheMarketCountsAnAsymmetricPairOnce(t *testing.T) {
+	t.Parallel()
+	for _, first := range []int{1, 2} {
+		m := OverlapFor(sidesContext(first, true), "residential", "30d").Market
+		if m.ObservedSumOfPools != 1402 || m.SumOfPools != 2804 || m.SharedIps != 1280 {
+			t.Errorf("first %d: market %+v", first, m)
+		}
+	}
+}
+
+// Windows without peers (older payloads, group windows) keep the mirrored
+// pair: both sides read the snapshot's one row.
+func TestWindowsWithoutPeersMirrorTheOneRow(t *testing.T) {
+	t.Parallel()
+	n := byNetwork(OverlapFor(sidesContext(1, false), "residential", "30d"))
+	wide, narrow := n["wide"], n["narrow"]
+	if wide.ObservedPoolIps != 1000 || narrow.ObservedPoolIps != 1608 || len(narrow.Peers) != 1 ||
+		!near(narrow.Peers[0].ShareOfOurs, 640.0/1608) || !near(narrow.Peers[0].ShareOfTheirs, 0.64) {
+		t.Errorf("wide %+v, narrow %+v", wide, narrow)
+	}
+}
+
+// The asymmetric rows change values only: the answer's key set is the
+// mirrored one's.
+func TestAsymmetricRowsKeepTheKeySet(t *testing.T) {
+	t.Parallel()
+	keysOf := func(c *Context) []string {
+		ans := OverlapFor(c, "residential", "30d")
+		if err := ans.listNA(); err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(ans)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		collectKeys("", doc, keys)
+		return slices.Sorted(maps.Keys(keys))
+	}
+	own, mirrored := keysOf(sidesContext(1, true)), keysOf(sidesContext(1, false))
+	if fmt.Sprint(own) != fmt.Sprint(mirrored) {
+		t.Errorf("keys %v, mirrored %v", own, mirrored)
+	}
+}
+
+// collectKeys adds every object key path under v to keys (arrays as []).
+func collectKeys(path string, v any, keys map[string]bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			keys[path+"."+k] = true
+			collectKeys(path+"."+k, e, keys)
+		}
+	case []any:
+		for _, e := range x {
+			collectKeys(path+"[]", e, keys)
+		}
+	}
+}

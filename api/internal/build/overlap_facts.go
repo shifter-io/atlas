@@ -112,7 +112,8 @@ func LikelyUpstream(peers []OverlapPeer) *OverlapUpstream {
 func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
 	m := OverlapMarket{Networks: len(nets), LikelyResellers: []string{}}
 	var sum, observed, shared float64
-	pairs := map[[2]string]bool{}
+	pairs := map[[2]string]int{}
+	pairShared := []float64{}
 	resellers := []*OverlapNetwork{}
 	for i := range nets {
 		n := &nets[i]
@@ -123,15 +124,14 @@ func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
 			observed += n.ObservedPoolIps.F()
 		}
 		for _, p := range n.Peers {
-			k := [2]string{min(n.Slug, p.Slug), max(n.Slug, p.Slug)}
-			if !pairs[k] && p.observed.OK() {
-				pairs[k] = true
-				shared += p.observed.F()
-			}
+			countPair(pairs, &pairShared, [2]string{min(n.Slug, p.Slug), max(n.Slug, p.Slug)}, p.observed)
 		}
 		if n.LikelyUpstream != nil {
 			resellers = append(resellers, n)
 		}
+	}
+	for _, v := range pairShared {
+		shared += v
 	}
 	sort.SliceStable(resellers, func(i, j int) bool {
 		return resellers[i].LikelyUpstream.ShareOfOurs > resellers[j].LikelyUpstream.ShareOfOurs
@@ -152,6 +152,22 @@ func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
 		m.DuplicatedShare = Num(math.Max(0, 1-fleetDistinct.F()/observed))
 	}
 	return m
+}
+
+// countPair counts a pair's measured shared IPs once, in the order pairs are
+// first seen (index in pairs, value in shared): the larger of its two sides'
+// counts, the same number when the sides are symmetric. Unknown counts are
+// skipped.
+func countPair(pairs map[[2]string]int, shared *[]float64, k [2]string, v Num) {
+	if !v.OK() {
+		return
+	}
+	if i, ok := pairs[k]; ok {
+		(*shared)[i] = max((*shared)[i], v.F())
+		return
+	}
+	pairs[k] = len(*shared)
+	*shared = append(*shared, v.F())
 }
 
 // kindFleetDistinct is the unique IPs of the kind's fleet entry (cohort
