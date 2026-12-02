@@ -58,8 +58,8 @@ estimated. The rule: the share of the network's addresses no normal network saw,
 times one minus the part the limited network caught of the network's addresses
 in its normal days, at most the share no network at all saw. That part is
 carried as it was measured, with no correction for the network's newer
-addresses (the setting keeps an age factor, set to 1). The pair rows (`peers`), `likelyUpstream`,
-`observedPoolIps`, the pools and the market totals stay counted, and
+addresses (the setting keeps an age factor, set to 1). `observedPoolIps`, the
+pools and the market's `distinctIps` and `duplicatedShare` stay counted, and
 `observedExclusiveIps` is `observedPoolIps ×` the served share, so it is
 estimated with it. The fields, their shape and the methodology id are
 unchanged, and no field marks a value as an estimate: it is explained only in
@@ -67,4 +67,11 @@ these docs; the snapshot keeps the counted figures beside the estimate, and they
 are not served (the database setting `overlap_estimate`, `estimated` or
 `counted`, chooses which the build serves; the methodology page, "Network
 scores, ranks and overlap", gives the check for a limited network).
+
+The pair rows follow the same normal-days rule (OVERLAP-EST-13): for a pair with
+a network that limits our account, each share of `peers` is the larger of the
+counted share and the share measured in that network's normal days, each side's
+`sharedIps` on its own pool, `market.sharedIps` counts each pair once on its
+larger side, and `likelyUpstream` keeps its rule on these rows
+(`answers/overlap.md`, "Pairs with a network that limits our account").
 
