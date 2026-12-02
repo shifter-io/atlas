@@ -6,9 +6,9 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from psycopg.types.json import Jsonb
 from calculated_cases import lenient_policy
 from calculated_network_scores_cases import place, run
+from psycopg.types.json import Jsonb
 from test_calc_network_overlap import addresses
 from test_calculated_hourly_reads import HOUR, PRODUCT_IPS, History, floor_hour
 
