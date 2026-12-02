@@ -3,12 +3,18 @@ of the two is limited in the window, the share of the network's IPs the peer als
 of the peer's IPs the network saw (theirs), as published, as counted and as
 estimate.serve_pairs serves them.
 
-The checks, each a failed line in the preview: counted equals published under the shares' rule
-(exactly when the head keeps its counted peer rows in `overlap.counted.peers`); every served
-share is in [0, 1] and not below its counted value; one side's served ours is the other side's
-served theirs, within what rounding the rows to whole IPs allows; a limited network's served
-ips_ours is its counted pool.
-"""
+The checks, each a failed line in the preview, with the release gate's rules (OVERLAP-EST-15):
+
+- counted equals published under the shares' rule (exactly when the head keeps its counted peer
+  rows in `overlap.counted.peers`), except in a carried window (a 7d or 30d overlap counted
+  before the head, preview.py): its rows are compared only with `--strict`;
+- every served share is in [0, 1] and not below its counted value by more than half an IP of the
+  row's pool (ips_ours for ours, ips_theirs for theirs): a served theirs is
+  shared / round(shared / theirs), which rounding the peer's pool to whole IPs moves by at most
+  0.5 * theirs / ips_theirs;
+- one side's served ours is the other side's served theirs, within what rounding the rows to
+  whole IPs allows;
+- a limited network's served ips_ours is its counted pool."""
 
 from __future__ import annotations
 
@@ -62,16 +68,23 @@ def _row(w, peer: str, published, counted, served) -> dict:
     return found
 
 
-def _problems(row: dict, tolerance: float, pool: int | None) -> list[str]:
+def half_ip(ips: int | None) -> float:
+    """The share half an IP of a pool of ips is, plus the float noise; EXACT without a pool."""
+    return (0.5 / ips if ips else 0.0) + EXACT
+
+
+def _problems(row: dict, tolerance: float | None, pool: int | None) -> list[str]:
+    """The failed checks of one pair row; tolerance None (a carried window) skips counted
+    against published."""
     where = f"{row['provider']} toward {row['peer']} {row['kind']} {row['range']}"
     found = []
     for side in ("ours", "theirs"):
         published, counted, served = (row[f"{side}_{stage}"] for stage in STAGES)
-        if abs(counted - published) > tolerance:
+        if tolerance is not None and abs(counted - published) > tolerance:
             found.append(f"{where}: {side} counted {counted} but published {published}")
         if not 0 <= served <= 1:
             found.append(f"{where}: {side} served {served} is not in [0, 1]")
-        if served < counted - EXACT:
+        if counted - served > half_ip(row[f"ips_{side}"]):
             found.append(f"{where}: {side} served {served} is below counted {counted}")
     if pool is not None and row["ips_ours"] not in (None, pool):
         found.append(f"{where}: ips_ours {row['ips_ours']} is not the counted pool {pool}")
@@ -90,7 +103,9 @@ def window_rows(w, combos: Counter, order, settings, tolerance) -> tuple[list[di
     )
     block = w.overlap.get("counted") or {}
     published = block.get("peers") if block.get("peers") is not None else w.overlap.get("peers")
-    exact = block.get("peers") is not None
+    allowed = tolerance(w)
+    if allowed is not None and block.get("peers") is not None:
+        allowed = EXACT
     rows, problems = [], []
     by = [{r["provider"]: r for r in found or ()} for found in (published, counted, served)]
     for peer in order:
@@ -100,7 +115,7 @@ def window_rows(w, combos: Counter, order, settings, tolerance) -> tuple[list[di
             continue
         rows.append(_row(w, peer, *(rows_by.get(peer) for rows_by in by)))
         pool = ips if w.provider in limits else None
-        problems += _problems(rows[-1], EXACT if exact else tolerance(w), pool)
+        problems += _problems(rows[-1], allowed, pool)
     return rows, problems
 
 
@@ -113,7 +128,7 @@ def symmetry(rows: list[dict]) -> list[str]:
         other = by.get((kind, label, peer, provider))
         if other is None or not row["ips_ours"] or not other["ips_theirs"]:
             continue
-        allowed = 0.5 / row["ips_ours"] + 0.5 / other["ips_theirs"] + EXACT
+        allowed = half_ip(row["ips_ours"]) + half_ip(other["ips_theirs"])
         if abs(row["ours_served"] - other["theirs_served"]) > allowed:
             problems.append(
                 f"{provider} toward {peer} {kind} {label}: served ours {row['ours_served']} but "
@@ -123,7 +138,8 @@ def symmetry(rows: list[dict]) -> list[str]:
 
 
 def compare(windows, combos: dict, settings, tolerance: Callable) -> tuple[list[dict], list[str]]:
-    """(the pair rows, the failed checks) of windows against combos {(hours, kind): Counter}."""
+    """(the pair rows, the failed checks) of windows against combos {(hours, kind): Counter};
+    tolerance(window) is counted's allowed difference from published, None to skip it."""
     rows, problems = [], []
     for w in windows:
         order = [v.provider for v in windows if (v.hours, v.kind) == (w.hours, w.kind)]

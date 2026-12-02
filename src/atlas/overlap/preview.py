@@ -11,12 +11,25 @@ figure and are left out. Each vector is then the set of networks of one kind tha
 estimate.py's `tally`, `outside` and `serve` give the counted and served shares, so the preview and
 the build share one counting and one rule.
 
-The checks (exit 1 when one fails): the state's as_of must be the head's (run it between
-builds), else nothing is compared; the counted share must equal the published one, the head's
-`counted` block when it has one, within 0.001 for 24 hours and 0.01 for longer ranges, which the
-build carries from the day's first build; one counted in a `counted` block at the head's own
-as_of (not carried) must match exactly. Each pair of a network and a network limited in the
-range adds a pair row and its checks (pairs.py).
+The checks (exit 1 when one fails), the release gate's rules (OVERLAP-EST-15): the state's as_of
+must be the head's (run it between builds), else nothing is compared. Then, per network window:
+
+- Carried rows. A 7d or 30d overlap is counted once a UTC day and carried by the builds after
+  it; one whose `as_of` is before the head's is reported "carried since <as_of>" and its counted
+  and published shares are not compared, since the preview counts the head's newer IPs.
+  `--strict` compares them too (within the range's tolerance below), for a run right after a
+  recount. The report says how many rows were compared and how many were carried.
+- Counted. The preview's count must equal the head's `counted` block when it has one, else its
+  published share: exactly for a block counted at the head's own as_of, else within 0.001 for
+  24 hours and 0.01 for longer ranges.
+- Served (estimated mode). With a `counted` block, the published share must also equal the
+  preview's served share, within the same difference, when the settings in force are the stored
+  ones (mode and groups as parsed). With `--limits` or `--mode` giving other settings the run is
+  a what-if: the served shares are shown, not checked, and the report's header says which.
+
+Each pair of a network and a network limited in the range adds a pair row and its checks
+(pairs.py), carried by the same rule; a served share may sit below its counted one by half an
+IP of the row's pool.
 """
 
 from __future__ import annotations
@@ -72,6 +85,7 @@ COLUMNS = (
     ("V", "outside_normal_limited"),
     ("factor", "factor"),
     ("groups", "groups"),
+    ("carried since", "carried"),
 )
 
 
@@ -167,6 +181,16 @@ def counted_block(counter: Counter, limited: set[str]) -> dict:
     }
 
 
+@dataclass(frozen=True)
+class Gate:
+    """What the checks compare (module docstring): the head's as_of; strict compares carried rows
+    too; served compares the published share with the served one (the stored settings in force)."""
+
+    as_of: datetime
+    strict: bool = False
+    served: bool = True
+
+
 def network_row(w: Window, counter: Counter, settings: estimate.Settings) -> dict:
     """One network and range: published, counted and served shares and exclusive IPs."""
     limited = estimate.limited(settings, w.kind, w.since, w.until)
@@ -198,22 +222,49 @@ def range_tolerance(w: Window) -> float:
     return DAY_TOLERANCE if w.hours <= 24 else LONG_TOLERANCE
 
 
-def problem(row: dict, w: Window, as_of: datetime) -> str | None:
-    """Why the counted share differs from the published one, or None (module docstring)."""
-    block = w.overlap.get("counted")
-    reference = (block or w.overlap).get("exclusive_share")
+def carried_since(w: Window, as_of: datetime) -> str | None:
+    """The overlap's as_of when the window is counted once a UTC day (above 24 hours) and was
+    counted before the head, else None."""
     counted_at = w.overlap.get("as_of")
-    fresh = block is not None and counted_at and datetime.fromisoformat(counted_at) == as_of
-    tolerance = EXACT if fresh else range_tolerance(w)
-    counted = row["counted"]
-    if reference is None and counted is None:
+    if w.hours <= 24 or not counted_at or datetime.fromisoformat(counted_at) >= as_of:
         return None
-    if reference is not None and counted is not None and abs(reference - counted) <= tolerance:
+    return counted_at
+
+
+def tolerance(w: Window, gate: Gate) -> float | None:
+    """The allowed difference of the window's shares; None for a carried one (not compared)."""
+    if carried_since(w, gate.as_of) and not gate.strict:
         return None
-    return (
-        f"{w.provider} {w.kind} {w.label}: counted {counted} but published {reference} "
-        f"(allowed difference {tolerance})"
-    )
+    counted_at = w.overlap.get("as_of")
+    fresh = counted_at and datetime.fromisoformat(counted_at) == gate.as_of
+    return EXACT if fresh and w.overlap.get("counted") is not None else range_tolerance(w)
+
+
+def _differs(where: str, value: tuple, reference: tuple, allowed: float) -> list[str]:
+    """[the failed line] when value and reference, each (name, share), differ by more than
+    allowed; two missing shares agree."""
+    (name, share), (head, expected) = value, reference
+    if expected is None and share is None:
+        return []
+    if expected is not None and share is not None and abs(expected - share) <= allowed:
+        return []
+    return [f"{where}: {name} {share} but {head} {expected} (allowed difference {allowed})"]
+
+
+def window_problems(row: dict, w: Window, gate: Gate) -> list[str]:
+    """Why the counted or served share differs from the head's (module docstring)."""
+    allowed = tolerance(w, gate)
+    if allowed is None:
+        return []
+    block, where = w.overlap.get("counted"), f"{w.provider} {w.kind} {w.label}"
+    published = ("published", w.overlap.get("exclusive_share"))
+    counted = ("counted", row["counted"])
+    if block is None:
+        return _differs(where, counted, published, allowed)
+    found = _differs(where, counted, ("head counted", block.get("exclusive_share")), allowed)
+    if gate.served:
+        found += _differs(where, ("served", row["served"]), published, allowed)
+    return found
 
 
 def rank(rows: list[dict], key: str, into: str) -> None:
@@ -229,9 +280,9 @@ def rank(rows: list[dict], key: str, into: str) -> None:
         row[into] = None if value is None else 1 + sum(v > value for v in others)
 
 
-def compare(windows, vectors, scope_of, settings, as_of) -> tuple[list[dict], list[str], list]:
+def compare(windows, vectors, scope_of, settings, gate: Gate) -> tuple[list[dict], list[str], list]:
     """(the rows, the failed checks, the pair rows) of windows against vectors
-    {hours: [(scopes, IPs)]}."""
+    {hours: [(scopes, IPs)]}; each row and pair row names the as_of it was carried since."""
     tallies, combos = {}, {}
     for hours in {w.hours for w in windows}:
         members = {(w.provider, w.kind) for w in windows if w.hours == hours}
@@ -242,19 +293,27 @@ def compare(windows, vectors, scope_of, settings, as_of) -> tuple[list[dict], li
     for w in windows:
         counter = tallies[w.hours].get(w.kind, {}).get(w.provider, Counter())
         rows.append(network_row(w, counter, settings))
-        if found := problem(rows[-1], w, as_of):
-            problems.append(found)
+        rows[-1]["carried"] = carried_since(w, gate.as_of)
+        problems += window_problems(rows[-1], w, gate)
     rank(rows, "exclusive_ips_published", "rank_before")
     rank(rows, "exclusive_ips_served", "rank_after")
-    pair_rows, pair_problems = pairs.compare(windows, combos, settings, range_tolerance)
+
+    def pair_tolerance(w: Window) -> float | None:
+        return None if tolerance(w, gate) is None else range_tolerance(w)
+
+    pair_rows, pair_problems = pairs.compare(windows, combos, settings, pair_tolerance)
+    since = {(w.provider, w.kind, w.label): carried_since(w, gate.as_of) for w in windows}
+    for row in pair_rows:
+        row["carried"] = since[row["provider"], row["kind"], row["range"]]
     return rows, problems + pair_problems, pair_rows
 
 
-def chosen(conn, limits: Path | None, mode: str | None) -> estimate.Settings:
-    """The stored settings, with the limits file's groups and the mode given instead."""
+def chosen(conn, limits: Path | None, mode: str | None) -> tuple[estimate.Settings, bool]:
+    """(the stored settings, with the limits file's groups and the mode given instead, whether
+    they are the stored ones: mode and groups as parsed)."""
     stored = estimate.read(conn)
     if limits is None and mode is None:
-        return stored
+        return stored, True
     groups = stored.groups
     if limits is not None:
         try:
@@ -263,11 +322,13 @@ def chosen(conn, limits: Path | None, mode: str | None) -> estimate.Settings:
             failure = f"cannot read {limits.name}: {type(exc).__name__}"
             raise estimate.LimitsError(failure) from None
         groups = estimate.check(document)
-    return estimate.Settings(mode=mode or stored.mode, groups=tuple(groups))
+    settings = estimate.Settings(mode=mode or stored.mode, groups=tuple(groups))
+    return settings, (settings.mode, settings.groups) == (stored.mode, stored.groups)
 
 
-def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
-    """The report: settings, as_of, rows and failed checks ("problems"), read-only."""
+def preview(conn, settings: estimate.Settings, kind=None, strict=False, served=True) -> dict:
+    """The report: settings, as_of, rows and failed checks ("problems"), read-only; strict and
+    served as Gate's."""
     began, cursor = time.monotonic(), conn.cursor(row_factory=tuple_row)
     try:
         head = cursor.execute(HEAD).fetchone()
@@ -280,7 +341,7 @@ def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
     as_of, config = datetime.fromisoformat(head[0]), head[1]
     report = {"as_of": as_of.isoformat(), "mode": settings.mode, "problem": settings.problem}
     report |= {"groups": [g["id"] for g in settings.groups], "rows": [], "pairs": []}
-    report["vector_rows"] = 0
+    report |= {"vector_rows": 0, "strict": strict, "served_checked": served}
     state = cursor.execute(STATE).fetchone()
     if state is None or state[0] != as_of:
         at = state and state[0].isoformat()
@@ -297,8 +358,11 @@ def preview(conn, settings: estimate.Settings, kind: str | None = None) -> dict:
     for hours, scopes, ips in cursor.execute(VECTORS, (list(HOURS),)):
         vectors[hours].append((scopes, ips))
     report["vector_rows"] = sum(len(v) for v in vectors.values())
-    found = compare(windows, vectors, scope_of, settings, as_of)
+    found = compare(windows, vectors, scope_of, settings, Gate(as_of, strict, served))
     report["rows"], report["problems"], report["pairs"] = found
+    rows = found[0] + found[2]
+    report["carried"] = sum(row["carried"] is not None for row in rows)
+    report["compared"] = len(rows) - (0 if strict else report["carried"])
     report["seconds"] = round(time.monotonic() - began, 3)
     return report
 
@@ -316,11 +380,22 @@ def table(rows: list[dict], columns) -> list[str]:
     return lines + ["| " + " | ".join(cell(r[key]) for _, key in columns) + " |" for r in rows]
 
 
+def checks_line(report: dict) -> str:
+    """Which checks ran: the served one (stored settings or a what-if) and the carried rows."""
+    if report.get("served_checked", True):
+        found = "Stored settings: published vs served checked"
+    else:
+        found = "What-if: published vs served shown only"
+    found += f"; compared {report.get('compared', 0)} rows, {report.get('carried', 0)} carried"
+    return found + (" (compared too: --strict)." if report.get("strict") else ".")
+
+
 def markdown(report: dict) -> str:
     lines = [
         f"Overlap preview at {report['as_of']}: mode {report['mode']}, groups "
         f"{', '.join(report['groups']) or 'none'}; read {report['vector_rows']} vector rows in "
         f"{report.get('seconds', 0)} s.",
+        checks_line(report),
         "",
         *table(report["rows"], COLUMNS),
     ]
@@ -340,6 +415,9 @@ def add_arguments(parser) -> None:
     parser.add_argument("--mode", choices=estimate.MODES, help="default: the stored mode")
     parser.add_argument("--kind", help="only the networks of this kind (default: every kind)")
     parser.add_argument("--json", type=Path, help="also write the report to this JSON file")
+    parser.add_argument(
+        "--strict", action="store_true", help="also compare the carried 7d and 30d rows"
+    )
 
 
 def run(args) -> int:
@@ -349,7 +427,8 @@ def run(args) -> int:
     with connect(args.database_file, READ_ONLY) as conn:
         # One read-only snapshot: a build that publishes during the run changes nothing read.
         conn.isolation_level, conn.read_only = IsolationLevel.REPEATABLE_READ, True
-        report = preview(conn, chosen(conn, args.limits, args.mode), args.kind)
+        settings, stored = chosen(conn, args.limits, args.mode)
+        report = preview(conn, settings, args.kind, args.strict, stored)
     print(markdown(report))
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
