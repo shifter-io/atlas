@@ -231,7 +231,8 @@ def test_the_day_check_allows_1_percent_and_apply_writes_the_group(calculated, c
     assert (code, report["day_check"], report["applied"]) == (0, [], False)
     assert stored(calculated) == ()
     member = {"provider": "net-x", "since": "2026-11-19T00:00:00+00:00", "until": None}
-    other = {**report["group"], "id": "limit-b", "members": [member]}
+    # Another group, kept in its place: its own member, so none of limit-a's pairs.
+    other = {**report["group"], "id": "limit-b", "members": [member], "reference": {}}
     with connect(calculated) as conn:
         estimate.write_limits(conn, [other, {**report["group"], "reference": {}}], apply=True)
     code, report = run(capsys, *REFERENCE, *db, "--apply")
