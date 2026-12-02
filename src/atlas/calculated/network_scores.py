@@ -38,8 +38,12 @@ a limited network saw (V) and the limited networks of its kind in the window in 
 "counted" block; the served exclusive_share and shared_share, and "estimate", are derived from
 that block with the build's settings (served()), after counting or carrying alike, so a change of
 the settings reaches every range at the next build. A daily overlap is carried only when its
-block names the same limited networks as the window now. The peers stay counted. The API reads
-the four served fields only.
+block names the same limited networks as the window now. The block also keeps the counted peer
+rows ("peers"); the served peers are estimate.serve_pairs() of them (OVERLAP-EST-12), so a pair
+with a limited network may serve its early-days shares, and in mode counted, or with no pairs in
+the settings, the served peers are the counted ones. A carried overlap whose block has no peers
+(a head made before) counts its served peers as the counted ones. The API reads the served
+fields only.
 """
 
 from __future__ import annotations
@@ -104,8 +108,20 @@ def overlap(conn, payload, previous, counted=None):
         if kept is None:
             found_counts = (counted and counted(members)) or _counted(conn, members)
             kept = _count(members, found_counts, limits, as_of)
+        products = _products(members, kept)
         for entry, w in members:
-            found[entry["id"], label] = served(settings, kept[entry["id"]], entry, w["period"])
+            one = kept[entry["id"]]
+            found[entry["id"], label] = served(settings, one, entry, w["period"], products)
+    return found
+
+
+def _products(members, kept):
+    """{kind: {provider: (product_id, its counted IPs)}} of one window's members, in member
+    order (estimate.serve_pairs()'s products)."""
+    found = defaultdict(dict)
+    for entry, _ in members:
+        block = kept[entry["id"]].get("counted") or {}
+        found[entry["kind"]][entry["provider"]] = (entry["product_id"], block.get("ips") or 0)
     return found
 
 
@@ -131,23 +147,38 @@ def _count(members, tallied, limits, as_of):
         ips, _, outside, seen = estimate.outside(others.get(slot, Counter()), slots)
         block = {k: made[k] for k in ("exclusive_share", "shared_share")}
         block |= {"ips": ips, "outside_normal": outside, "outside_normal_limited": seen}
+        block["peers"] = made["peers"]
         found[entry["id"]] = made | {"counted": block | {"limited": limits[slot]}, "as_of": as_of}
     return found
 
 
-def served(settings, found, entry, period):
+def served(settings, found, entry, period, products):
     """found (a counted or carried overlap) with the exclusive and shared share estimate.serve()
-    gives from its counted block, and that "estimate" (None: the counted shares)."""
+    gives from its counted block, that "estimate" (None: the counted shares), and the peers
+    estimate.serve_pairs() gives from its counted peers (counted_peers(), kept in the block);
+    products is _products()."""
+    block = found.get("counted")
+    span = (period["start"], period["end"], period["hours"])
     exclusive, shared, used = estimate.serve(
-        settings,
-        found.get("counted"),
-        entry["provider"],
-        entry["kind"],
-        period["start"],
-        period["end"],
-        period["hours"],
+        settings, block, entry["provider"], entry["kind"], *span
     )
-    return found | {"exclusive_share": exclusive, "shared_share": shared, "estimate": used}
+    found = found | {"exclusive_share": exclusive, "shared_share": shared, "estimate": used}
+    if block is None:
+        return found
+    block = block | {"peers": counted_peers(found)}
+    provider, kind = entry["provider"], entry["kind"]
+    peers = estimate.serve_pairs(
+        settings, block["peers"], provider, kind, span, block["ips"], products[kind]
+    )
+    return found | {"peers": peers, "counted": block}
+
+
+def counted_peers(found):
+    """The counted peer rows of an overlap: its counted block's, or its served ones when the
+    block has none (a head made before OVERLAP-EST-12)."""
+    block = found.get("counted") or {}
+    peers = block.get("peers")
+    return (found.get("peers") or []) if peers is None else peers
 
 
 def counts(rows):
@@ -191,7 +222,7 @@ def carried(networks, previous, as_of, label, limits):
     old = {n["id"]: n["windows"].get(label, {}).get("overlap") for n in previous["networks"]}
     if set(old) != {n["id"] for n in networks}:
         return None
-    if not any(found and found.get("peers") for found in old.values()):
+    if not any(found and counted_peers(found) for found in old.values()):
         return None
     day = as_of.astimezone(UTC).date()
     for key, found in old.items():
