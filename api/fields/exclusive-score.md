@@ -56,12 +56,14 @@ another network of its kind limited our account, `exclusiveShare`,
 `sharedShare`, `exclusiveIps`, `exclusiveScore`, its rank and the `label` are
 estimated. The rule: the share of the network's addresses no normal network saw,
 times one minus the part the limited network caught of the network's addresses
-in its normal days, corrected for the network's newer addresses (at most the
-share no network at all saw). The pair rows (`peers`), `likelyUpstream`,
+in its normal days, at most the share no network at all saw. That part is
+carried as it was measured, with no correction for the network's newer
+addresses (the setting keeps an age factor, set to 1). The pair rows (`peers`), `likelyUpstream`,
 `observedPoolIps`, the pools and the market totals stay counted, and
 `observedExclusiveIps` is `observedPoolIps ×` the served share, so it is
 estimated with it. The fields, their shape and the methodology id are
-unchanged; the snapshot keeps the counted figures beside the estimate, and they
+unchanged, and no field marks a value as an estimate: it is explained only in
+these docs; the snapshot keeps the counted figures beside the estimate, and they
 are not served (the database setting `overlap_estimate`, `estimated` or
 `counted`, chooses which the build serves; the methodology page, "Network
 scores, ranks and overlap", gives the check for a limited network).
