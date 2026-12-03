@@ -148,6 +148,12 @@ def test_disk_drops_that_free_no_space_stop_until_the_disk_is_below(tmp_path, ca
     reading[0] = 81
     spooled.spool.clean()
     assert spooled.left() == [2, 3]
+    spooled.spool.clean()  # paused again by the drop that freed nothing
+    assert spooled.left() == [2, 3]
+    later = spooled.spool.clock() + spool.STUCK_S  # a run writing meanwhile can mislead it
+    spooled.spool.clock = lambda: later
+    spooled.spool.clean()
+    assert spooled.left() == [3]
 
 
 def test_a_bundle_being_sealed_or_sent_is_never_dropped(tmp_path):

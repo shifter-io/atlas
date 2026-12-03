@@ -12,8 +12,8 @@ bounds the kinds that could grow without end:
   `max_pending_gb`, and while the disk is above START_PERCENT when dropping can bring it below.
   Each drop is a warning and a `browser_outbox_dropped` JSON line, counted in the hour line
   and reported to the manager with its network's next heartbeat (report()). Drops for the disk
-  level that free no disk space (local snapshots, purgeable space) stop until the disk is below
-  START_PERCENT again, so the outbox is never emptied for nothing.
+  level that free no disk space (local snapshots, purgeable space) pause for an hour or until
+  the disk is below START_PERCENT again, so the outbox is never emptied for nothing.
 - The launchd log files (`logs/*.log`, standard output and error) are capped at LOG_CAP bytes:
   the last LOG_KEEP bytes move to `<name>.1` and the file is emptied.
 - The browsers' temporary files: own_temp() points the process's temporary folder (TMPDIR,
@@ -48,6 +48,7 @@ log = logging.getLogger(__name__)
 START_PERCENT = 80
 LOG_CAP, LOG_KEEP = 64 << 20, 8 << 20
 STALE_S = 3600.0
+STUCK_S = 3600.0  # how long drops for the disk level pause after freeing nothing
 TEMP_DIR = "tmp"
 # Chrome's sockets live in the temporary folder and must fit 104 bytes on macOS.
 TEMP_MAX_CHARS = 60
@@ -173,9 +174,9 @@ class Spool:
         self.hour = {"dropped": 0, "dropped_bytes": 0}
         self._unreported: dict[str, list[rawfiles.Bundle]] = {}
         self._lock = threading.Lock()
-        # Set when drops for the disk level freed no disk space (local snapshots, purgeable
-        # space): no more such drops until the disk is below the level again.
-        self._disk_stuck = False
+        # Drops for the disk level that freed no disk space (local snapshots, purgeable space,
+        # or a run writing meanwhile) pause them for STUCK_S, or until the disk is below.
+        self._disk_stuck = -float("inf")  # clock() until which they pause
         self._size_freed = 0
 
     def percent(self) -> float:
@@ -265,9 +266,10 @@ class Spool:
                 young.append((bundle, marked))
         used, size = self.usage(self.state)
         need = max(0, used - size * self.budget.percent // 100)
-        self._disk_stuck = self._disk_stuck and need > 0
+        if need <= 0:
+            self._disk_stuck = -float("inf")
         held = sum(bundle.bytes for bundle, _ in young)
-        if need > held or self._disk_stuck:
+        if need > held or self.clock() < self._disk_stuck:
             need = 0  # dropping cannot bring the disk below: guard() refuses runs instead
         disk = self._trim_young(young, held, need)
         if disk:
@@ -292,15 +294,16 @@ class Spool:
 
     def _check_freed(self, used: int, dropped: int) -> None:
         """Drops for the disk level must free disk space; when the disk's use fell by less than
-        half of them, no more such drops until it is below the level again."""
+        half of them, no more such drops for STUCK_S or until it is below the level again."""
         after = self.usage(self.state)[0]
         if used - self._size_freed - after < dropped // 2:
-            self._disk_stuck = True
+            self._disk_stuck = self.clock() + STUCK_S
             log.warning(
                 "browser_outbox_disk_stuck: %d bytes dropped for the disk level freed %d; no "
-                "more drops for it until the disk is below %d%%",
+                "more drops for it for %.0f s or until the disk is below %d%%",
                 dropped,
                 max(0, used - self._size_freed - after),
+                STUCK_S,
                 self.budget.percent,
             )
 
