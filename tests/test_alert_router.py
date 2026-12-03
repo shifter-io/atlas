@@ -268,6 +268,8 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "event:test machines": ("page", 0),
         "event:atlas-caddy.service": ("digest", 0),
         "info:deployed": ("digest", 0),
+        # A database restart is a digest line, never a page (CALC-DBRESTART-2).
+        "manager:db_restarted:2026-12-03T06:44:00.123456+00:00": ("digest", 0),
         # Every pause reason (407 login, 402 payment, forbidden host) has the same key forms.
         "manager:network_paused:7:20261128T103000": ("now", 0),
         "manager:proxy_login_refused:7:20261128T10": ("now", 0),

@@ -6,6 +6,9 @@ offline                   every 15 s: nodes without a heartbeat go offline
 results_watch             every minute: the major alert results_stalled while /v1/results has
                           answered no upload 2xx for results.stalled_alert_minutes as nodes
                           upload; acknowledged after the next 2xx (results_watch.py)
+db_restart                every 5 minutes: the info alert db_restarted (digest only, never
+                          pages) when the database server's start time changed since the last
+                          read, kept in the setting db_postmaster_start (db_restart.py)
 calculate                 every minute, due by calculate.trigger: "hourly" (default) once per
                           UTC hour, calculate.hour_offset_seconds past it (at least
                           MIN_HOUR_OFFSET_S, so the hour just released is in), or "batch"

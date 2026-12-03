@@ -401,6 +401,30 @@ def test_live_login_refused_pages_at_once_and_a_budgeted_gap_never(server: Serve
     assert "manager alert: recovered at " in text
 
 
+RESTARTED = "db_restarted:2027-01-15T07:00:00+00:00\tdb_restarted\t2\t{since}\trestarted\n"
+
+
+def test_live_a_database_restart_reaches_the_digest_and_never_pages(server: Server) -> None:
+    """CALC-DBRESTART-2: the router reads the open info rows of DIGEST_INFO_KINDS only, and the
+    policy sends db_restarted to the digest; check_alerts, which posts by itself in a dry run,
+    never reads an info row."""
+    live(server)
+    manager(server)
+    server.set("open-alerts", RESTARTED.format(since=T0 - 3600))
+    assert server.check() == []
+    server.now += 3 * 3600
+    assert server.check() == []  # past every page grace: still no page
+    server.set("open-alerts", "")  # the job acknowledged it after an hour
+    assert server.check() == []
+    server.now = T0 + 20 * 3600 + 30  # the next 04:00 UTC
+    [digest] = server.check()
+    assert "<!everyone>" not in digest and "\n- db_restarted: 1 time(s), the longest " in digest
+    queries = [a[-1] for a in server.argv() if a[0] == "psql" and "FROM alerts" in a[-1]]
+    routed = [q for q in queries if "acknowledged_at IS NULL" in q]
+    assert routed and all("severity = 'info' AND kind IN ('db_restarted')" in q for q in routed)
+    assert all("info" not in q for q in queries if q not in routed)
+
+
 def test_live_a_network_down_for_30_minutes_pages_and_recovers(server: Server) -> None:
     live(server)
     manager(server)

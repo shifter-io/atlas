@@ -19,6 +19,9 @@ set | digest_hour_utc | 4
 manager:proxy_login_refused* | now | 0 | 6 | Renew the network's account login (on "payment required", HTTP 402: top up or renew the account), then run atlas daily resume-network <net>.
 manager:network_paused* | now | 0 | 6 | Renew the network's account login (on "payment required", HTTP 402: top up or renew the account), then run atlas daily resume-network <net>.
 manager:operator_test* | now | 0 | 6 | Nothing: an operator tested the alert path.
+# The database server restarted (CALC-DBRESTART-2): when, for the digest; a build running then fails and
+# its own retry covers it.
+manager:db_restarted* | digest | 0 | 6 |
 # A calculation still running after 185 min (CALC-LIMITS-3), past its kill at calculate.timeout_seconds
 # (180 min by default) and its scope's limit: at once.
 manager:job_stuck:calculate* | now | 0 | 6 | Read the calculate job's timing lines in the manager journal; it outlived its kill at calculate.timeout_seconds: stop its calculate scope (docs/campaign.html, the orchestrator).

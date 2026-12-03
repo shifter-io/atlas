@@ -214,14 +214,20 @@ check_alerts() {
 
 # The open major and critical rows of the alerts table, for the router (ALERT-POLICY-1): a row
 # is open until it is acknowledged; a failed job's row also until the job ran ok after it.
+# Info rows are read only for the kinds below, which the policy sends to the digest
+# (CALC-DBRESTART-2); check_alerts never reads them, so they never page.
+DIGEST_INFO_KINDS="db_restarted"
 route_alerts() {
-  local rows key kind level since message SQL_DB=$CONFIG/$ENV/database.toml
+  local rows key kind level since message SQL_DB=$CONFIG/$ENV/database.toml info
   if [ ! -f "$SQL_DB" ] || ! manager_on; then return 0; fi  # nothing new; the open ones wait
+  # shellcheck disable=SC2086  # one quoted SQL string per kind of the list
+  info=$(printf "'%s'," $DIGEST_INFO_KINDS)
   rows=$(sql "SELECT CASE WHEN dedupe_key LIKE kind || '%' THEN dedupe_key
       ELSE kind || ':' || coalesce(dedupe_key, '') END, kind,
       CASE severity WHEN 'critical' THEN 3 ELSE 2 END, extract(epoch FROM first_at)::bigint,
       translate(message, E'\\n\\t', '  ') FROM alerts a
-      WHERE acknowledged_at IS NULL AND severity IN ('major', 'critical') AND NOT (kind = 'job_failed'
+      WHERE acknowledged_at IS NULL AND (severity IN ('major', 'critical')
+        OR (severity = 'info' AND kind IN (${info%,}))) AND NOT (kind = 'job_failed'
         AND EXISTS (SELECT 1 FROM job_runs r WHERE r.job = a.data->>'job' AND r.status = 'ok'
           AND r.started_at > a.last_at)) ORDER BY alert_id LIMIT 500") || return 0
   while IFS=$'\t' read -r key kind level since message; do
