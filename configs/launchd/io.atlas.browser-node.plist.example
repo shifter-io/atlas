@@ -5,7 +5,8 @@
   ~/Library/LaunchAgents/io.atlas.browser-node.plist, replace every __PLACEHOLDER__ and
   load it with `launchctl bootstrap gui/$(id -u) <plist>`. Placeholders only: no user, host or
   path belongs in the repository.
-    __CHECKOUT__      the repository checkout (synced with `uv sync --locked --no-dev --extra browser`)
+    __CHECKOUT__      the repository checkout, prepared with scripts/mini-prepare.sh __CHECKOUT__
+                      (Apple silicon builds indexed-zstd from source; docs/browser.html, Install)
     __STATE__         the host state directory (settings.toml, networks/, camoufox/, runs/, logs/)
     __HOST__          the logical host name, browser-<n>
     __ORCHESTRATOR__  the orchestrator base URL

@@ -22,6 +22,9 @@ text * branch `proxy-index`
 text * (?<!/)proxy-index-api\b
 text * proxy-index-website\b
 
+## mini-folders: the Apple silicon minis' browser tool folder (its uv and static libzstd) is named so on the machines; the docs and scripts give its real path (MINI-VENV-1)
+text * proxy-index-browser\b
+
 ## checksummed: applied schema and migration files; their bytes (comments included) are recorded or applied in the databases
 file src/atlas/schema.sql
 file src/atlas/migrate_v*.sql

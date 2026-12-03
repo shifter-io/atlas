@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from .. import legacy_names
 from ..dbip.source import CHUNK, UpdateError, _open, private_file
 from ..errors import UserError
-from . import keys
+from . import imports, keys
 
 RELEASE = "158.0.1-beta.41"
 ENGINE = "Firefox"
@@ -228,11 +228,17 @@ def register(commands) -> None:
     run.add_argument("--dest", type=Path, required=True, help=f"Installs into DEST/{RELEASE}/")
     run.add_argument("--platform", choices=sorted(BUILDS), help="Default: this machine")
     keys.add_parser(actions)  # SEC-MINI-KEYS-1
+    actions.add_parser(  # MINI-VENV-1
+        "check-imports", help="Import what a browser try loads (run before switching versions)"
+    )
 
 
 def dispatch(args) -> int:
     if args.browser_action == "keygen":
         print(json.dumps(keys.keygen(args.host, args.out.expanduser())))
+        return 0
+    if args.browser_action == "check-imports":
+        print(json.dumps(imports.check_imports()))
         return 0
     print(json.dumps(fetch(args.dest.expanduser(), args.platform)))
     return 0
