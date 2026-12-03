@@ -339,7 +339,7 @@ def test_the_webhook_stays_secret_and_private(mini: Mini) -> None:
         ("check", "--host", "browser-2"),
         ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--gap-minutes", "0"),
         ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--repeat-hours", "0"),
-        ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--recover-minutes", "x"),
+        ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--recover-minutes", ""),
         ("silence", "soon"),
         ("nothing",),
     ],

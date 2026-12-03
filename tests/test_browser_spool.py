@@ -205,6 +205,7 @@ def test_the_heartbeat_carries_what_the_mini_watchdog_held_back_today(tmp_path):
     watch.write_text(json.dumps(seen | {"day": "2000-01-01"}))  # an older day: nothing
     assert spooled.spool.report(SHIFTER)[0] == {}
 
+
 def test_the_guard_cleans_then_refuses_a_run_on_a_critically_full_disk(tmp_path):
     spooled = Spooled(tmp_path, 2, hours=10, max_age_s=9.5 * HOUR)
     gb = 10**9  # far more than the bundles: dropping them could not help the disk
