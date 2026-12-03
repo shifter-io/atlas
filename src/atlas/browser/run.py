@@ -7,18 +7,22 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 from ..models import RunConfig
+from ..node_dns import ERROR_CHARS
 from ..sinks import JsonSink
 from . import procstats, rawfiles
+from .driver import UserAgentRefused
 from .gate import Gate
+from .geo import GeoRefused
 from .settings import Schedule
-from .transport import BrowserTransport, Recorder
+from .transport import BrowserTransport, LaunchFailed, Recorder
 from .transport import try_seconds as try_seconds
 
 DEADLINE_MARGIN_S = 120
@@ -54,6 +58,17 @@ def run_deadline(start_at: str, every_minutes: int, schedule: Schedule) -> float
     return slot_deadline(start_at, every_minutes)
 
 
+async def launched(launch: Callable[[], Awaitable[Any]]) -> Any:
+    """A browser from `launch`. A failed launch is LaunchFailed (the host's fault, NODE-FAULT-2),
+    except a refused user agent or country, which ends the run (transport)."""
+    try:
+        return await launch()
+    except (UserAgentRefused, GeoRefused):
+        raise
+    except Exception as exc:
+        raise LaunchFailed from exc
+
+
 def _iso(moment: float) -> str:
     return datetime.fromtimestamp(moment, UTC).isoformat()
 
@@ -66,13 +81,15 @@ def _percentile(values: list[int], share: float) -> int | None:
 
 class RunTiming:
     """One run's recorder: keeps the timing of every try and passes it on to `inner`. Its
-    `sampler`, if any, samples the host's process tree while the run's transport is open."""
+    `sampler`, if any, samples the host's process tree while the run's transport is open; its
+    `node_faults` are its RunTransport's (the tries whose browser failed to launch or import)."""
 
     def __init__(self, inner: Recorder, sampler: procstats.TreeSampler | None = None) -> None:
         self.inner, self.sampler = inner, sampler
         self.tries = self.ok = self.busy_ms = 0
         self.latency: list[int] = []
         self.queue: list[int] = []
+        self.node_faults: Counter[str] = Counter()
 
     def try_done(self, record: dict[str, Any], screenshot: bytes | None) -> None:
         timings = record["timings_ms"]
@@ -84,6 +101,16 @@ class RunTiming:
             self.queue.append(timings["queue"])
             self.busy_ms += max((timings["total"] or 0) - timings["queue"], 0)
         self.inner.try_done(record, screenshot)
+
+    def node_fault(self) -> str | None:
+        """The error of a run whose every try failed to launch or import its browser: the
+        node's fault, not the network's (NODE-FAULT-2); None for a run with no try, or one try
+        that ended any other way."""
+        faults = sum(self.node_faults.values())
+        if not self.tries or faults < self.tries:
+            return None
+        reasons = ", ".join(f"{name} {count}" for name, count in self.node_faults.most_common())
+        return f"node_fault: browser launch failed on all {faults} tries ({reasons})"[:ERROR_CHARS]
 
 
 class RunTransport(BrowserTransport):
@@ -102,6 +129,8 @@ class RunTransport(BrowserTransport):
         super().__init__(config, **options)
         self._finished, self.gate = finished, gate
         self.sampler = getattr(self.recorder, "sampler", None)
+        if isinstance(self.recorder, RunTiming):
+            self.node_faults = self.recorder.node_faults  # one count, read when the run ends
 
     async def __aenter__(self) -> RunTransport:
         if self.sampler is not None:

@@ -23,6 +23,7 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -87,6 +88,11 @@ def _abandon(browser: Any) -> None:
 
 def _ms(since: float) -> int:
     return round((time.perf_counter() - since) * 1000)
+
+
+class LaunchFailed(Exception):
+    """A browser could not start (an import failed, its files are missing or broken): the
+    host's own fault, never the network's (NODE-FAULT-2). Its cause is the launch's error."""
 
 
 def _exception_reason(exc: BaseException) -> str:
@@ -172,6 +178,8 @@ class BrowserTransport:
         self.block = lean_rules(browser, settings, cache)
         self.screenshots = browser.screenshots
         self.idle_s = browser.idle_timeout_s
+        # The reasons of the tries the node itself failed (launch or import, NODE-FAULT-2).
+        self.node_faults: Counter[str] = Counter()
         self._run_id, self._index = str(uuid.uuid4()), 0
 
     @classmethod
@@ -218,9 +226,7 @@ class BrowserTransport:
             if isinstance(exc, TimeoutError) and budget.expired():
                 assessment = failed("timeout", "deadline")
             else:
-                # A crash or unexpected exception; the pool replaces a disconnected browser.
-                log.warning("Browser try failed (%s)", type(exc).__name__)
-                assessment = failed("browser_error", _exception_reason(exc))
+                assessment = self._browser_error(exc)
         timings["total"] = _ms(began)
         relay = state["relay"]
         wire = relay.count if relay is not None else ByteCount(0, state["bytes"] or 0, False)
@@ -239,6 +245,17 @@ class BrowserTransport:
         if self.view_sink is not None and state["view"] is not None:
             self.view_sink(context.request_index, state["view"])
         return outcome
+
+    def _browser_error(self, exc: Exception) -> PageAssessment:
+        """A crash or unexpected exception (the pool replaces a disconnected browser), reason
+        its class name; a launch's (LaunchFailed: its cause's) or an import's is also counted
+        in node_faults."""
+        cause = exc.__cause__ if isinstance(exc, LaunchFailed) and exc.__cause__ else exc
+        log.warning("Browser try failed (%s)", type(cause).__name__)
+        reason = _exception_reason(cause)
+        if isinstance(exc, LaunchFailed | ImportError):
+            self.node_faults[reason] += 1
+        return failed("browser_error", reason)
 
     async def _attempt(self, target: BrowserTarget, context: RequestContext, state: dict) -> Any:
         timings = state["timings"]
