@@ -97,6 +97,8 @@ class ChromeOptions:
 class Outbox:
     dir: str
     max_pending_gb: float
+    # The oldest undelivered bundle kept (spool.py): 7 days by default, at most 90.
+    max_age_hours: float = 168.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,13 +368,15 @@ def _chrome(value: Any) -> ChromeOptions:
 
 
 def _outbox(value: Any) -> Outbox:
-    entry = check_fields(value, ("dir", "max_pending_gb"), "outbox")
+    entry = check_fields(value, ("dir", "max_pending_gb"), "outbox", ("max_age_hours",))
     # Relative to the host state directory, with no '.' or '..' segment.
     check_string(entry["dir"], "outbox.dir", RELATIVE, "a relative path", 200)
-    size = entry["max_pending_gb"]
+    size, age = entry["max_pending_gb"], entry.get("max_age_hours", 168)
     if type(size) not in (int, float) or not 0 < size <= 10_000:
         _fail("outbox.max_pending_gb", "must be a number above 0 and at most 10000")
-    return Outbox(entry["dir"], float(size))
+    if type(age) not in (int, float) or not 1 <= age <= 2160:
+        _fail("outbox.max_age_hours", "must be a number from 1 to 2160")
+    return Outbox(entry["dir"], float(size), float(age))
 
 
 def settings_sha256(path: str | Path) -> str:

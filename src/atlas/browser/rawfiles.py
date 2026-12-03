@@ -8,8 +8,9 @@ writes `browser/manifest.json`, packs the directory deterministically into
 directory. The Outbox sends a bundle through its network's node agent and deletes it on the
 manager's confirmation (contracts.confirmed) and on nothing else: 429, 503, other 5xx and
 network errors keep it for a later pass with backoff, a 409 marks it `.conflict` and another
-4xx `.rejected`. Nothing unconfirmed is ever deleted. Above `max_pending_gb` of runs and
-outbox, no screenshot is written; the tries are still recorded. At host start, recover() seals
+4xx `.rejected`. Nothing unconfirmed is deleted but by the spool's budget, oldest first
+(browser/spool.py). Above `max_pending_gb` of runs and outbox, no screenshot is written; the
+tries are still recorded. At host start, recover() seals
 what a killed process left finished and deletes its half runs (no summary.json), under
 host_lock(): one process per state directory. The run facts, seal(), recover() and
 host_lock() live in browser.rawfiles_seal; this module imports them.
@@ -154,6 +155,7 @@ class Outbox:
         self.parallel = asyncio.Semaphore(INGEST_PARALLEL)
         self.confirmed = 0  # since the last hourly line
         self._retry: dict[str, tuple[int, float]] = {}  # run id: (failures, not before)
+        self.sending: set[str] = set()  # run ids being sent now (spool.Spool never drops them)
 
     def _sidecars(self) -> list[Path]:
         return list(self.root.glob("*.json")) if self.root.is_dir() else []
@@ -201,6 +203,13 @@ class Outbox:
     async def send(self, bundle: Bundle, agent: Any) -> str:
         """One upload through `agent` (its session, route and token): `confirmed`, `retry`,
         `conflict` or `rejected`. Never raises for an answer or a network error."""
+        self.sending.add(bundle.run_id)
+        try:
+            return await self._send(bundle, agent)
+        finally:
+            self.sending.discard(bundle.run_id)
+
+    async def _send(self, bundle: Bundle, agent: Any) -> str:
         async with self.parallel:
             sha256 = bundle.sha256
             for attempt in range(2):
@@ -231,10 +240,13 @@ class Outbox:
         return name
 
     def delete(self, bundle: Bundle) -> None:
-        """A confirmed bundle goes: the tar.gz first, so a sidecar is never left pointing at
-        nothing but a bundle already confirmed (recover() removes such a sidecar)."""
+        """A confirmed (or dropped, spool.Spool) bundle goes: the tar.gz first, so a sidecar is
+        never left pointing at nothing but a bundle already gone (recover() removes such a
+        sidecar), then its marker."""
         bundle.archive.unlink(missing_ok=True)
         bundle.sidecar.unlink(missing_ok=True)
+        for suffix in MARKERS.values():
+            bundle.sidecar.with_suffix(suffix).unlink(missing_ok=True)
         self._retry.pop(bundle.run_id, None)
 
     def _later(self, bundle: Bundle, reason: str, retry_after: float) -> str:

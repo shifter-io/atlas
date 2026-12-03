@@ -11,12 +11,16 @@
 # of the browser node, a user agent or a system daemon (both domains are read), --gap-minutes the host's queue gap (docs/browser.html). The webhook
 # URL is read from ~/.config/atlas/slack-webhook (mode 600, never in the repository); it reaches
 # curl on stdin only. The watchdog's own state is ~/.local/state/atlas-mini-watch/.
+# The disk check pages above DISK_MAX and clears only at DISK_CLEAR or less, so a disk that hovers
+# at the limit pages once; its first message names the biggest folders the node can account for
+# (its state folder's, the user's caches, the system's temporary folders; MINI-DISK-1).
 set -euo pipefail
 
 WEBHOOK=$HOME/.config/atlas/slack-webhook
 STATE=${ATLAS_WATCH_STATE:-$HOME/.local/state/atlas-mini-watch}
 LIMIT=600        # the same check at most once per 10 minutes (only when it flaps)
-DISK_MAX=85      # percent of the state folder's file system
+DISK_MAX=85      # percent of the state folder's file system: pages above it
+DISK_CLEAR=80    # and clears at or below it (the node starts no run above it: browser/spool.py)
 LOAD_MAX=2       # the 15-minute load per CPU
 PENDING_MAX=3    # bundles waiting to upload at the last hour line
 GAP=27           # minutes between two runs of the host's queue; late after 2 gaps
@@ -85,10 +89,30 @@ outbox_ok() {
   (( ${pending:-0} <= PENDING_MAX )) || { echo "$pending run bundles are waiting to upload"; return 1; }
 }
 
+# The 3 biggest of the state folder's entries, the user's caches and the system's temporary
+# folders, as "path size" ("state/" and "~/" shorten the paths); unreadable ones are skipped.
+biggest() {
+  { du -sk "$NODE_STATE"/* "$HOME"/Library/Caches/* /private/var/folders 2> /dev/null || true; } \
+    | sort -rn | head -n 3 | awk -v state="$NODE_STATE/" -v home="$HOME/" '
+      { path = $0; sub(/^[0-9]+[ \t]+/, "", path)
+        if (index(path, state) == 1) path = "state/" substr(path, length(state) + 1)
+        else if (index(path, home) == 1) path = "~/" substr(path, length(home) + 1)
+        size = $1; unit = "K"
+        if (size >= 1024) { size /= 1024; unit = "M" }
+        if (size >= 1024) { size /= 1024; unit = "G" }
+        printf "%s%s %.1f%s", (NR > 1 ? ", " : ""), path, size, unit }'
+}
+
+# Above DISK_MAX it fails; once down, it fails until the disk is at DISK_CLEAR or less.
 disk_ok() {
-  local pct
+  local pct top limit=$DISK_MAX
+  [ ! -f "$STATE/disk.down" ] || limit=$DISK_CLEAR
   pct=$(df -Pk "$NODE_STATE" | awk 'NR == 2 { sub("%", "", $5); print $5 }')
-  (( ${pct:-100} <= DISK_MAX )) || { echo "the disk is ${pct}% full"; return 1; }
+  (( ${pct:-100} > limit )) || return 0
+  # Measured only for the first message: an alert already open posts nothing (health).
+  [ -f "$STATE/disk.down" ] || top=$(biggest) || true
+  echo "the disk is ${pct}% full (clears at ${DISK_CLEAR}%); biggest: ${top:-none readable}"
+  return 1
 }
 
 load_ok() {

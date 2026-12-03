@@ -122,6 +122,49 @@ async def test_nodes_go_offline_and_come_back(database, db, client):
     assert bad.status == 400
 
 
+async def test_a_heartbeat_reporting_dropped_bundles_opens_one_alert_per_node(database, db, client):
+    """MINI-DISK-1: a browser host's dropped undelivered bundles (browser/spool.py) reach the
+    manager with its next heartbeat: one minor alert per node, bumped by the next report; a
+    malformed report or none changes nothing and never fails the heartbeat."""
+    prepare(database)
+    a = issue_token(database, provider="alpha", product="res", region="fra1")
+    dropped = {
+        "bundles": 3,
+        "bytes": 2_500_000,
+        "oldest_slot": "2026-12-01T10:00:00+00:00",
+        "newest_slot": "2026-12-01T12:00:00+00:00",
+    }
+    for body in ({}, {"outbox_dropped": {"bundles": 0, "bytes": 1}}, {"outbox_dropped": "x"}):
+        assert (await client.post("/v1/heartbeat", json=body, headers=bearer(a["token"]))).ok
+    assert query(database, "SELECT count(*) FROM alerts") == [(0,)]
+    for _ in range(2):
+        response = await client.post(
+            "/v1/heartbeat", json={"outbox_dropped": dropped}, headers=bearer(a["token"])
+        )
+        assert response.status == 200
+    ((kind, severity, message, data, occurrences),) = query(
+        database, "SELECT kind,severity,message,data,occurrences FROM alerts"
+    )
+    assert (kind, severity, occurrences) == ("browser_outbox_dropped", "minor", 2)
+    assert data == dropped | {"node_id": a["node_id"]}
+    assert message.startswith(f"node {a['node_id']} (alpha/res) dropped 3 undelivered run bundles")
+    assert "(2.5 MB, slots 2026-12-01T10:00:00+00:00 to 2026-12-01T12:00:00+00:00)" in message
+
+
+def test_only_a_well_formed_drop_report_is_read():
+    from atlas.orchestrator.node_reports import outbox_dropped
+
+    good = {"bundles": 1, "bytes": 0, "oldest_slot": "a", "newest_slot": "b"}
+    assert outbox_dropped({"outbox_dropped": good}) == good
+    for bad in (
+        good | {"bundles": True},
+        good | {"bytes": -1},
+        good | {"oldest_slot": None},
+        good | {"newest_slot": "x" * 41},
+    ):
+        assert outbox_dropped({"outbox_dropped": bad}) is None
+
+
 # --- node API -------------------------------------------------------------------------------
 
 

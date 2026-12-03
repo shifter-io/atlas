@@ -45,6 +45,7 @@ import functools
 import json
 import os
 import signal
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -162,6 +163,23 @@ def asset_cache_reset():
     builds a BrowserHost points it at that test's state directory (asset_cache.configure)."""
     yield
     asset_cache.configure(None, asset_cache.DEFAULT_AGE_S / 3600)
+
+
+@pytest.fixture(autouse=True)
+def browser_disk(monkeypatch):
+    """A browser host's disk below its start level (browser/spool.py, MINI-DISK-1) unless the
+    test sets one, and this process's temporary folder as before the test: browser-node's
+    dispatch points it at the host's state (spool.own_temp)."""
+    from atlas.browser import spool
+
+    monkeypatch.setattr(spool, "disk_usage", lambda path: (40, 100))
+    for name in ("TMPDIR", spool.SYSTEM_TEMP_ENV):
+        # Recorded (setenv), so undone even when the test sets one that was unset before.
+        value = os.environ.get(name)
+        monkeypatch.setenv(name, value or "")
+        if value is None:
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
 
 
 @pytest.fixture(autouse=True)

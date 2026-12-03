@@ -32,7 +32,7 @@ from aiohttp import web
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
-from . import nodework, pulse_enrich, results_watch
+from . import node_reports, nodework, pulse_enrich, results_watch
 from .archive import ArchiveError, check_rows, unpack
 from .db import Database, setting
 from .events import raise_alert
@@ -245,8 +245,11 @@ async def heartbeat(request: web.Request) -> web.Response:
     }
     if isinstance(body.get("version"), str):
         values["version"] = body["version"][:64]
+    dropped = node_reports.outbox_dropped(body)  # a browser host's dropped bundles, MINI-DISK-1
     async with request.app[DB_KEY].transaction() as conn:
         await nodework.online(conn, node["node_id"], values)
+        if dropped is not None:
+            await node_reports.alert_dropped(conn, node, dropped)
     return web.json_response({"ok": True})
 
 
