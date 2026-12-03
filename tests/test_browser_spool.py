@@ -133,6 +133,23 @@ def test_a_full_disk_that_dropping_cannot_help_drops_nothing(tmp_path):
     assert spooled.left() == [0, 1, 2] and spooled.lines == []
 
 
+def test_disk_drops_that_free_no_space_stop_until_the_disk_is_below(tmp_path, caplog):
+    """Deleting frees nothing (a local snapshot keeps the blocks): one pass drops for the disk
+    level, sees the disk unchanged and drops no more, so the outbox is not emptied for nothing."""
+    spooled = Spooled(tmp_path, 4)
+    reading = [81, 100]  # bytes: need 1, less than any bundle
+    spooled.spool.usage = lambda path: tuple(reading)
+    with caplog.at_level(logging.WARNING, "atlas.browser.spool"):
+        spooled.spool.clean()
+        spooled.spool.clean()
+    assert spooled.left() == [1, 2, 3] and "browser_outbox_disk_stuck" in caplog.text
+    reading[0] = 70  # below the level: drops for it allowed again
+    spooled.spool.clean()
+    reading[0] = 81
+    spooled.spool.clean()
+    assert spooled.left() == [2, 3]
+
+
 def test_a_bundle_being_sealed_or_sent_is_never_dropped(tmp_path):
     spooled = Spooled(tmp_path, 3, hours=100, max_age_s=HOUR)
     spooled.busy = {run_id(0)}

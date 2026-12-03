@@ -11,7 +11,9 @@ bounds the kinds that could grow without end:
   goes when it was sealed more than `[outbox] max_age_hours` ago, while the outbox holds more than
   `max_pending_gb`, and while the disk is above START_PERCENT when dropping can bring it below.
   Each drop is a warning and a `browser_outbox_dropped` JSON line, counted in the hour line
-  and reported to the manager with its network's next heartbeat (report()).
+  and reported to the manager with its network's next heartbeat (report()). Drops for the disk
+  level that free no disk space (local snapshots, purgeable space) stop until the disk is below
+  START_PERCENT again, so the outbox is never emptied for nothing.
 - The launchd log files (`logs/*.log`, standard output and error) are capped at LOG_CAP bytes:
   the last LOG_KEEP bytes move to `<name>.1` and the file is emptied.
 - The browsers' temporary files: own_temp() points the process's temporary folder (TMPDIR,
@@ -171,6 +173,10 @@ class Spool:
         self.hour = {"dropped": 0, "dropped_bytes": 0}
         self._unreported: dict[str, list[rawfiles.Bundle]] = {}
         self._lock = threading.Lock()
+        # Set when drops for the disk level freed no disk space (local snapshots, purgeable
+        # space): no more such drops until the disk is below the level again.
+        self._disk_stuck = False
+        self._size_freed = 0
 
     def percent(self) -> float:
         used, size = self.usage(self.state)
@@ -257,18 +263,46 @@ class Spool:
                 freed += self._drop(bundle, marked, "age")
             else:
                 young.append((bundle, marked))
-        held = sum(bundle.bytes for bundle, _ in young)
         used, size = self.usage(self.state)
         need = max(0, used - size * self.budget.percent // 100)
-        if need > held:
+        self._disk_stuck = self._disk_stuck and need > 0
+        held = sum(bundle.bytes for bundle, _ in young)
+        if need > held or self._disk_stuck:
             need = 0  # dropping cannot bring the disk below: guard() refuses runs instead
+        disk = self._trim_young(young, held, need)
+        if disk:
+            self._check_freed(used, disk)
+        return freed + disk + self._size_freed
+
+    def _trim_young(self, young: list[tuple[rawfiles.Bundle, bool]], held: int, need: int) -> int:
+        """Oldest first, while above the size budget or `need` bytes; the bytes dropped for
+        the disk level (those for the size budget in _size_freed)."""
+        disk = self._size_freed = 0
         for bundle, marked in young:
             if held <= self.budget.max_bytes and need <= 0:
                 break
             reason = "size" if held > self.budget.max_bytes else "disk"
             gone = self._drop(bundle, marked, reason)
-            held, need, freed = held - bundle.bytes, need - gone, freed + gone
-        return freed
+            held, need = held - bundle.bytes, need - gone
+            if reason == "disk":
+                disk += gone
+            else:
+                self._size_freed += gone
+        return disk
+
+    def _check_freed(self, used: int, dropped: int) -> None:
+        """Drops for the disk level must free disk space; when the disk's use fell by less than
+        half of them, no more such drops until it is below the level again."""
+        after = self.usage(self.state)[0]
+        if used - self._size_freed - after < dropped // 2:
+            self._disk_stuck = True
+            log.warning(
+                "browser_outbox_disk_stuck: %d bytes dropped for the disk level freed %d; no "
+                "more drops for it until the disk is below %d%%",
+                dropped,
+                max(0, used - self._size_freed - after),
+                self.budget.percent,
+            )
 
     def _drop(self, bundle: rawfiles.Bundle, marked: bool, reason: str) -> int:
         try:
