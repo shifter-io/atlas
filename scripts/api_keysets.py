@@ -17,11 +17,20 @@ home-24h.json, net-<slug>.json); every JSON file present in both folders is comp
   `.tape[]<ip_overlap>.values.peers`. A kind present in one capture only is no difference
   (printed as info); a key missing for a kind present in both is.
 - Types: a value changing type at a path (number to string, object to list) is a difference.
-  `null` against any type is not, because the API serves `null` with an `na` reason. In the same
-  way, the keys under a value that is null, or under a list that is empty, in the other capture
-  are no difference: that capture has no evidence for them. Their count is printed per file
-  ("not compared, no evidence on one side"), and with --verbose their paths, so a whole subtree
-  gone null stays visible.
+  `null` against any type is not, because the API serves `null` with an `na` reason, except an
+  object against a `null` that its capture does not list in `na`/`naReasons` (a real type
+  change, printed as `object -> null`). A null by contract, which the API never lists
+  (`CONTRACT_NULL`, a copy of the API's own set), is explained all the same. In the same way,
+  the keys under a value that is null, or under a list that is empty, in the other capture are
+  no difference: that capture has no evidence for them. Their count is printed per file ("not
+  compared, no evidence on one side"), and with --verbose their paths, so a whole subtree gone
+  null stays visible.
+- N/A reasons (API-KEYSETS-2): `na`, `naReason` and `naReasons` are data, not keys. Their
+  entries are the paths of an entity's nulls (from that entity, list positions as `[]`), so
+  they never count as added or removed keys, and appearing or vanishing (`naReasons` is left
+  out when empty) is no difference either; --verbose lists their changed entries. A path
+  missing or null in a capture that lists it there (or a parent of it) is no difference: its
+  keys are counted as "no evidence on one side".
 - A file present in one folder only is reported, and is a difference unless --allow-missing.
 
 Python standard library only, no network access. Exit 0 when no file has a difference, 1 when
@@ -32,12 +41,48 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 Qual = tuple[str, str]  # (path of an event list's items, event kind)
+NA_KEYS = frozenset({"na", "naReason", "naReasons"})  # N/A reasons: data, never keys
+_POSITION = re.compile(r"\[([^\]]*)\]")
+_KIND = re.compile(r"<[^>]*>")
+# Nulls by contract, never listed in `na` (api/internal/build/na.go: contractNull, as patterns
+# from the entity with list positions as `[]`; a path ending in one is explained) ...
+CONTRACT_NULL = frozenset(
+    {
+        "pricing.plans[].catalog.tier",
+        "framework",
+        "overlap.likelyUpstream",
+        "pricing.plans[].gb",
+        "pricing.plans[].ips",
+        "at",
+        "invoiceMonth",
+        "linkedRunId",
+        "providerReply",
+        "rejectionReason",
+        "overlapShare",
+        "providerSlug",
+        "providerName",
+        "delta",
+        "group",
+        "incidents[].endedAt",
+        "observedDays",
+        "market.observedDays",
+        "likelyUpstream",
+        "insights.exclusivity[].upstream",
+        "profile",
+        "partialCostPer1k",
+        "partialCostPer1kAllTargets",
+    }
+)
+# ... and a tape row's fields that are (tapeContractNull), every null in its values included
+TAPE_CONTRACT_NULL = ("country", "region", "target", "severity", "values")
+_TAPE_NULL = re.compile(rf"(^|\.)tape\[\]\.({'|'.join(TAPE_CONTRACT_NULL)})(\.|$)")
 
 
 @dataclass
@@ -50,6 +95,8 @@ class Shape:
     kinds: dict[str, set[str]] = field(default_factory=dict)
     items: dict[str, int] = field(default_factory=dict)
     carried: dict[tuple[str, str], int] = field(default_factory=dict)
+    explained: set[str] = field(default_factory=set)
+    na_data: set[str] = field(default_factory=set)
 
 
 def type_name(value: Any) -> str | None:
@@ -83,7 +130,10 @@ def _add(shape: Shape, path: str, parent: str, value: Any, quals: frozenset[Qual
     shape.quals.setdefault(path, quals)
     if isinstance(value, dict):
         for key, child in value.items():
-            _add(shape, f"{path}.{key}", path, child, quals)
+            if key in NA_KEYS:
+                _add_na(shape, f"{path}.{key}", path, child)
+            else:
+                _add(shape, f"{path}.{key}", path, child, quals)
     elif isinstance(value, list):
         for item in value:
             if is_event(item):
@@ -94,17 +144,41 @@ def _add(shape: Shape, path: str, parent: str, value: Any, quals: frozenset[Qual
             _add(shape, path + "[]", path, item, quals)
 
 
+def _add_na(shape: Shape, path: str, entity: str, value: Any, kind: str | None = None) -> None:
+    """Record an entity's N/A entries as data and the paths of the nulls they explain; on an
+    event item (`kind`), a `values.<key>` entry names that kind's value."""
+    names = value if isinstance(value, dict | list) else []
+    for name in (n for n in names if isinstance(n, str)):
+        shape.na_data.add(f"{path}: {name}")
+        base = f"{entity}<{kind}>" if kind and name.startswith("values.") else entity
+        # `plans[3]` is a list position; `targets[<id>]` may also be an object's key
+        listed = _POSITION.sub("[]", name)
+        keyed = _POSITION.sub(lambda m: f".{m[1]}" if m[1] and not m[1].isdigit() else "[]", name)
+        shape.explained |= {f"{base}.{listed}", f"{base}.{keyed}"}
+
+
+def _contract_null(path: str) -> bool:
+    plain = _KIND.sub("", path)
+    if _TAPE_NULL.search(plain):
+        return True
+    parts = plain.lstrip(".").split(".")
+    return any(".".join(parts[i:]) in CONTRACT_NULL for i in range(len(parts)))
+
+
 def _count(shape: Shape, items: str, item: dict[str, Any]) -> None:
     shape.items[items] = shape.items.get(items, 0) + 1
-    for key in item:
+    for key in item.keys() - NA_KEYS:
         shape.carried[items, key] = shape.carried.get((items, key), 0) + 1
 
 
 def _add_event(shape: Shape, path: str, item: dict[str, Any], quals: frozenset[Qual]) -> None:
     items, kind = path + "[]", str(item["event"])
     shape.kinds.setdefault(items, set()).add(kind)
-    _add(shape, items, path, {k: v for k, v in item.items() if k != "values"}, quals)
+    rest = {k: v for k, v in item.items() if k != "values" and k not in NA_KEYS}
+    _add(shape, items, path, rest, quals)
     _add(shape, items + ".values", items, {}, quals)
+    for key in NA_KEYS & item.keys():
+        _add_na(shape, f"{items}<{kind}>.{key}", items, item[key], kind)
     inner = quals | {(items, kind)}
     for key, child in item["values"].items():
         _add(shape, f"{items}<{kind}>.values.{key}", items + ".values", child, inner)
@@ -118,11 +192,14 @@ def _opaque(path: str, shape: Shape) -> bool:
 
 def _verdict(path: str, own: Shape, other: Shape) -> str:
     """For a path seen in `own` only: "kind" when its event kind is not in `other`, "unseen"
-    when `other` saw its nearest common parent only as null or an empty list, else "diff"."""
+    when `other` lists it or a parent of it as N/A, or saw its nearest common parent only as
+    null or an empty list, else "diff"."""
     if any(kind not in other.kinds.get(items, set()) for items, kind in own.quals[path]):
         return "kind"
-    ancestor = own.parent[path]
+    ancestor = path
     while ancestor not in other.types:
+        if ancestor in other.explained:
+            return "unseen"
         ancestor = own.parent[ancestor]
     return "unseen" if _opaque(ancestor, other) else "diff"
 
@@ -139,9 +216,29 @@ def differences(before: Shape, after: Shape) -> tuple[list[str], list[str]]:
                 unseen.append(f"{word} {path}")
     for path in sorted(before.types.keys() & after.types.keys()):
         old, new = before.types[path], after.types[path]
-        if old and new and old != new:
-            found.append(f"type {path}: {'/'.join(sorted(old))} -> {'/'.join(sorted(new))}")
+        if (old and new and old != new) or _unexplained_null(path, before, after):
+            found.append(f"type {path}: {_types(old)} -> {_types(new)}")
     return found, unseen
+
+
+def _types(names: set[str]) -> str:
+    return "/".join(sorted(names)) or "null"
+
+
+def _unexplained_null(path: str, before: Shape, after: Shape) -> bool:
+    """An object in one capture and only null in the other, which does not list it as N/A."""
+    for null, obj in ((before, after), (after, before)):
+        if not null.types[path] and "object" in obj.types[path]:
+            return path not in null.explained and not _contract_null(path)
+    return False
+
+
+def na_changes(before: Shape, after: Shape) -> list[str]:
+    """The N/A entries in one capture only (data: printed with --verbose, never a difference)."""
+    old, new = before.na_data, after.na_data
+    return [f"N/A data removed {e}" for e in sorted(old - new)] + [
+        f"N/A data added {e}" for e in sorted(new - old)
+    ]
 
 
 def warnings(before: Shape, after: Shape) -> list[str]:
@@ -179,6 +276,8 @@ def compare_file(name: Path, before: Path, after: Path, verbose: bool) -> tuple[
     if unseen:
         lines.append(f"info {name}: not compared, no evidence on one side: {len(unseen)} paths")
         lines += [f"info {name}:   {line}" for line in unseen if verbose]
+    if verbose:
+        lines += [f"info {name}: {line}" for line in na_changes(old, new)]
     return lines, bool(found)
 
 
@@ -214,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="list the paths not compared for lack of evidence on one side",
+        help="list the paths not compared for lack of evidence on one side, and N/A changes",
     )
     args = parser.parse_args(argv)
     for folder in (args.before, args.after):

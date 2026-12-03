@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -91,7 +92,7 @@ def test_null_against_any_type_is_no_difference() -> None:
 
 
 def test_keys_under_a_null_or_an_empty_list_are_counted_not_compared(tmp_path, capsys) -> None:
-    before = {"tape": [], "latency": None, "networks": [{"slug": "net-a"}]}
+    before = {"tape": [], "latency": None, "na": ["latency"], "networks": [{"slug": "net-a"}]}
     after = {"tape": [{"at": "t", "kind": "x"}], "latency": {"p50": 1}, "networks": [{"slug": "b"}]}
     assert compare(before, after) == (
         [],
@@ -102,6 +103,120 @@ def test_keys_under_a_null_or_an_empty_list_are_counted_not_compared(tmp_path, c
     out = capsys.readouterr().out
     assert "info net-a.json: not compared, no evidence on one side: 4 paths" in out
     assert "info net-a.json:   added .tape[].kind" in out
+
+
+def test_an_object_gone_null_with_its_na_reason_is_data(tmp_path, capsys) -> None:
+    # The 3 Dec case: no cheaper alternative qualified, so the field is null with a reason, and
+    # `naReasons` (left out when empty) appears.
+    before = {"stats": {"24h": {"alternative": {"slug": "net-b", "costPer1k": 1.2}, "na": []}}}
+    reason = {"alternative": "no_cheaper_peer"}
+    after = {"stats": {"24h": {"alternative": None, "na": [], "naReasons": reason}}}
+    assert compare(before, after) == (
+        [],
+        ["removed .stats.24h.alternative.costPer1k", "removed .stats.24h.alternative.slug"],
+    )
+    assert run(tmp_path, {"net-a.json": before}, {"net-a.json": after}, "--verbose") == 0
+    out = capsys.readouterr().out
+    assert "DIFF" not in out
+    assert "info net-a.json: N/A data added .stats.24h.naReasons: alternative" in out
+    assert run(tmp_path, {"net-a.json": before}, {"net-a.json": after}) == 0
+    assert "N/A data" not in capsys.readouterr().out
+
+
+def test_a_change_its_na_reasons_do_not_explain_is_a_difference() -> None:
+    before = {"stats": {"24h": {"alternative": {"slug": "net-b"}, "costPer1k": 1.0}}}
+    after = {"stats": {"24h": {"alternative": None, "naReasons": {"latencyDeltaPct": "x"}}}}
+    found, unseen = compare(before, after)
+    assert found == [
+        "removed .stats.24h.costPer1k",
+        "type .stats.24h.alternative: object -> null",
+    ]
+    assert unseen == ["removed .stats.24h.alternative.slug"]
+    assert compare(after, before)[0] == [
+        "added .stats.24h.costPer1k",
+        "type .stats.24h.alternative: null -> object",
+    ]
+
+
+def test_an_event_value_gone_null_with_its_na_reason_is_data() -> None:
+    before = {"changelog": [event("catalog", plan={"gb": 5})]}
+    after = {"changelog": [{**event("catalog", plan=None), "naReasons": {"values.plan": "x"}}]}
+    assert compare(before, after) == ([], ["removed .changelog[]<catalog>.values.plan.gb"])
+    assert compare({"changelog": [event("catalog", plan=None)]}, before)[0] == [
+        "type .changelog[]<catalog>.values.plan: null -> object"
+    ]
+
+
+def test_an_entry_added_to_na_reasons_only_is_data() -> None:
+    before = {"score": None, "rank": None, "naReasons": {"score": "few_requests"}}
+    reasons = {"score": "few_requests", "rank": "held"}
+    na = {"na": ["score", "rank"], "naReason": "x", "naReasons": reasons}
+    after = {"score": None, "rank": None, **na}
+    assert compare(before, after) == ([], [])
+    assert ak.na_changes(ak.shape_of(before), ak.shape_of(after)) == [
+        "N/A data added .na: rank",
+        "N/A data added .na: score",
+        "N/A data added .naReasons: rank",
+    ]
+
+
+def test_na_paths_name_list_positions_and_keys_from_their_entity() -> None:
+    plans = {"plans": [{"gb": 5, "ips": 3}]}
+    before = {"profile": {"pricing": plans, "targets": {"web": {"mb": 1}}}}
+    na = ["pricing.plans[0].ips", "targets[web]", 7]
+    after = {"profile": {"pricing": {"plans": [{"gb": 5}]}, "targets": {}, "na": na}}
+    assert compare(before, after) == (
+        [],
+        [
+            "removed .profile.pricing.plans[].ips",
+            "removed .profile.targets.web",
+            "removed .profile.targets.web.mb",
+        ],
+    )
+
+
+def test_a_contract_null_object_gone_null_is_no_difference() -> None:
+    # The API never lists a null by contract in `na` (a reseller signature that is not there).
+    before = {"networks": [{"slug": "a", "likelyUpstream": {"slug": "b"}, "na": []}]}
+    after = {"networks": [{"slug": "a", "likelyUpstream": None, "na": []}]}
+    assert compare(before, after) == ([], ["removed .networks[].likelyUpstream.slug"])
+    upstream = {"insights": {"exclusivity": [{"upstream": {"slug": "b"}}]}}
+    assert compare(upstream, {"insights": {"exclusivity": [{"upstream": None}]}})[0] == []
+    plans = {"productMeasurements": {"res": {"pricing": {"plans": [{"catalog": {"tier": {}}}]}}}}
+    gone = {"productMeasurements": {"res": {"pricing": {"plans": [{"catalog": {"tier": None}}]}}}}
+    assert compare(plans, gone)[0] == []
+
+
+def test_tape_rows_and_their_values_are_null_by_contract() -> None:
+    before = {"tape": [{**event("move", cell={"a": 1}), "target": {"id": "x"}}]}
+    after = {"tape": [{**event("move", cell=None), "target": None}]}
+    assert compare(before, after)[0] == []
+    other = {"changelog": [event("move", cell={"a": 1})]}
+    assert compare(other, {"changelog": [event("move", cell=None)]})[0] == [
+        "type .changelog[]<move>.values.cell: object -> null"
+    ]
+
+
+def test_an_event_field_gone_null_with_its_na_reason_is_data() -> None:
+    before = {"changelog": [{**event("outage"), "incident": {"id": 1}}]}
+    after = {"changelog": [{**event("outage"), "incident": None, "naReasons": {"incident": "x"}}]}
+    assert compare(before, after)[0] == []
+    unlisted = {"changelog": [{**event("outage"), "incident": None}]}
+    assert compare(before, unlisted)[0] == ["type .changelog[].incident: object -> null"]
+
+
+def test_na_keys_in_some_list_items_do_not_warn() -> None:
+    before = {"rows": [{"slug": "a", "naReasons": {"x": "y"}}, {"slug": "b", "naReasons": {}}]}
+    after = {"rows": [{"slug": "a", "naReasons": {"x": "y"}}, {"slug": "b"}]}
+    assert ak.warnings(ak.shape_of(before), ak.shape_of(after)) == []
+
+
+def test_the_contract_nulls_match_the_api() -> None:
+    source = (ROOT / "api" / "internal" / "build" / "na.go").read_text(encoding="utf-8")
+    block = source.split("var contractNull = map[string]bool{", 1)[1].split("\n}", 1)[0]
+    assert set(re.findall(r'"([^"]+)":\s*true', block)) == ak.CONTRACT_NULL
+    tape = re.search(r"var tapeContractNull = \[\]string\{([^}]*)\}", source)
+    assert tuple(re.findall(r'"([^"]+)"', tape[1])) == ak.TAPE_CONTRACT_NULL
 
 
 def test_an_empty_object_stays_evidence() -> None:

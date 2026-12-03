@@ -46,7 +46,10 @@ change: it is the one list of the URLs to check.
    It exits 0 when no file has a difference; it prints each difference (a key added or removed,
    a value changing type, a file in one folder only) and exits 1 otherwise. Its docstring gives
    the rules: list items are compared by the union of their keys, event `values` per event kind,
-   and `null` or an empty list is no evidence either way. A difference the release means to make
+   and `null` or an empty list is no evidence either way. It ignores N/A reasons (API-KEYSETS-2):
+   `na`, `naReason` and `naReasons` are data, never keys (`--verbose` lists their changes), and
+   an object turned `null` is a difference only when that capture's `na`/`naReasons` does not
+   list it. A difference the release means to make
    is listed in `api/CHANGES.md`; any other blocks the deploy. Put its summary line in the deploy
    request, with its `WARN` lines (a key now missing from some items of a list) if there are any.
 
