@@ -244,6 +244,8 @@ class NodeAgent:
         self.pacer = StartPacer()
         self.health = HostHealth()
         self.active: dict[int, Active] = {}
+        # Runs a hook found the node's own fault as they ended (browser RunTiming.node_fault).
+        self.node_faults: dict[int, str] = {}
         self.tasks: set[asyncio.Task[None]] = set()
         self.node_id: int | None = None
         self.session: aiohttp.ClientSession | None = None
@@ -520,7 +522,8 @@ class NodeAgent:
                 discard = True
                 await self._fail(batch_id, "node_shutdown")
                 return
-            fault = await self._node_fault(batch_id, summary, first)
+            fault = self.node_faults.pop(batch_id, None)
+            fault = fault or await self._node_fault(batch_id, summary, first)
             if fault is not None:
                 # Our side failed, not the network: no upload, so nothing judges or counts it.
                 discard = True
@@ -543,6 +546,7 @@ class NodeAgent:
             if held:
                 await self.pool.release(held)
             self.active.pop(batch_id, None)
+            self.node_faults.pop(batch_id, None)
             if discard and directory is not None:
                 await asyncio.to_thread(shutil.rmtree, directory, True)
 

@@ -66,7 +66,7 @@ from .run import BundleSink as BundleSink
 from .run import JsonLog as JsonLog
 from .run import RunTiming as RunTiming
 from .run import RunTransport as RunTransport
-from .run import StallWatch, run_deadline, run_slot
+from .run import StallWatch, launched, run_deadline, run_slot
 from .run import _iso as _iso
 from .run import _percentile as _percentile
 from .run import slot_deadline as slot_deadline
@@ -325,7 +325,7 @@ class BrowserHost:
         self.by_network = {agent.network.name: agent for agent in self.agents}
 
     async def _launch_one(self, engine: str) -> Pooled:
-        handle = await self._launch[engine]()
+        handle = await launched(self._launch[engine])  # LaunchFailed: NODE-FAULT-2
         identity = getattr(handle, "identity", None)
         if not isinstance(identity, dict):
             return handle
@@ -473,6 +473,8 @@ class BrowserHost:
     ) -> None:
         now = time.time()
         self.busy_ms += timing.busy_ms
+        if fault := timing.node_fault():  # every try failed to launch: ours (NODE-FAULT-2)
+            self.by_network[network.name].node_faults[assignment["batch_id"]] = fault
         if isinstance(timing.inner, rawfiles.FileRecorder) and timing.sampler is not None:
             timing.inner.samples(timing.sampler.lines)
         self.log.write(
