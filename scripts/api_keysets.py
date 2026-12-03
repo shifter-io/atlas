@@ -19,11 +19,12 @@ home-24h.json, net-<slug>.json); every JSON file present in both folders is comp
 - Types: a value changing type at a path (number to string, object to list) is a difference.
   `null` against any type is not, because the API serves `null` with an `na` reason, except an
   object against a `null` that its capture does not list in `na`/`naReasons` (a real type
-  change, printed as `object -> null`). In the same way, the keys under a value that is null,
-  or under a list that is empty, in the other capture are no difference: that capture has no
-  evidence for them. Their count is printed per file
-  ("not compared, no evidence on one side"), and with --verbose their paths, so a whole subtree
-  gone null stays visible.
+  change, printed as `object -> null`). A null by contract, which the API never lists
+  (`CONTRACT_NULL`, a copy of the API's own set), is explained all the same. In the same way,
+  the keys under a value that is null, or under a list that is empty, in the other capture are
+  no difference: that capture has no evidence for them. Their count is printed per file ("not
+  compared, no evidence on one side"), and with --verbose their paths, so a whole subtree gone
+  null stays visible.
 - N/A reasons (API-KEYSETS-2): `na`, `naReason` and `naReasons` are data, not keys. Their
   entries are the paths of an entity's nulls (from that entity, list positions as `[]`), so
   they never count as added or removed keys, and appearing or vanishing (`naReasons` is left
@@ -49,6 +50,39 @@ from typing import Any
 Qual = tuple[str, str]  # (path of an event list's items, event kind)
 NA_KEYS = frozenset({"na", "naReason", "naReasons"})  # N/A reasons: data, never keys
 _POSITION = re.compile(r"\[([^\]]*)\]")
+_KIND = re.compile(r"<[^>]*>")
+# Nulls by contract, never listed in `na` (api/internal/build/na.go: contractNull, as patterns
+# from the entity with list positions as `[]`; a path ending in one is explained) ...
+CONTRACT_NULL = frozenset(
+    {
+        "pricing.plans[].catalog.tier",
+        "framework",
+        "overlap.likelyUpstream",
+        "pricing.plans[].gb",
+        "pricing.plans[].ips",
+        "at",
+        "invoiceMonth",
+        "linkedRunId",
+        "providerReply",
+        "rejectionReason",
+        "overlapShare",
+        "providerSlug",
+        "providerName",
+        "delta",
+        "group",
+        "incidents[].endedAt",
+        "observedDays",
+        "market.observedDays",
+        "likelyUpstream",
+        "insights.exclusivity[].upstream",
+        "profile",
+        "partialCostPer1k",
+        "partialCostPer1kAllTargets",
+    }
+)
+# ... and a tape row's fields that are (tapeContractNull), every null in its values included
+TAPE_CONTRACT_NULL = ("country", "region", "target", "severity", "values")
+_TAPE_NULL = re.compile(rf"(^|\.)tape\[\]\.({'|'.join(TAPE_CONTRACT_NULL)})(\.|$)")
 
 
 @dataclass
@@ -110,20 +144,30 @@ def _add(shape: Shape, path: str, parent: str, value: Any, quals: frozenset[Qual
             _add(shape, path + "[]", path, item, quals)
 
 
-def _add_na(shape: Shape, path: str, entity: str, value: Any) -> None:
-    """Record an entity's N/A entries as data and the paths of the nulls they explain."""
+def _add_na(shape: Shape, path: str, entity: str, value: Any, kind: str | None = None) -> None:
+    """Record an entity's N/A entries as data and the paths of the nulls they explain; on an
+    event item (`kind`), a `values.<key>` entry names that kind's value."""
     names = value if isinstance(value, dict | list) else []
     for name in (n for n in names if isinstance(n, str)):
         shape.na_data.add(f"{path}: {name}")
+        base = f"{entity}<{kind}>" if kind and name.startswith("values.") else entity
         # `plans[3]` is a list position; `targets[<id>]` may also be an object's key
         listed = _POSITION.sub("[]", name)
         keyed = _POSITION.sub(lambda m: f".{m[1]}" if m[1] and not m[1].isdigit() else "[]", name)
-        shape.explained |= {f"{entity}.{listed}", f"{entity}.{keyed}"}
+        shape.explained |= {f"{base}.{listed}", f"{base}.{keyed}"}
+
+
+def _contract_null(path: str) -> bool:
+    plain = _KIND.sub("", path)
+    if _TAPE_NULL.search(plain):
+        return True
+    parts = plain.lstrip(".").split(".")
+    return any(".".join(parts[i:]) in CONTRACT_NULL for i in range(len(parts)))
 
 
 def _count(shape: Shape, items: str, item: dict[str, Any]) -> None:
     shape.items[items] = shape.items.get(items, 0) + 1
-    for key in item:
+    for key in item.keys() - NA_KEYS:
         shape.carried[items, key] = shape.carried.get((items, key), 0) + 1
 
 
@@ -133,8 +177,8 @@ def _add_event(shape: Shape, path: str, item: dict[str, Any], quals: frozenset[Q
     rest = {k: v for k, v in item.items() if k != "values" and k not in NA_KEYS}
     _add(shape, items, path, rest, quals)
     _add(shape, items + ".values", items, {}, quals)
-    for key in NA_KEYS & item.keys():  # their `values.<key>` entries name this kind's values
-        _add_na(shape, f"{items}<{kind}>.{key}", f"{items}<{kind}>", item[key])
+    for key in NA_KEYS & item.keys():
+        _add_na(shape, f"{items}<{kind}>.{key}", items, item[key], kind)
     inner = quals | {(items, kind)}
     for key, child in item["values"].items():
         _add(shape, f"{items}<{kind}>.values.{key}", items + ".values", child, inner)
@@ -185,7 +229,7 @@ def _unexplained_null(path: str, before: Shape, after: Shape) -> bool:
     """An object in one capture and only null in the other, which does not list it as N/A."""
     for null, obj in ((before, after), (after, before)):
         if not null.types[path] and "object" in obj.types[path]:
-            return path not in null.explained
+            return path not in null.explained and not _contract_null(path)
     return False
 
 
