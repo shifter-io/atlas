@@ -180,7 +180,7 @@ async def test_a_run_that_ended_clean_or_left_nothing_is_not_read(tmp_path):
 
 def test_the_boot_time_is_read_from_the_kernel(tmp_path):
     stat = tmp_path / "stat"
-    stat.write_text("cpu  1 2 3\nbtime 1798754400\nprocesses 9\n")
+    stat.write_text("cpu  1 2 3\nbtime 1798783200\nprocesses 9\n")
     assert booted_at(stat) == datetime(2027, 1, 1, 6, tzinfo=UTC)
     stat.write_text("cpu  1 2 3\n")
     assert booted_at(stat) is None and booted_at(tmp_path / "missing") is None
