@@ -6,7 +6,8 @@ Fake DigitalOcean and fake ledgers; nothing leaves the machine."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 
 from campaign_fakes import CAMPAIGN_PROJECT, CID, running
 from campaign_hour_cases import PRE_CREATE, SCHEDULED, FakeClock, make_spec
@@ -26,7 +27,7 @@ from atlas.campaign.contracts import (
 )
 from atlas.campaign.tick import load_hour, save_hour
 from atlas.daily import dead_runs
-from atlas.daily.dead_runs import Sweep, booted_at, sweep
+from atlas.daily.dead_runs import Sweep, booted_at, dead_sids, sweep
 from atlas.daily.runner import RUN_LOCK
 from atlas.onboarding.files import lock, read_json
 
@@ -98,8 +99,8 @@ async def test_a_reset_leaves_one_runs_workers_and_one_pulse_hour_and_exactly_th
     assert all(rid in fake.droplets for rid in live + running_pulse)
     assert len(fake.droplets) == 20 + len(live) + len(running_pulse)  # production untouched
     daily, pulse = reports
-    assert daily["run"] == f"daily {CID}" and len(daily["removed"]) == 2 and not daily["left"]
-    expected = {"run": "pulse 20270101T22", "removed": sorted(PULSE_NODES), "refused": []}
+    assert daily["run"] == f"daily run {CID}" and len(daily["removed"]) == 2 and not daily["left"]
+    expected = {"run": "pulse hour 20270101T22", "removed": sorted(PULSE_NODES), "refused": []}
     assert pulse == expected | {"left": []}
     assert all(r.status == "destroyed" for r in pulse_fleet.load_nodes(hour_root).values())
     assert read_json(root / dead_runs.REPORT)["left"] == []
@@ -118,6 +119,36 @@ async def test_an_older_runners_root_counts_as_dead_only_after_a_boot_since_it_b
     assert not fake.deleted  # its hour has not passed
     (report,) = await swept(tmp_path, fake, booted=BOOT)
     assert deleted(fake) == sorted(workers) and len(report["removed"]) == 2
+
+
+async def test_a_run_killed_mid_hour_goes_at_once_but_never_while_its_lock_is_young(tmp_path):
+    """A free lock file proves the process dead whatever the hour (a reset at 02:01 is swept at
+    the boot); one younger than LOCK_SETTLE may be a run about to take it and is left alone."""
+    fake = world()
+    root, workers = daily_run(tmp_path / "daily", fake)
+    hour_root, pulses = pulse_hour(tmp_path / "pulse", fake)
+    mid = datetime(2027, 1, 1, 22, 20, tzinfo=UTC)
+    for path in (root / RUN_LOCK, hour_root / RUN_LOCK):
+        os.utime(path, (mid.timestamp() - 10, mid.timestamp() - 10))
+    assert await swept(tmp_path, fake, now=mid) == [] and not fake.deleted
+    later = mid + timedelta(minutes=2)
+    daily, pulse = await swept(tmp_path, fake, now=later)
+    assert deleted(fake) == sorted(workers + pulses) and len(daily["removed"]) == 2
+
+
+def test_the_droplet_check_learns_the_dead_runs_after_their_hour(tmp_path):
+    fake = world()
+    daily_run(tmp_path / "daily", fake)
+    live_root, _ = daily_run(tmp_path / "daily", fake, LIVE)
+    old, _ = daily_run(tmp_path / "daily", fake, "20270101t220000z-aaaaaaaaaaaa", lock_file=False)
+    after = timedelta(minutes=15)
+    early = datetime(2027, 1, 1, 23, 10, tzinfo=UTC)  # 10 minutes after the hour's end
+    assert dead_sids(tmp_path / "daily", early, BOOT, after) == set()
+    with lock(live_root / RUN_LOCK):
+        assert dead_sids(tmp_path / "daily", AFTER, None, after) == {"01234567"}
+        assert dead_sids(tmp_path / "daily", AFTER, BOOT, after) == {"01234567", "aaaaaaaa"}
+    assert not (old / RUN_LOCK).exists()  # an older runner's root is never given a lock file
+    assert dead_sids(tmp_path / "daily", AFTER, None, after) == {"01234567", "fedcba98"}
 
 
 async def test_what_the_guard_refuses_stays_up_and_is_reported(tmp_path):
@@ -161,10 +192,10 @@ async def test_a_run_over_the_cap_is_refused_whole_and_the_others_still_go(tmp_p
     spec_path(broken).write_text("{not json")
     reports = {r["run"]: r for r in await swept(tmp_path, fake)}
     assert deleted(fake) == sorted(small)
-    assert "over the cap of 3" in reports[f"daily {CID}"]["skipped"]
-    assert len(reports[f"daily {CID}"]["left"]) == 4
-    assert "over the cap of 3" in reports["pulse 20270101T22"]["skipped"]
-    assert reports[f"daily {broken.name}"]["error"] == "JSONDecodeError"
+    assert "over the cap of 3" in reports[f"daily run {CID}"]["skipped"]
+    assert len(reports[f"daily run {CID}"]["left"]) == 4
+    assert "over the cap of 3" in reports["pulse hour 20270101T22"]["skipped"]
+    assert reports[f"daily run {broken.name}"]["error"] == "JSONDecodeError"
 
 
 async def test_a_run_that_ended_clean_or_left_nothing_is_not_read(tmp_path):

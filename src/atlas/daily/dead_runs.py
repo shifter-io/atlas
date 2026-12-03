@@ -4,18 +4,22 @@ are removed at the orchestrator's start and every hour, not left up for hours.
 A daily run (`daily hour`, daily.runner) holds RUN_LOCK in its root and an hour of on-demand
 pulses (`daily pulse-hour`, campaign.pulse_ondemand) in its ledger for as long as the process
 lives; the kernel frees it when the process dies. The orchestrator's job `dead_runs` (at its
-start, so after a boot, and at HH:02) takes that lock first and leaves a run whose lock is held
-alone: the live run is never read past it. With the lock taken:
+start, so after a boot, and at HH:02) takes that lock first and leaves a run whose lock is held,
+or whose lock file is younger than LOCK_SETTLE (a run taking it), alone: the live run is never
+read past it. With the lock taken:
 
-- a daily run of the last LOOKBACK whose hour has passed and that is not known clean (its
-  `daily.json` or its last sweep found nothing left) goes through the runner's own clean-up
-  (runner.clean_up: an in-flight create taken by its exact name under the hour tag, then every
-  recorded worker through scope.guarded_delete on the run's own spec and ledger, RETIRE_BATCH
-  at once, and checked gone); the result is written to `<root>/dead-run.json`. A root an older
-  runner wrote (no lock file) counts as dead only when the manager booted after the run began;
+- a daily run of the last LOOKBACK that is not known clean (its `daily.json` or its last sweep
+  found nothing left) goes through the runner's own clean-up (runner.clean_up: an in-flight
+  create taken by its exact name under the hour tag, then every recorded worker through
+  scope.guarded_delete on the run's own spec and ledger, RETIRE_BATCH at once, and checked
+  gone); the result is written to `<root>/dead-run.json`. A root an older runner wrote (no lock
+  file) counts as dead only once its hour has passed and the manager booted after it began;
 - a pulse hour ledger (pulse_removal.hour_roots) with a node not destroyed, or an unsure
   create, goes through pulse_removal.remove_all (the same guarded path, 16 at once). A ledger
   without the lock file is left to the next hour's leftover sweep (pulse_ondemand), as before.
+
+`dead_sids` gives the droplet check (verify_cloud) the runs that are dead by the same rule, so
+it pages for their workers soon after their hour, not at the age limit.
 
 A run with more than RUN_CAP droplets up is refused whole (a broken ledger, not a reset). Nothing
 is deleted by a tag alone; what the guard refuses stays up, its record `destroy_refused`. A run
@@ -34,7 +38,8 @@ from pathlib import Path
 from typing import Any
 
 from ..campaign import pulse_adopt, pulse_fleet, pulse_removal
-from ..campaign.contracts import CAMPAIGN_ID_RE, CampaignSpec
+from ..campaign.contracts import CAMPAIGN_ID_RE, CampaignSpec, short_id
+from ..campaign.manager_pulse import PULSE_ROOT
 from ..campaign.tick import load_hour, load_spec
 from ..onboarding.files import atomic_json, lock, read_json
 from ..onboarding.scheduler import Clock
@@ -44,6 +49,8 @@ from .runner import RUN_LOCK
 
 LOOKBACK = timedelta(days=2)  # the daily roots searched, by the hour in their name
 HOUR = timedelta(hours=1)
+LOCK_SETTLE = 60.0  # seconds: a younger lock file may be one a starting run is about to take
+DAILY, PULSE = "daily run", "pulse hour"  # the reports' labels
 RUN_CAP = 200  # more droplets up than any hour plans (18 networks x 8 regions = 144)
 KIND = "dead_run_leftover"
 REPORT = "dead-run.json"
@@ -101,13 +108,46 @@ def _daily_roots(s: Sweep) -> list[Path]:
     ]
 
 
-def _may_be_dead(s: Sweep, root: Path, spec: CampaignSpec) -> bool:
-    """Its hour has passed, and it has the lock file (the caller then takes the lock) or, an
-    older runner's root without it, the manager booted after it began."""
-    if datetime.fromisoformat(spec.starts_at) + HOUR > s.now:
+def _settled(path: Path, now: datetime) -> bool:
+    """The lock file exists and is at least LOCK_SETTLE old."""
+    try:
+        return now.timestamp() - path.stat().st_mtime >= LOCK_SETTLE
+    except OSError:
         return False
-    began = datetime.fromisoformat(spec.created_at)
-    return (root / RUN_LOCK).exists() or (s.booted is not None and s.booted > began)
+
+
+def _may_be_dead(s: Sweep, root: Path, spec: CampaignSpec) -> bool:
+    """Its lock file has settled (the caller then takes the lock), or, an older runner's root
+    without one, its hour has passed and the manager booted after it began."""
+    if (root / RUN_LOCK).exists():
+        return _settled(root / RUN_LOCK, s.now)
+    passed = datetime.fromisoformat(spec.starts_at) + HOUR <= s.now
+    return passed and s.booted is not None and s.booted > datetime.fromisoformat(spec.created_at)
+
+
+def _held(path: Path) -> bool:
+    """Whether a live process holds the existing lock file `path` (probed, never kept)."""
+    try:
+        with lock(path):
+            return False
+    except ValueError:
+        return True
+
+
+def dead_sids(daily: Path, now: datetime, booted: datetime | None, after: timedelta) -> set:
+    """The short ids of the daily runs under `daily` whose process is dead (as the sweep
+    judges it) and whose hour ended at least `after` ago: the droplet check's dead runs."""
+    s, found = Sweep(daily, daily, None, None, now, booted), set()
+    for root in _daily_roots(s):
+        try:
+            spec = load_spec(root)
+        except (OSError, ValueError, KeyError, TypeError):  # unreadable: the age limit pages
+            continue
+        ended = datetime.fromisoformat(spec.starts_at) + HOUR + after <= now
+        probe = (root / RUN_LOCK).exists()
+        if ended and _may_be_dead(s, root, spec) and not (probe and _held(root / RUN_LOCK)):
+            found.add(short_id(spec.campaign_id))
+    return found
 
 
 async def _daily_run(s: Sweep, root: Path) -> dict | None:
@@ -125,14 +165,14 @@ async def _daily_run(s: Sweep, root: Path) -> dict | None:
         if len(up) > RUN_CAP:
             reason = f"{len(up)} workers up, over the cap of {RUN_CAP}: none removed"
             ids = [d.droplet_id or d.name for d in up]
-            return _report(f"daily {root.name}", left=ids, skipped=reason)
+            return _report(f"{DAILY} {root.name}", left=ids, skipped=reason)
         left, skipped = await runner.clean_up(root, spec, s.cloud, s.clock)
         after = load_hour(root, spec, 0).droplets
         pairs = [(old.status, new) for old, new in zip(was, after, strict=False)]
         removed = [n.name for o, n in pairs if o != "destroyed" and n.status == "destroyed"]
         refused = [d.name for d in after if d.status == "destroy_refused"]
         extra = {"skipped": skipped} if skipped else {}
-        report = _report(f"daily {root.name}", removed, refused, left, **extra)
+        report = _report(f"{DAILY} {root.name}", removed, refused, left, **extra)
         atomic_json(root / REPORT, report | {"swept_at": s.now.isoformat()})
     return report if removed or refused or left or skipped else None
 
@@ -148,7 +188,7 @@ def _pending(hour_root: Path) -> list[str]:
 
 async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
     """One pulse hour: None when it is alive, an older job's or has nothing up."""
-    if not (hour_root / RUN_LOCK).exists():  # an older job's: the next hour's sweep removes it
+    if not _settled(hour_root / RUN_LOCK, s.now):  # an older job's (no file) or one starting
         return None
     with ExitStack() as held:
         try:
@@ -160,19 +200,19 @@ async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
             return None
         if len(up) > RUN_CAP:
             reason = f"{len(up)} pulse droplets up, over the cap of {RUN_CAP}: none removed"
-            return _report(f"pulse {hour_root.name}", left=up, skipped=reason)
+            return _report(f"{PULSE} {hour_root.name}", left=up, skipped=reason)
         left = await pulse_removal.remove_all(hour_root, s.cloud, s.clock)
     records = pulse_fleet.load_nodes(hour_root)
     removed = [n for n in up if records[n].status == "destroyed"]
     refused = [n for n in up if records[n].status == "destroy_refused"]
-    return _report(f"pulse {hour_root.name}", removed, refused, [x["name"] for x in left])
+    return _report(f"{PULSE} {hour_root.name}", removed, refused, [x["name"] for x in left])
 
 
 async def sweep(s: Sweep) -> list[dict]:
     """Every dead run's report; one run's error never stops the others."""
     reports = []
-    runs = [("daily", _daily_run, root) for root in _daily_roots(s)]
-    runs += [("pulse", _pulse_hour, root) for root in pulse_removal.hour_roots(s.pulse)]
+    runs = [(DAILY, _daily_run, root) for root in _daily_roots(s)]
+    runs += [(PULSE, _pulse_hour, root) for root in pulse_removal.hour_roots(s.pulse)]
     for kind, step, root in runs:
         try:
             report = await step(s, root)
@@ -199,7 +239,8 @@ async def job(db, root: Path, now: datetime | None = None) -> dict[str, Any]:
         return {"skipped": "no DigitalOcean token on this server"}
     try:
         now = now or datetime.now(UTC)
-        s = Sweep(root / "daily", root / "pulse", cloud, Clock(), now, booted_at())
+        pulse = root / Path(PULSE_ROOT).name
+        s = Sweep(root / "daily", pulse, cloud, Clock(), now, booted_at())
         reports = await sweep(s)
     finally:
         await cloud.close()

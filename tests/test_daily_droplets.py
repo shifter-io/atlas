@@ -52,6 +52,47 @@ def test_orphans_per_tag_and_the_count_against_the_cap():
     assert (over[-1].ok, over[-1].detail) == (False, "3 up, more than 2")
 
 
+class PricedCloud(FakeCloud):
+    """Answers the sizes' list prices too (GET /v2/sizes)."""
+
+    async def request(self, method, path, params=None):
+        assert (method, path) == ("GET", "/v2/sizes")
+        return {"sizes": [{"slug": "s-1vcpu-1gb-amd", "price_hourly": 0.25}]}
+
+
+def test_a_dead_runs_workers_page_soon_with_their_cost_and_old_ones_page_anyway():
+    """DEAD-RUN-SWEEP-1: a worker of a dead run (its short id in `dead`) is an orphan at once; a
+    worker of a live run only past 3 hours; the text gives the orphans' cost per hour."""
+    cloud = PricedCloud(
+        [
+            droplet("atlas-0123abcd-h00-lon1-shifter", WORKER_TAG, timedelta(minutes=80)),
+            droplet("atlas-0123abcd-h00-fra1-shifter", WORKER_TAG, timedelta(minutes=80)),
+            droplet("atlas-99999999-h00-lon1-shifter", WORKER_TAG, timedelta(minutes=80)),
+            droplet("atlas-88888888-h00-lon1-shifter", WORKER_TAG, timedelta(hours=3, minutes=1)),
+        ]
+    )
+    worker, pulse, count = verify_cloud.watch(cloud, NOW, dead={"0123abcd"})
+    assert (worker.ok, pulse.ok, count.ok) == (False, True, True)
+    assert worker.detail.startswith("4 up, 3 orphans (about 0.75 USD per hour): ")
+    assert "atlas-99999999" not in worker.detail and "atlas-88888888" in worker.detail
+    unpriced = verify_cloud.watch(FakeCloud(cloud.found), NOW, dead={"0123abcd"})
+    assert unpriced[0].detail.startswith("4 up, 3 orphans: ")
+
+
+def test_unreadable_dead_runs_leave_the_age_limit(monkeypatch, capsys):
+    def unreadable(*args):
+        raise PermissionError("run.lock")
+
+    from atlas.daily import dead_runs
+
+    monkeypatch.setattr(dead_runs, "dead_sids", unreadable)
+    monkeypatch.setattr(do_api, "file_token", lambda path: "t")
+    monkeypatch.setattr(do_api, "DigitalOcean", lambda token: FakeCloud())
+    monkeypatch.setattr(cli, "utc_now", lambda: NOW)
+    assert main(["daily", "droplets", "--do-token-file", "t.txt"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"{WORKER_TAG}\tok\t0 up, 0 orphans"
+
+
 def test_an_unreadable_cloud_is_one_failed_check():
     cloud = FakeCloud(error=TokenError("token file is empty"))
     checks = verify_cloud.watch(cloud, NOW)

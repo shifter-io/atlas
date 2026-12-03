@@ -2,9 +2,10 @@
 
 - droplets: the daily test's workers (WORKER_TAG) and the pulse nodes (PULSE_TAG) up now, listed
   by tag (DigitalOcean.list_tag, a GET); a pulse node created more than ORPHAN ago (an hour plus
-  30 minutes) outlived its hour, a worker more than WORKER_ORPHAN ago (a country test runs until
-  it is finished: its hour's safety stop and grace, daily.overtime, plus 30 minutes): an orphan.
-  Nothing is ever deleted.
+  30 minutes) outlived its hour, a worker more than WORKER_ORPHAN ago (3 hours, whatever its run:
+  the owner's rule of 2026-12-03) or of a run whose process is dead DEAD_AFTER past its hour's end
+  (daily.dead_runs.dead_sids, DEAD-RUN-SWEEP-1): an orphan. The orphans' estimated cost per hour
+  (the sizes' list prices, GET /v2/sizes) is in the check's text. Nothing is ever deleted.
 - archive: with archive.enabled and raw.spool_dir set (the raw_upload job's switches), every
   network that stored a non-browser run in the hour needs its raw files in Spaces under the
   hour or the next one (archive.rawhours: a run is spooled when it is imported, which can be in
@@ -21,6 +22,7 @@ now, plus the count of both tags' droplets against CAP, near the account's dropl
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -31,11 +33,11 @@ from ..campaign.contracts import PULSE_TAG, WORKER_TAG, with_legacy
 from ..legacy_names import current
 from ..orchestrator.control import read_setting
 from ..storage import connect
-from . import overtime
 from .verify import HOUR, SETTLE, Check, Hour, Report, listed, total
 
 ORPHAN = HOUR + SETTLE
-WORKER_ORPHAN = overtime.SAFETY + overtime.STOP_GRACE + SETTLE
+WORKER_ORPHAN = timedelta(hours=3)  # pages whatever its run; its runs end by HH:45 (cell stop)
+DEAD_AFTER = timedelta(minutes=15)  # a dead run's workers page this long after its hour's end
 ARCHIVE_DUE = HOUR + timedelta(minutes=15)  # the next hour's end, its settle and one upload run
 TAGS = (WORKER_TAG, PULSE_TAG)
 CAP = 250  # more droplets up than this is near the account's droplet limit (MONITOR-1)
@@ -46,44 +48,71 @@ NETWORKS_SQL = (
 )
 
 
-async def _list_tags(cloud) -> list:
+async def _list_tags(cloud) -> tuple[list, dict[str, float]]:
+    """Both tags' droplets and the sizes' hourly prices."""
     try:
         # A droplet tagged before the rename (legacy_names) counts under its current tag.
-        return [droplet for tag in with_legacy(list(TAGS)) for droplet in await cloud.list_tag(tag)]
+        tags = with_legacy(list(TAGS))
+        return [d for tag in tags for d in await cloud.list_tag(tag)], await _prices(cloud)
     finally:
         await cloud.close()
 
 
-def _tag_checks(found: list, now: datetime) -> list[Check]:
-    """Each tag's droplets up now and its orphans."""
+async def _prices(cloud) -> dict[str, float]:
+    """Each size's hourly list price; {} when they cannot be read (the text then has no cost)."""
+    try:
+        sizes = (await cloud.request("GET", "/v2/sizes", params={"per_page": 200}))["sizes"]
+        return {size["slug"]: float(size["price_hourly"]) for size in sizes}
+    except Exception:  # boundary: the check still runs, only without the cost
+        return {}
+
+
+def _orphan(droplet, tag: str, now: datetime, dead: Collection[str]) -> bool:
+    """Older than its tag's limit, or a worker of a dead run (its name's short id)."""
+    if now - droplet.created_at > (WORKER_ORPHAN if tag == WORKER_TAG else ORPHAN):
+        return True
+    parts = current(droplet.name).split("-")
+    return tag == WORKER_TAG and len(parts) > 2 and parts[1] in dead
+
+
+def _cost(orphans: list, prices: dict[str, float]) -> str:
+    if not orphans or any(d.size not in prices for d in orphans):
+        return ""
+    return f" (about {sum(prices[d.size] for d in orphans):.2f} USD per hour)"
+
+
+def _tag_checks(found: list, now: datetime, dead=frozenset(), prices=None) -> list[Check]:
+    """Each tag's droplets up now and its orphans, with their cost per hour when known."""
     checks = []
     for tag in TAGS:
         mine = [d for d in found if tag in map(current, d.tags)]
-        age = WORKER_ORPHAN if tag == WORKER_TAG else ORPHAN
-        orphans = sorted(d.name for d in mine if now - d.created_at > age)
-        detail = f"{len(mine)} up, {len(orphans)} orphans" + listed(orphans)
-        checks.append(Check("droplets", tag, not orphans, detail))
+        orphans = sorted((d for d in mine if _orphan(d, tag, now, dead)), key=lambda d: d.name)
+        names = [d.name for d in orphans]
+        detail = f"{len(mine)} up, {len(orphans)} orphans" + _cost(orphans, prices or {})
+        checks.append(Check("droplets", tag, not orphans, detail + listed(names)))
     return checks
 
 
 def droplets(cloud, hour: Hour) -> list[Check]:
     """Each tag's droplets up now and its orphans, then the total."""
     try:
-        found = asyncio.run(_list_tags(cloud))
+        found, prices = asyncio.run(_list_tags(cloud))
     except Exception as error:  # boundary: an unreadable cloud fails the check, not the report
         return total("droplets", [], f"not listed ({type(error).__name__})", False)
-    return total("droplets", _tag_checks(found, hour.now), f"{len(found)} up now (read only)")
+    checks = _tag_checks(found, hour.now, prices=prices)
+    return total("droplets", checks, f"{len(found)} up now (read only)")
 
 
-def watch(cloud, now: datetime, cap: int = CAP) -> list[Check]:
-    """MONITOR-1: each tag's orphans, then both tags' droplets up against `cap`. A cloud that
-    cannot be read is one failed check, subject `list`."""
+def watch(cloud, now: datetime, cap: int = CAP, dead: Collection[str] = ()) -> list[Check]:
+    """MONITOR-1: each tag's orphans (`dead`: the short ids of dead runs), then both tags'
+    droplets up against `cap`. A cloud that cannot be read is one failed check, subject `list`."""
     try:
-        found = asyncio.run(_list_tags(cloud))
+        found, prices = asyncio.run(_list_tags(cloud))
     except Exception as error:  # boundary: the alert says what failed, the script goes on
         return [Check("droplets", "list", False, f"not listed ({type(error).__name__})")]
     detail = f"{len(found)} up" + ("" if len(found) <= cap else f", more than {cap}")
-    return _tag_checks(found, now) + [Check("droplets", "count", len(found) <= cap, detail)]
+    checks = _tag_checks(found, now, frozenset(dead), prices)
+    return checks + [Check("droplets", "count", len(found) <= cap, detail)]
 
 
 def _archived(spaces: Spaces, hour: Hour) -> set[str]:
