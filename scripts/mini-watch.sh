@@ -4,6 +4,7 @@
 # logical name, so a mini whose home address changes still reports. Written for macOS bash 3.2.
 #
 #   mini-watch.sh check --host browser-<n> --state <dir> --label <label> [--gap-minutes 27]
+#                 [--repeat-hours 6] [--recover-minutes 30]
 #   mini-watch.sh test --host browser-<n>          one test post
 #   mini-watch.sh silence <minutes>                no messages for that long (0 ends it)
 #
@@ -15,13 +16,22 @@
 # at the limit pages once (MINI-DISK-1). Its first message says whether the node or the machine
 # fills the disk (MINI-DISK-2): the node's state folder in all and its biggest entries, the swap
 # in use, the rest of the volume's use and the biggest readable folders outside the node.
+# Never a stream (MINI-ALERT-1): a check posts "failed" at most once per --repeat-hours, and
+# "recovered" only after a posted failure that lasted --recover-minutes; at most DAY_CAP posts a
+# day in all. A disk the machine fills, not the node, is one post a day for information, unless
+# it is above DISK_CRIT. What stays out of Slack is a line on stdout (the node's logs folder) and
+# a count in the node's logs/mini-watch.json, which its heartbeat takes to the manager.
 set -euo pipefail
 
 WEBHOOK=$HOME/.config/atlas/slack-webhook
 STATE=${ATLAS_WATCH_STATE:-$HOME/.local/state/atlas-mini-watch}
-LIMIT=600        # the same check at most once per 10 minutes (only when it flaps)
 DISK_MAX=85      # percent of the state folder's file system: pages above it
 DISK_CLEAR=80    # and clears at or below it (the node's start guard: browser/spool.py)
+DISK_CRIT=92     # pages whatever fills the disk (spool.py CRITICAL_PERCENT)
+OWN_PERCENT=5    # below this share of the volume the node does not fill it (spool.py)
+REPEAT=6         # hours between two "failed" posts of one check
+RECOVER=30       # minutes a posted failure lasts before its "recovered" posts
+DAY_CAP=4        # Slack posts a day (UTC) in all
 LOAD_MAX=2       # the 15-minute load per CPU
 PENDING_MAX=3    # bundles waiting to upload at the last hour line
 GAP=27           # minutes between two runs of the host's queue; late after 2 gaps
@@ -123,24 +133,40 @@ swap_used() {
 # node or the machine fills the disk: the node's state folder (its own total and biggest
 # entries), the swap (macOS keeps it on its own volume of the same container, so it takes the
 # same free space without counting in `used`) and the rest of `used`, which is not the node's.
+disk_sizes() {
+  { du -sk "$NODE_STATE"/* "$HOME"/Library/Caches/* /private/var/folders 2> /dev/null \
+    || true; } | sort -rn | split_sizes
+}
+
 breakdown() {
-  local used=$1 sizes node own outside
-  sizes=$({ du -sk "$NODE_STATE"/* "$HOME"/Library/Caches/* /private/var/folders 2> /dev/null \
-    || true; } | sort -rn | split_sizes)
-  IFS='|' read -r node own outside <<< "$sizes"
+  local used=$1 node own outside
+  IFS='|' read -r node own outside <<< "$2"
   echo "the node $(human "$node") ($own); swap used $(swap_used);" \
     "the rest $(human $(( used > node ? used - node : 0 ))), not the node's" \
     "(biggest readable: $outside)"
 }
 
-# Above DISK_MAX it fails; once down, it fails until the disk is at DISK_CLEAR or less.
+# Above DISK_MAX it fails; once down, it fails until the disk is at DISK_CLEAR or less. A new
+# failure's level (disk.level, read by gate): critical above DISK_CRIT, info when the node holds
+# less than OWN_PERCENT of the volume, else page. An info failure that turns critical reopens.
 disk_ok() {
-  local used pct detail="" limit=$DISK_MAX
+  local size used pct sizes detail="" limit=$DISK_MAX level=page
+  read -r size used pct < <(df -Pk "$NODE_STATE" \
+    | awk 'NR == 2 { sub("%", "", $5); print $2, $3, $5 }')
+  pct=${pct:-100}
+  if (( pct > DISK_CRIT )) && [ "$(cat "$STATE/disk.level" 2> /dev/null)" = info ]; then
+    rm -f "$STATE/disk.down"
+  fi
   [ ! -f "$STATE/disk.down" ] || limit=$DISK_CLEAR
-  read -r used pct < <(df -Pk "$NODE_STATE" | awk 'NR == 2 { sub("%", "", $5); print $3, $5 }')
-  (( ${pct:-100} > limit )) || return 0
+  (( pct > limit )) || return 0
   # Measured only for the first message: an alert already open posts nothing (health).
-  [ -f "$STATE/disk.down" ] || detail="; $(breakdown "${used:-0}")" || true
+  if [ ! -f "$STATE/disk.down" ]; then
+    sizes=$(disk_sizes)
+    if (( pct > DISK_CRIT )); then level=critical
+    elif (( ${sizes%%|*} * 100 < OWN_PERCENT * ${size:-0} )); then level=info; fi
+    echo "$level" > "$STATE/disk.level"
+    detail="; $(breakdown "${used:-0}" "$sizes")"
+  fi
   echo "the disk is ${pct}% full (clears at ${DISK_CLEAR}%)${detail}"
   return 1
 }
@@ -151,6 +177,74 @@ load_ok() {
   cpus=$(sysctl -n hw.ncpu)
   awk -v l="$load" -v c="$cpus" -v m="$LOAD_MAX" 'BEGIN { exit !(l <= c * m) }' \
     || { echo "the 15-minute load is $load on $cpus CPUs"; return 1; }
+}
+
+# Today's (UTC) Slack posts and held-back events: "<day> <posts> <held>" in the watchdog's state,
+# and as JSON in the node's logs folder for its heartbeat (spool.py). count <posts|held> [text].
+count() {
+  local day d posts=0 held=0 file
+  day=$(utc "$(now)" +%F)
+  read -r d posts held < "$STATE/day" 2> /dev/null || true
+  [ "${d:-}" = "$day" ] || posts=0 held=0
+  if [ "$1" = posts ]; then posts=$(( posts + 1 )); else held=$(( held + 1 )); fi
+  echo "$day $posts $held" > "$STATE/day"
+  [ "$1" = posts ] || printf '%s\n' "${2%%$'\n'*}" > "$STATE/last-held"
+  [ -n "${NODE_STATE:-}" ] && [ -d "$NODE_STATE/logs" ] || return 0
+  file=$NODE_STATE/logs/mini-watch.json
+  { printf '{"day": "%s", "posts": %d, "held": %d, "last_held": %s}\n' "$day" "$posts" "$held" \
+    "$(json_string "$(cat "$STATE/last-held" 2> /dev/null || true)")" > "$file.tmp" \
+    && mv "$file.tmp" "$file"; } 2> /dev/null || echo "${0##*/}: $file not written" >&2
+}
+
+# Kept out of Slack: a line on stdout and the day's count; the event counts as handled.
+held() {
+  POSTED=1
+  echo "$(utc "$(now)" +%FT%TZ) $TITLE: not posted ($1): $2"
+  count held "$2"
+}
+
+# The daily cap over every post: the last one says so; the rest of the day goes to held.
+post() {
+  local d posts=0
+  read -r d posts _ < "$STATE/day" 2> /dev/null || true
+  [ "${d:-}" = "$(utc "$(now)" +%F)" ] || posts=0
+  if (( posts >= DAY_CAP )); then held "daily limit of $DAY_CAP posts" "$1"; return 0; fi
+  if (( posts + 1 == DAY_CAP )); then
+    set -- "$1 (post $DAY_CAP of $DAY_CAP today: further events go to the mini's log until 00:00 UTC)"
+  fi
+  slack_post "$1" || return 1
+  count posts
+}
+
+# MINI-ALERT-1, asked by slack.sh's alert: whether a check's message posts (module comment).
+gate() {
+  local service=$1 kind=$2 key=$3 detail=$4 base=$STATE/${1//\//_} since level day
+  level=$(cat "$base.level" 2> /dev/null || true)  # only the disk check has one
+  if [ "$kind" = recovered ]; then
+    since=$(cat "$base.since" 2> /dev/null || echo 0)
+    if [ "$level" != info ] && (( $(cat "$base.check-failed" 2> /dev/null || echo -1) >= since )) \
+      && (( $(now) - since >= RECOVER * 60 )); then return 0; fi
+    held "short or not paged" "$service: recovered after $(( ($(now) - since) / 60 )) min"
+    return 1
+  fi
+  now > "$base.since"
+  if [ "$level" = info ]; then
+    day=$(utc "$(now)" +%F)
+    if [ "$(cat "$base.info-day" 2> /dev/null)" = "$day" ]; then
+      held "informational, posted today" "$service: $detail"
+    elif post "$TITLE: $service, for information (the machine fills it, not the node): $detail"; then
+      echo "$day" > "$base.info-day"
+      POSTED=1
+    else
+      echo "${0##*/}: posting to Slack failed" >&2
+      FAILED=1
+    fi
+    return 1
+  fi
+  if [ "$level" = critical ] || [ ! -f "$key" ] \
+    || (( $(now) - $(cat "$key") >= REPEAT * 3600 )); then return 0; fi
+  held "posted less than $REPEAT h ago" "$service: $detail"
+  return 1
 }
 
 check() {
@@ -177,6 +271,8 @@ main() {
       --state) NODE_STATE=$2 ;;
       --label) LABEL=$2 ;;
       --gap-minutes) GAP=$2 ;;
+      --repeat-hours) REPEAT=$2 ;;
+      --recover-minutes) RECOVER=$2 ;;
       *) break ;;
     esac
     shift 2
@@ -187,13 +283,15 @@ main() {
     check|test)
       [[ ${MINI:-} =~ ^browser-[0-9]+$ ]] || die "--host must be browser-<n>"
       [[ $GAP =~ ^[1-9][0-9]*$ ]] || die "--gap-minutes must be a whole number of minutes"
+      [[ $REPEAT =~ ^[1-9][0-9]*$ ]] || die "--repeat-hours must be a whole number of hours"
+      [[ $RECOVER =~ ^[0-9]+$ ]] || die "--recover-minutes must be a whole number of minutes"
       TITLE="Atlas mini $MINI"
       if [ "$command" = test ]; then post "$TITLE: watchdog installed"; else check; fi ;;
     silence)
       [[ ${1:-} =~ ^[0-9]+$ ]] || die "usage: mini-watch.sh silence <minutes>"
       echo $(( $(now) + 10#$1 * 60 )) > "$STATE/silence"
       echo "mini alerts silenced for $1 minute(s)" ;;
-    *) die "usage: mini-watch.sh check --host browser-<n> --state <dir> --label <label> [--gap-minutes N] | test --host browser-<n> | silence <minutes>" ;;
+    *) die "usage: mini-watch.sh check --host browser-<n> --state <dir> --label <label> [--gap-minutes N] [--repeat-hours N] [--recover-minutes N] | test --host browser-<n> | silence <minutes>" ;;
   esac
 }
 

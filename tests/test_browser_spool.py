@@ -4,6 +4,7 @@ launchd logs. The host's own wiring (a refused run, the heartbeat report) is at 
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -186,6 +187,23 @@ def test_drops_are_counted_and_reported_once_the_manager_took_them(tmp_path):
     sent()
     assert spooled.spool.report(SHIFTER)[0] == {}
 
+
+
+def test_the_heartbeat_carries_what_the_mini_watchdog_held_back_today(tmp_path):
+    """MINI-ALERT-1: the watchdog's day count reaches the manager while it holds back events."""
+    spooled = Spooled(tmp_path, 0)
+    today = SLOT.date().isoformat()
+    watch = spooled.state / spool.WATCH_FILE
+    watch.parent.mkdir(parents=True, exist_ok=True)
+    assert spooled.spool.report(SHIFTER)[0] == {}  # no file yet
+    for body in ("{not json", '["a list"]', json.dumps({"day": today, "posts": 2, "held": 0})):
+        watch.write_text(body)
+        assert spooled.spool.report(SHIFTER)[0] == {}
+    seen = {"day": today, "posts": 4, "held": 7, "last_held": "disk: the disk is 86% full"}
+    watch.write_text(json.dumps(seen | {"other": 1}))
+    assert spooled.spool.report(SHIFTER)[0] == {"mini_watch": seen}
+    watch.write_text(json.dumps(seen | {"day": "2000-01-01"}))  # an older day: nothing
+    assert spooled.spool.report(SHIFTER)[0] == {}
 
 def test_the_guard_cleans_then_refuses_a_run_on_a_critically_full_disk(tmp_path):
     spooled = Spooled(tmp_path, 2, hours=10, max_age_s=9.5 * HOUR)

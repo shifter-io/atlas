@@ -128,7 +128,7 @@ class Mini:
             assert result.returncode == 0, result.stderr
         return result
 
-    def check(self) -> list[str]:
+    def check(self, *extra: str) -> list[str]:
         before = len(self.posts())
         self.run(
             "check",
@@ -140,6 +140,7 @@ class Mini:
             LABEL,
             "--gap-minutes",
             self.gap,
+            *extra,
         )
         return self.posts()[before:]
 
@@ -263,6 +264,13 @@ def test_the_rotated_log_is_read_and_no_run_is_a_failure(mini: Mini) -> None:
     assert mini.check() == [f"{HEAD}queue: check failed: no finished run in the node's log"]
 
 
+# The disk alert's breakdown when the node holds 10 of df's 100 KB: the node fills the disk.
+NODE_FILLS = (
+    "the node 10.0K (state/outbox 10.0K); swap used unknown; the rest 40.0K, not the node's "
+    "(biggest readable: none readable)"
+)
+
+
 def test_uploads_disk_and_load(mini: Mini) -> None:
     mini.log(run_at=T0 - 60, pending=4)
     once(
@@ -271,9 +279,12 @@ def test_uploads_disk_and_load(mini: Mini) -> None:
         "4 run bundles are waiting to upload",
         lambda: mini.log(run_at=mini.now - 60, pending=3),
     )
+    mini.now += 86400  # the daily cap: 2 posts a test here
+    mini.set("du", f"10\t{mini.node}/outbox\n")
     mini.set("disk", "86")
-    full = f"the disk is 86% full (clears at 80%); {NOTHING_READ}"
+    full = f"the disk is 86% full (clears at 80%); {NODE_FILLS}"
     once(mini, "disk", full, lambda: mini.set("disk", "80"))
+    mini.now += 86400
     mini.set("loadavg", "{ 9.00 9.00 8.50 }")
     once(mini, "load", "the 15-minute load is 8.50 on 4 CPUs", lambda: mini.set("loadavg", None))
 
@@ -325,6 +336,8 @@ def test_the_webhook_stays_secret_and_private(mini: Mini) -> None:
         ("check", "--host", "mini", "--state", "x", "--label", LABEL),
         ("check", "--host", "browser-2"),
         ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--gap-minutes", "0"),
+        ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--repeat-hours", "0"),
+        ("check", "--host", "browser-2", "--state", "x", "--label", LABEL, "--recover-minutes", "x"),
         ("silence", "soon"),
         ("nothing",),
     ],
@@ -388,3 +401,104 @@ def test_a_disk_at_the_limit_pages_once_and_shows_what_fills_it(mini: Mini) -> N
     assert mini.check() == [f"{HEAD}disk: recovered: ok again"]
     mini.set("disk", "85")
     assert mini.check() == []  # at the limit, not above it
+
+
+# MINI-ALERT-1: never a stream. Each check below is a new process, as under launchd: the gate's
+# state is in files, so it survives a watchdog restart.
+DISK_HEAD = f"{HEAD}disk: check failed: the disk is 86% full (clears at 80%); "
+
+
+def held(mini: Mini) -> dict:
+    return json.loads((mini.node / "logs" / "mini-watch.json").read_text())
+
+
+def test_a_disk_flapping_for_six_hours_pages_once_and_never_recovers(mini: Mini) -> None:
+    mini.set("du", f"10\t{mini.node}/outbox\n")  # the node fills it: a page, not information
+    posts = []
+    for step in range(36):  # 6 hours, every 10 minutes: 86%, then 80%, ...
+        mini.set("disk", "80" if step % 2 else "86")
+        posts += mini.check()
+        mini.now += 600
+    assert posts == [DISK_HEAD + NODE_FILLS]
+    assert held(mini)["held"] == 35  # 17 failures and 18 short recoveries, all to the log
+    assert held(mini)["last_held"] == "disk: recovered after 10 min"
+    mini.set("disk", "86")
+    assert mini.check() == [DISK_HEAD + NODE_FILLS]  # 6 quiet hours since its post: it posts
+
+
+def test_a_failure_of_two_hours_posts_once_and_recovers_once(mini: Mini) -> None:
+    mini.log(run_at=T0 - 60, pending=4)
+    posts = []
+    for _ in range(12):
+        posts += mini.check()
+        mini.now += 600
+    mini.log(run_at=mini.now - 60, pending=0)
+    posts += mini.check()
+    assert posts == [
+        f"{HEAD}uploads: check failed: 4 run bundles are waiting to upload",
+        f"{HEAD}uploads: recovered: ok again",
+    ]
+
+
+def test_settings_shorten_the_recovery_and_repeat_times(mini: Mini) -> None:
+    mini.log(run_at=T0 - 60, pending=4)
+    short = ("--repeat-hours", "1", "--recover-minutes", "5")
+    assert len(mini.check(*short)) == 1
+    mini.now += 300
+    mini.log(run_at=mini.now - 60, pending=0)
+    assert mini.check(*short) == [f"{HEAD}uploads: recovered: ok again"]
+    mini.log(run_at=mini.now - 60, pending=4)
+    assert mini.check(*short) == []  # within the hour
+    mini.log(run_at=mini.now - 60, pending=0)
+    mini.check(*short)
+    mini.now += 3600
+    mini.log(run_at=mini.now - 60, pending=4)
+    assert len(mini.check(*short)) == 1
+
+
+def test_the_daily_cap_holds_the_rest_of_the_day(mini: Mini) -> None:
+    mini.set("service", "missing")
+    mini.gap = "27"
+    mini.log(run_at=None, pending=4)  # its last run finished an hour ago: late
+    mini.set("du", f"10\t{mini.node}/outbox\n")
+    mini.set("disk", "86")
+    mini.set("loadavg", "{ 9.00 9.00 8.50 }")
+    posts = mini.check()
+    assert len(posts) == 4  # service, queue, uploads, disk; the load is held
+    assert posts[-1] == (
+        f"{DISK_HEAD}{NODE_FILLS} (post 4 of 4 today: further events go to the mini's log "
+        "until 00:00 UTC)"
+    )
+    assert held(mini) == {
+        "day": "2027-01-15",
+        "posts": 4,
+        "held": 1,
+        "last_held": f"{HEAD}load: check failed: the 15-minute load is 8.50 on 4 CPUs",
+    }
+    mini.now += 16 * 3600  # the next day (UTC): posts again
+    mini.set("service", None)
+    assert mini.check() == [f"{HEAD}browser service: recovered: ok again"]
+
+
+def test_a_disk_the_machine_fills_is_information_until_it_is_critical(mini: Mini) -> None:
+    info = (
+        f"Atlas mini browser-2: disk, for information (the machine fills it, not the node): "
+        f"the disk is 86% full (clears at 80%); {NOTHING_READ}"
+    )
+    mini.set("disk", "86")  # du reads nothing of the node's: the machine fills the disk
+    assert mini.check() == [info]
+    mini.now += 3600
+    mini.set("disk", "80")
+    assert mini.check() == []  # no "recovered" for information
+    mini.set("disk", "86")
+    assert mini.check() == []  # once a day
+    mini.set("disk", "93")
+    assert mini.check() == [
+        f"{HEAD}disk: check failed: the disk is 93% full (clears at 80%); {NOTHING_READ}"
+    ]
+    mini.now += 3600
+    mini.set("disk", "80")
+    assert mini.check() == [f"{HEAD}disk: recovered: ok again"]
+    mini.now += 86400
+    mini.set("disk", "86")
+    assert mini.check() == [info]  # the next day

@@ -68,14 +68,22 @@ json_string() {
   printf '"%s"' "$(printf '%s' "$s" | tr -d '\000-\037')"
 }
 
-post() {
+# Posts one message; mini-watch.sh wraps it in its daily cap (MINI-ALERT-1).
+post() { slack_post "$@"; }
+
+slack_post() {
   local url
   url=$(webhook_url)
   printf 'url = "%s"\n' "$url" | curl -fsS --max-time 10 -K - -o /dev/null \
     -H 'Content-Type: application/json' --data-binary "{\"text\": $(json_string "$1")}"
 }
 
-# One message per service and kind, at most every $LIMIT seconds; "recovered" is always posted.
+# Whether a message may post now: a problem at most every $LIMIT seconds, "recovered" always.
+# gate <service> <kind> <key: the file of its last post> <detail>; mini-watch.sh replaces it
+# (MINI-ALERT-1) and sets POSTED=1 for a message it keeps out of Slack on purpose.
+gate() { [ "$2" = recovered ] || [ ! -f "$3" ] || (( $(now) - $(cat "$3") >= LIMIT )); }
+
+# One message per service and kind, as gate allows; "recovered" is always posted.
 # With a unit, the caller's alert_details <unit> follows (the journal lines on the server).
 alert() {
   local service=$1 kind=$2 detail=$3 unit=${4:-} key text
@@ -84,9 +92,7 @@ alert() {
   if router_live; then POSTED=1; return 0; fi  # the router posts (route_flush)
   key=$STATE/${service//\//_}.$kind
   if (( $(cat "$STATE/silence" 2> /dev/null || echo 0) > $(now) )); then return 0; fi  # posted after
-  if [ "$kind" != recovered ] && [ -f "$key" ] && (( $(now) - $(cat "$key") < LIMIT )); then
-    return 0
-  fi
+  gate "$service" "$kind" "$key" "${detail%%$'\n'*}" || return 0
   text="<!everyone> $TITLE: $service: ${kind//-/ }: ${detail%%$'\n'*}"
   if [ -n "$unit" ]; then text+=$(alert_details "$unit"); fi
   if post "$text"; then now > "$key"; POSTED=1; else echo "${0##*/}: posting to Slack failed" >&2; FAILED=1; fi
