@@ -58,8 +58,11 @@ _PACKAGED = Path(__file__).resolve().parent / "overlap-combos.sql"
 _CHECKOUT = Path(__file__).resolve().parents[3] / "scripts" / "db" / "overlap-combos.sql"
 SQL_FILE = _PACKAGED if _PACKAGED.is_file() else _CHECKOUT
 
+# The running build's row: while it runs, every later fire of calculate adds a 'skipped' row
+# ("still running"), so the newest row is not it.
 BUILD_SQL = (
-    "SELECT status,started_at FROM job_runs WHERE job='calculate' ORDER BY started_at DESC LIMIT 1"
+    "SELECT started_at FROM job_runs WHERE job='calculate' AND status='running' "
+    "AND finished_at IS NULL ORDER BY started_at DESC LIMIT 1"
 )
 TRIED_SQL = (
     "SELECT 1 FROM job_runs WHERE job=%s AND status IN ('ok','failed') AND started_at>=%s LIMIT 1"
@@ -207,7 +210,7 @@ def skip_reason(conn, now: datetime) -> str | None:
         if cursor.execute(TRIED_SQL, (JOB, _midnight(now.date()))).fetchone():
             return "already tried today"
         build = cursor.execute(BUILD_SQL).fetchone()
-    if build is None or build[0] != "running" or now - build[1] < BUILD_RUNNING:
+    if build is None or now - build[0] < BUILD_RUNNING:
         return "no build running for 5 minutes"
     return None
 

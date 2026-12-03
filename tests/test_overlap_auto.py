@@ -159,7 +159,8 @@ def calculated(database):
 
 
 def prepare(database, *, totals=DAY_TOTALS, build_age=timedelta(minutes=6), groups=(GROUP,)):
-    """The stored group, the day rows of 2026-11-15 and a calculate run started build_age ago."""
+    """The stored group, the day rows of 2026-11-15 and a calculate run started build_age ago,
+    with the scheduler's 'skipped' rows (still running) of each later minute after it."""
     with connect(database) as conn:
         estimate.write_limits(conn, list(groups), apply=True)
         for provider, ips in totals.items():
@@ -173,6 +174,12 @@ def prepare(database, *, totals=DAY_TOTALS, build_age=timedelta(minutes=6), grou
                 "INSERT INTO job_runs(job,started_at,status) VALUES ('calculate',%s,'running')",
                 (NOW - build_age,),
             )
+            for minutes in range(int(build_age.total_seconds() // 60)):
+                conn.execute(
+                    "INSERT INTO job_runs(job,started_at,finished_at,status,error) "
+                    "VALUES ('calculate',%s,%s,'skipped','still running')",
+                    (NOW - timedelta(minutes=minutes), NOW - timedelta(minutes=minutes)),
+                )
 
 
 def stored(database) -> dict:
@@ -319,12 +326,16 @@ def test_a_skipped_fire_or_yesterdays_try_does_not_count_and_a_finished_build_wa
                 (at, status),
             )
         conn.execute(
-            "INSERT INTO job_runs(job,started_at,status) VALUES ('calculate',%s,'ok')",
+            "UPDATE job_runs SET status='ok',finished_at=%s WHERE job='calculate' "
+            "AND status='running'",
             (NOW - timedelta(minutes=1),),
         )
     assert auto.run(calculated, NOW) == {"skipped": "no build running for 5 minutes"}
     with connect(calculated) as conn:
-        conn.execute("DELETE FROM job_runs WHERE job='calculate' AND status='ok'")
+        conn.execute(
+            "UPDATE job_runs SET status='running',finished_at=NULL WHERE job='calculate' "
+            "AND status='ok'"
+        )
     assert auto.run(calculated, NOW)["groups"][0]["written"] is True
 
 
