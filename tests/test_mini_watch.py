@@ -372,9 +372,9 @@ def test_a_disk_at_the_limit_pages_once_and_shows_what_fills_it(mini: Mini) -> N
     mini.set("swap", "total = 28672.00M  used = 27648.00M  free = 1024.00M  (encrypted)\n")
     mini.set("disk", "86")
     detail = (
-        "the node 4.6G (state/camoufox 2.4G, state/asset-cache 1.2G, state/app 0.6G); "
+        "the node 4.6G (state/camoufox 2.4G, state/asset-cache 1.2G, state/app 614.4M); "
         "swap used 27.0G; the rest 137.8G, not the node's "
-        "(biggest readable: ~/Library/Caches/Homebrew 0.3G, /private/var/folders 0.2G)"
+        "(biggest readable: ~/Library/Caches/Homebrew 307.2M, /private/var/folders 204.8M)"
     )
     assert mini.check() == [
         f"{HEAD}disk: check failed: the disk is 86% full (clears at 80%); {detail}"
