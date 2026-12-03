@@ -62,13 +62,13 @@ class PricedCloud(FakeCloud):
 
 def test_a_dead_runs_workers_page_soon_with_their_cost_and_old_ones_page_anyway():
     """DEAD-RUN-SWEEP-1: a worker of a dead run (its short id in `dead`) is an orphan at once; a
-    worker of a live run only past 3 hours; the text gives the orphans' cost per hour."""
+    worker of a live run only past its age limit; the text gives the orphans' cost per hour."""
     cloud = PricedCloud(
         [
             droplet("atlas-0123abcd-h00-lon1-shifter", WORKER_TAG, timedelta(minutes=80)),
             droplet("atlas-0123abcd-h00-fra1-shifter", WORKER_TAG, timedelta(minutes=80)),
             droplet("atlas-99999999-h00-lon1-shifter", WORKER_TAG, timedelta(minutes=80)),
-            droplet("atlas-88888888-h00-lon1-shifter", WORKER_TAG, timedelta(hours=3, minutes=1)),
+            droplet("atlas-88888888-h00-lon1-shifter", WORKER_TAG, timedelta(hours=6, minutes=50)),
         ]
     )
     worker, pulse, count = verify_cloud.watch(cloud, NOW, dead={"0123abcd"})

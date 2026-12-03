@@ -54,9 +54,9 @@ class FakeSpaces:
 def test_droplets_older_than_their_hour_are_orphans():
     cloud = FakeCloud(
         [
-            # Any worker older than 3 hours pages, whatever its run (DEAD-RUN-SWEEP-1).
-            droplet("atlas-camp-worker-a", WORKER_TAG, timedelta(hours=2, minutes=59)),
-            droplet("atlas-camp-worker-b", WORKER_TAG, timedelta(hours=3, minutes=1)),
+            # A daily worker may run past its hour (DAILY-OVERTIME-1): 3 h is no orphan.
+            droplet("atlas-camp-worker-a", WORKER_TAG, timedelta(hours=3)),
+            droplet("atlas-camp-worker-b", WORKER_TAG, timedelta(hours=6, minutes=50)),
             droplet("atlas-pulse-fra1-alpha", PULSE_TAG, timedelta(minutes=91)),
         ]
     )
@@ -66,7 +66,7 @@ def test_droplets_older_than_their_hour_are_orphans():
         (PULSE_TAG, False, "1 up, 1 orphans: atlas-pulse-fra1-alpha"),
         ("total", False, "3 up now (read only)"),
     ]
-    assert verify_cloud.WORKER_ORPHAN == timedelta(hours=3)
+    assert verify_cloud.WORKER_ORPHAN == timedelta(hours=6, minutes=45)
     assert cloud.closed
 
 

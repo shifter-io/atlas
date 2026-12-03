@@ -2,8 +2,9 @@
 
 - droplets: the daily test's workers (WORKER_TAG) and the pulse nodes (PULSE_TAG) up now, listed
   by tag (DigitalOcean.list_tag, a GET); a pulse node created more than ORPHAN ago (an hour plus
-  30 minutes) outlived its hour, a worker more than WORKER_ORPHAN ago (3 hours, whatever its run:
-  the owner's rule of 2026-12-03) or of a run whose process is dead DEAD_AFTER past its hour's end
+  30 minutes) outlived its hour, a worker more than WORKER_ORPHAN ago (a country test runs until
+  it is finished: its hour's safety stop and grace, daily.overtime, plus 30 minutes; the net for
+  a live run that overruns) or of a run whose process is dead DEAD_AFTER past its hour's end
   (daily.dead_runs.dead_sids, DEAD-RUN-SWEEP-1): an orphan. The orphans' estimated cost per hour
   (the sizes' list prices, GET /v2/sizes) is in the check's text. Nothing is ever deleted.
 - archive: with archive.enabled and raw.spool_dir set (the raw_upload job's switches), every
@@ -33,10 +34,11 @@ from ..campaign.contracts import PULSE_TAG, WORKER_TAG, with_legacy
 from ..legacy_names import current
 from ..orchestrator.control import read_setting
 from ..storage import connect
+from . import overtime
 from .verify import HOUR, SETTLE, Check, Hour, Report, listed, total
 
 ORPHAN = HOUR + SETTLE
-WORKER_ORPHAN = timedelta(hours=3)  # pages whatever its run; its runs end by HH:45 (cell stop)
+WORKER_ORPHAN = overtime.SAFETY + overtime.STOP_GRACE + SETTLE  # a live run's longest life
 DEAD_AFTER = timedelta(minutes=15)  # a dead run's workers page this long after its hour's end
 ARCHIVE_DUE = HOUR + timedelta(minutes=15)  # the next hour's end, its settle and one upload run
 TAGS = (WORKER_TAG, PULSE_TAG)
