@@ -7,6 +7,7 @@ tokens as headers, settings, a planned census run and hand-built result archives
 import io
 import tarfile
 from datetime import UTC, datetime
+from unittest.mock import ANY
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -20,6 +21,10 @@ from atlas.storage import connect, seed
 
 NOW = datetime(2026, 10, 1, 11, 59, 30, tzinfo=UTC)
 FRA1, LON1 = REGION_IDS["fra1"], REGION_IDS["lon1"]
+# The calculate job's result with a stand-in calculation: its snapshot, and the partitions it
+# created ahead (partitions_ahead.py; which ones depends on the day) with none missed.
+CALCULATED = {"snapshot_id": "s1", "as_of": "now", "partitions_created": ANY}
+CALCULATED["partitions_missed"] = []
 
 
 def prepare(config, countries=("DE",), **times):

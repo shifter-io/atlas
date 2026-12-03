@@ -8,7 +8,7 @@ from time import perf_counter
 
 import psycopg
 import pytest
-from orchestrator_cases import NOW, prepare, query, set_setting
+from orchestrator_cases import CALCULATED, NOW, prepare, query, set_setting
 
 from atlas.orchestrator import batches, jobs, nodework
 from atlas.orchestrator.jobs import calculate, detect, retention
@@ -130,7 +130,7 @@ async def test_calculate_is_debounced_until_a_batch_finishes(database, db, monke
     await batches.census_plan(db, NOW)
     with connect(database) as conn:
         conn.execute("UPDATE test_batches SET status='done',finished_at=now()")
-    assert await calculate(db, database, "m.toml") == {"snapshot_id": "s1", "as_of": "now"}
+    assert await calculate(db, database, "m.toml") == CALCULATED
     with connect(database) as conn:
         conn.execute("INSERT INTO job_runs(job,status,started_at) VALUES ('calculate','ok',now())")
         conn.execute("UPDATE test_batches SET finished_at=now()+interval '1 second'")

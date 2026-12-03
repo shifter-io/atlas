@@ -6,7 +6,7 @@ import sys
 from datetime import UTC, datetime
 
 import pytest
-from orchestrator_cases import query
+from orchestrator_cases import CALCULATED, query
 from test_cov_orchestrator_scheduler import Pool
 
 from atlas.calculated import run_lock, score_backfill
@@ -130,7 +130,7 @@ async def test_a_calculation_still_in_its_scope_skips_the_next(database, db, tmp
     ]
     assert calls == []
     systemctl(tmp_path, monkeypatch, 3)  # inactive: the calculation starts
-    assert await jobs.calculate(db, database, "m.toml") == {"snapshot_id": "s1", "as_of": "now"}
+    assert await jobs.calculate(db, database, "m.toml") == CALCULATED
     assert len(calls) == 1
 
 

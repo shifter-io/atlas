@@ -32,18 +32,20 @@ def partition(conn, table, moment):
 
     Daily for the DAILY tables unless that month has a monthly partition; monthly for the
     others (test_events, by `at`). A partition that exists costs one lookup and no lock.
+    Returns the name of the partition it created, None when one already held the moment.
     """
     name, start, end = monthly(table, moment)
     if _exists(conn, name):
-        return
+        return None
     if table in DAILY:
         start = moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         end, name = start + timedelta(days=1), f"{table}_{start:%Y_%m_%d}"
         if _exists(conn, name):
-            return
+            return None
     with conn.transaction():
         for query in creation(table, name, start, end):
             conn.execute(query)
+    return name
 
 
 def monthly(table, moment):
