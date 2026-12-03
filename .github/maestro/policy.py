@@ -7,7 +7,11 @@ Size counts changed lines (added + deleted) of production files between the merg
 lockfiles and fuzz harnesses don't count; nor do unit-test module folders (`*_tests/` below `src/`). Files the
 repo's .gitattributes marks `linguist-generated` (GitHub's own marker) are generated and don't count; nor do files
 it marks `maestro-nonproduction` (tests, spikes or anything else the repo's own rules call non-production).
-Warning above 400, failure above 800 unless the PR body has a `Size-exception:` line approved by the owner.
+A pure move counts once: a pair git's rename detection finds at 90% similarity, counted the same way at both ends,
+counts only its changed lines; if git skips rename detection, moved files count in full.
+Warning above 400, failure above 800 unless the PR body has a `Size-exception:` line approved by the owner that
+grants this count: its number, written `<N> lines` (e.g. `Size-exception: owner Question 54, 1,036 lines`), is this
+counter's added plus deleted lines, and the PR fails above it. A line with no such number fails too.
 Privacy scans added lines for absolute home paths, private keys and tokens.
 Attribution scans commit messages and the PR body. With --issues-repo (the project's task issues live in another repo;
 an empty value turns it off) the PR body's first line must be `Closes OWNER/REPO#<n>`. Exit 1 on any failure.
@@ -20,6 +24,8 @@ import subprocess
 import sys
 
 WARN, HARD = 400, 800
+EXCEPTION = re.compile(r"^Size-exception:(.*)$", re.M)
+GRANTED = re.compile(r"\b(\d{1,3}(?:,\d{3})+|\d+)\s+lines?\b")
 NOT_PRODUCTION = ("*.md", "*.rst", "*.txt", "docs/*", "*/docs/*", "test/*", "tests/*", "*/test/*", "*/tests/*",
                   "test_*", "*/test_*", "*_test.*", "*.test.*", "*.spec.*", "tests.rs", "*/tests.rs", "*_tests.rs",
                   "src/*_tests/*", "*/src/*_tests/*", "fuzz/*", "*/fuzz/*", "testdata/*", "*/testdata/*",
@@ -57,14 +63,72 @@ def marked(paths):
     return {out[i] for i in range(0, len(out) - 2, 3) if out[i + 2] in ("set", "true")}
 
 
+def counted(path, skip):
+    return production(path) and path not in skip
+
+
 def size(numstat, skip=frozenset()):
     """Changed production lines from `git diff --numstat` output; binary and `skip` files count 0."""
     total = 0
     for line in numstat.splitlines():
         added, deleted, path = line.split("\t", 2)
-        if production(path) and path not in skip and added != "-":
+        if counted(path, skip) and added != "-":
             total += int(added) + int(deleted)
     return total
+
+
+def moves(merge_base, head):
+    """Renamed pairs (old, new, changed lines) by git's rename detection at 90%, binary ones left out; None when git
+    skipped the detection (its rename limit)."""
+    out = subprocess.run(["git", "diff", "--numstat", "-z", "--find-renames=90%", merge_base, head],
+                         check=True, capture_output=True, text=True)
+    if "rename detection was skipped" in out.stderr:
+        return None
+    pairs, fields = [], iter(out.stdout.split("\0"))
+    for field in fields:
+        stat = field.split("\t")
+        if len(stat) == 3 and stat[2] == "":
+            old, new = next(fields), next(fields)
+            if stat[0] != "-":
+                pairs.append((old, new, int(stat[0]) + int(stat[1])))
+    return pairs
+
+
+def unmoved(merge_base, head, numstat, skip):
+    """The lines a move does not count and the report: a moved pair counted at both ends counts only its own changed
+    lines instead of its old and new file in full."""
+    pairs = moves(merge_base, head)
+    if pairs is None:
+        return 0, ["size: git skipped rename detection (its rename limit), so moved files count in full"]
+    full = {}
+    for line in numstat.splitlines():
+        added, deleted, path = line.split("\t", 2)
+        full[path] = 0 if added == "-" else int(added) + int(deleted)
+    saved, notes = 0, []
+    for old, new, changed in pairs:
+        if old in full and new in full and counted(old, skip) and counted(new, skip):
+            saved += full[old] + full[new] - changed
+            notes.append("moved: %s -> %s (%d changed lines)" % (old, new, changed))
+    if notes:
+        notes.append("size: %d files moved, %d lines not counted" % (len(notes), saved))
+    return saved, notes
+
+
+def size_exception(lines, body):
+    """The size errors for a count over the hard limit: none when the body's `Size-exception:` line grants at least
+    `lines` as `<N> lines`."""
+    line = EXCEPTION.search(body)
+    if not line:
+        return ["size: %d > %d; split the work or add an owner-approved `Size-exception:` line" % (lines, HARD)]
+    granted = GRANTED.search(line.group(1))
+    if not granted:
+        return ["size: %d > %d and the `Size-exception:` line has no `<N> lines` number; write the owner's granted "
+                "number (this check's added plus deleted lines)" % (lines, HARD)]
+    allowed = int(granted.group(1).replace(",", ""))
+    if lines > allowed:
+        return ["size: %d > %d, the number on the `Size-exception:` line; split the work or ask the owner for a new "
+                "number" % (lines, allowed)]
+    return []
 
 
 def privacy(diff):
@@ -95,11 +159,13 @@ def check(base, head, body, issues=None):
     merge_base = git("merge-base", base, head).strip()
     errors, notes = [], []
     numstat = git("diff", "--numstat", "--no-renames", merge_base, head)
-    lines = size(numstat, marked([ln.split("\t", 2)[2] for ln in numstat.splitlines()]))
-    notes.append("size: %d changed production lines" % lines)
-    if lines > HARD and not re.search(r"^Size-exception:\s*\S", body, re.M):
-        errors.append("size: %d > %d; split the work or add an owner-approved `Size-exception:` line" % (lines, HARD))
-    elif lines > WARN:
+    skip = marked([ln.split("\t", 2)[2] for ln in numstat.splitlines()])
+    saved, moved = unmoved(merge_base, head, numstat, skip)
+    lines = size(numstat, skip) - saved
+    notes += ["size: %d changed production lines" % lines] + moved
+    over = size_exception(lines, body) if lines > HARD else []
+    errors += over
+    if lines > WARN and not over:
         notes.append("size: above %d, the PR body must say why the change belongs together" % WARN)
     errors += ["privacy: " + p for p in privacy(git("diff", "--no-renames", merge_base, head))]
     if attribution(git("log", "--format=%B", "%s..%s" % (merge_base, head))):

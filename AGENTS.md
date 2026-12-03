@@ -136,6 +136,11 @@ no CI. What the checks run and how long they may take: the CI paragraph in
    in seconds on GitHub's runner, without a CI server or database; otherwise it runs the
    Go build and tests. A new push, a merge of `main` into the branch included, needs review and
    QA again for the new head.
+   `maestro-policy` warns above 400 changed production lines and fails above 800 unless the
+   body has an owner-approved `Size-exception:` line. The number on a `Size-exception:` line
+   is written as `<N> lines` (granted number first) and is maestro-policy's count, added plus
+   deleted production lines; maestro-policy fails the PR above that number or when the line
+   has no number.
 2. Join the queue: `gh pr merge <pr> --auto`. The queue's merge method is squash, so
    pass no method flag. It enters the queue once every check is green.
 3. The queue tests the change on top of `main` and the entries ahead of it: `tier1`
