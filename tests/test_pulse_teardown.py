@@ -1,9 +1,10 @@
-"""PULSE-TEARDOWN-1 and PULSE-STARTFAIL-1: no pulse droplet of our own create is left up past its
-hour. A create whose answer was lost is adopted by its own create's proof (exact name, pulse tag,
-created after its request, recorded nowhere else), never by a name alone; a droplet stuck outside
-Dev Resources goes on the guard's own-unassigned path; a droplet whose start failed is replaced
-at once; one stuck leftover never blocks the next hour. Fake cloud and fake SSH; the database is
-the test's own; nothing leaves the machine."""
+"""PULSE-TEARDOWN-1 and PULSE-STARTFAIL-1: no pulse droplet of our own create is left up past the
+next hour's sweep. A create whose answer was lost is adopted by its own create's proof (exact
+name, pulse tag, created after its request, recorded nowhere else), never by a name alone, and
+only by that sweep (PULSE-TEARDOWN-2); a droplet stuck outside Dev Resources goes on the
+guard's own-unassigned path; a droplet whose start failed is replaced at once; one stuck
+leftover never blocks the next hour. Fake cloud and fake SSH; the database is the test's own;
+nothing leaves the machine."""
 
 from __future__ import annotations
 
@@ -54,10 +55,11 @@ async def test_a_lost_create_answer_whose_droplet_is_listed_late_is_adopted_and_
     assert rid in fake.projects[DEV] and not fake.deleted
 
 
-async def test_a_lost_create_never_listed_in_its_minute_is_removed_with_its_hour(tmp_path):
+async def test_a_lost_create_never_listed_in_its_minute_is_removed_by_the_next_sweep(tmp_path):
     """The 20:00 hour of 2026-11-23: the droplet exists, the minute of reads never shows it, the
-    record stays create_failed (uncertain); the hour's removal, in another process, adopts and
-    removes it on the own-unassigned path (it never reached Dev Resources)."""
+    record stays create_failed (uncertain). The hour's removal never takes it by its name
+    (PULSE-TEARDOWN-2); the next hour's sweep (adopt_unsure, its step per ledger), in another
+    process, adopts and removes it on the own-unassigned path (it never reached Dev Resources)."""
     root = make_root(tmp_path)
     fake, clock = world(), FakeClock()
     fake.create_then_fail, fake.list_lag = 1, 10
@@ -68,7 +70,9 @@ async def test_a_lost_create_never_listed_in_its_minute_is_removed_with_its_hour
     assert clock.t - 1000 >= sum(pulse_adopt.ADOPT_DELAYS)
     fake.unlisted_for.clear()  # listed by now
     async with running(fake, per_minute=10**6) as cloud:
-        left = await pulse_removal.remove_all(root, cloud, FakeClock())
+        assert await pulse_removal.remove_all(root, cloud, FakeClock()) == []
+        assert ids_named(fake, NODE) == [rid]  # the hour's removal left it
+        left = await pulse_removal.adopt_unsure(root, cloud)
     assert left == [] and ("droplet", rid) in fake.deleted and not ids_named(fake, NODE)
     record = records(root)[NODE]
     assert (record.droplet_id, record.status) == (rid, "destroyed") and record.assign_failed_at
@@ -81,7 +85,7 @@ async def test_a_same_name_droplet_made_before_the_request_is_never_adopted(tmp_
     ours = fake.add(NODE, [PULSE_TAG], project=PROD_PROJECT)  # the lost create's
     pulse_fleet.save_nodes(tmp_path, {NODE: unsure(NODE)})
     async with running(fake, per_minute=10**6) as cloud:
-        left = await pulse_removal.remove_all(tmp_path, cloud, FakeClock())
+        left = await pulse_removal.adopt_unsure(tmp_path, cloud)
         assert earlier not in cloud.created_ids
     assert left == [] and earlier in fake.droplets and ours not in fake.droplets
     assert fake.deleted == [("droplet", ours)]
@@ -94,7 +98,7 @@ async def test_an_unsure_record_with_two_candidates_adopts_neither(tmp_path):
     pending = unsure(NODE, status="requested")  # a stopped process's create
     pulse_fleet.save_nodes(tmp_path, {NODE: pending})
     async with running(fake, per_minute=10**6) as cloud:
-        left = await pulse_removal.remove_all(tmp_path, cloud, FakeClock())
+        left = await pulse_removal.adopt_unsure(tmp_path, cloud)
     assert left == [{"name": NODE, "id": None, "reason": "in-flight create: not found"}]
     assert first in fake.droplets and second in fake.droplets and not fake.deleted
 
@@ -215,20 +219,20 @@ async def test_a_replacement_whose_start_failed_too_goes_at_once_not_at_the_hour
     assert calls == [["fra1"], ["fra1"]]
 
 
-async def test_an_adoption_error_never_keeps_the_hours_recorded_nodes_up(tmp_path, monkeypatch):
+async def test_the_hours_removal_never_adopts_and_removes_its_recorded_nodes(tmp_path, monkeypatch):
+    """PULSE-TEARDOWN-2: the hour's removal takes only recorded ids, never a name."""
     fake = world()
     rid = fake.add(NODE, [PULSE_TAG], project=DEV)
     armed = DropletRecord("shifter", "lon1", 20, NODE, rid, status="armed")
     pulse_fleet.save_nodes(tmp_path, {NODE: armed, FRA1: unsure(FRA1, "fra1")})
 
-    async def down(*args, **kwargs):
-        raise ConnectionError("api down")
+    async def never(*args, **kwargs):
+        raise AssertionError("the hour's removal adopted by a name")
 
-    monkeypatch.setattr(pulse_adopt, "adopt", down)
+    monkeypatch.setattr(pulse_adopt, "adopt", never)
     async with running(fake, per_minute=10**6) as cloud:
         left = await pulse_removal.remove_all(tmp_path, cloud, FakeClock())
-    assert left == [{"name": "unsure creates", "id": None, "reason": "ConnectionError"}]
-    assert fake.deleted == [("droplet", rid)]
+    assert left == [] and fake.deleted == [("droplet", rid)]
 
 
 async def test_a_ledger_held_by_a_running_hour_is_skipped_by_the_sweep(tmp_path):

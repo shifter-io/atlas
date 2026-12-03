@@ -10,7 +10,8 @@ this record's only when it is under the pulse tag with the record's exact name, 
 earlier than the record's request (scope.created_after_request), no ledger records its id
 (`exclude`), and it is the only one. The pulse fleet reads again ADOPT_DELAYS apart right after
 the create (an adopted node goes on to the project and arming as if the create had answered);
-the hour's removal and the next hour's leftover sweep adopt again (pulse_removal).
+the next hour's leftover sweep adopts again before that hour creates its own (pulse_removal),
+never the hour's own removal, which may run once the next hour has created (PULSE-TEARDOWN-2).
 """
 
 from __future__ import annotations

@@ -165,10 +165,15 @@ async def test_a_signal_during_the_create_still_removes_or_alerts_the_droplets(
     up = {n for n in names if ids_named(fake, n)}
     assert up == left  # every droplet still up is left over (and alerted), none forgotten
     ledger = load_nodes(root / "hours" / "20261001T12")
-    # The cancel came during fra1's create (regions in order), so lon1 was never requested;
-    # fra1's droplet was taken by its exact name.
+    # The cancel came during fra1's create (regions in order), so lon1 was never requested.
+    # fra1's droplet is never taken by its name (PULSE-TEARDOWN-2: a later hour's may carry it):
+    # it stays up, is left over and alerted, and the next hour's sweep adopts it.
     assert sorted(ledger) == ["atlas-pulse-fra1-shifter"]
-    assert ledger["atlas-pulse-fra1-shifter"].droplet_id
+    assert ledger["atlas-pulse-fra1-shifter"].droplet_id is None
+    assert up == {"atlas-pulse-fra1-shifter"} and not fake.deleted
+    reasons = {item["name"]: item["reason"] for item in outcome["leftover"]}
+    reason = "in-flight create: left to the next hour's sweep"
+    assert reasons == {"atlas-pulse-fra1-shifter": reason}
     alerts = dict(query(database, "SELECT kind,message FROM alerts"))
     assert sorted(alerts) == ["pulse_hour_failed"] + (["pulse_teardown_failed"] if left else [])
     assert alerts["pulse_hour_failed"].endswith("UTC: stopped: cancelled by a signal")  # exit 3
