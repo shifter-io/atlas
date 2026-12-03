@@ -18,7 +18,10 @@ calculate                 every minute, due by calculate.trigger: "hourly" (defa
                           -p RuntimeMaxSec=<timeout + 60>` when $ATLAS_CALCULATE_MEMORY_MAX is
                           set (the manager's unit; auto: sizing.scope_memory); its timing lines
                           are logged; skipped while the scope or another calculation still runs
-                          (CALC-LOCK-1, run_lock.py)
+                          (CALC-LOCK-1, run_lock.py); first, in the gap between builds, the
+                          raw tables' daily partitions of the next 2 days are created
+                          (partitions_ahead.py, CALC-MIDNIGHT-2): the result's
+                          partitions_created and partitions_missed (a lock timeout)
 estimates_release         every minute: estimates.release.release_due(db) releases the estimated
                           hours that ended, with their estimate_hour_released events
 detect                    every minute: atlas.detect.detect(conn, now) writes the
@@ -86,6 +89,7 @@ from psycopg import sql
 from .. import sizing, storage, timing
 from ..calculated.run_lock import BUSY_EXIT
 from ..regions import CONFIGS
+from . import partitions_ahead
 from .db import Database, setting
 from .job_table import register_jobs  # noqa: F401 (callers keep importing it from here)
 
@@ -187,7 +191,8 @@ async def calculate(db: Database, credentials_file: str, methodology: Path) -> d
     if memory and await scope_active(user_scope):
         return {"skipped": "still running"}
     argv = calculation_argv(credentials_file, methodology, memory, user_scope, timeout)
-    return await run_calculation(argv, timeout)
+    ahead = await asyncio.to_thread(partitions_ahead.ensure_file, credentials_file, now)
+    return await run_calculation(argv, timeout) | ahead
 
 
 async def scope_active(user_scope: str | None) -> bool:

@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from daily_cases import daily_root
 from estimates_cases import POLICY, formula, imported, stored
+from orchestrator_cases import CALCULATED
 from test_onboarding import START
 
 from atlas.calculated.calculator import calculate as calculate_snapshot
@@ -155,7 +156,7 @@ async def test_calculate_follows_the_trigger_setting(database, db, monkeypatch):
         return {"snapshot_id": "s1", "as_of": "now"}
 
     monkeypatch.setattr(jobs, "run_calculation", run_calculation)
-    assert await calculate(db, database, "m.toml") == {"snapshot_id": "s1", "as_of": "now"}
+    assert await calculate(db, database, "m.toml") == CALCULATED
     with connect(database) as conn:
         conn.execute("INSERT INTO job_runs(job,status,started_at) VALUES ('calculate','ok',now())")
     assert (await calculate(db, database, "m.toml"))["skipped"].startswith("already")
