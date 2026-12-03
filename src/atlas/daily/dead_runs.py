@@ -14,9 +14,12 @@ read past it. With the lock taken:
   scope.guarded_delete on the run's own spec and ledger, RETIRE_BATCH at once, and checked
   gone); the result is written to `<root>/dead-run.json`. A root an older runner wrote (no lock
   file) counts as dead only once its hour has passed and the manager booted after it began;
-- a pulse hour ledger (pulse_removal.hour_roots) with a node not destroyed, or an unsure
-  create, goes through pulse_removal.remove_all (the same guarded path, 16 at once). A ledger
-  without the lock file is left to the next hour's leftover sweep (pulse_ondemand), as before.
+- a pulse hour ledger (pulse_removal.hour_roots) with a recorded node not destroyed goes
+  through pulse_removal.retire_many (the guarded path, 16 at once). It never adopts an unsure
+  create: pulse names carry no hour, so a later hour's droplet of the same name would pass the
+  adoption's proof; the next hour's leftover sweep (pulse_ondemand) adopts them, excluding every
+  ledger's ids before that hour creates its own. A ledger without the lock file is left to that
+  sweep too, as before.
 
 `dead_sids` gives the droplet check (verify_cloud) the runs that are dead by the same rule, so
 it pages for their workers soon after their hour, not at the age limit.
@@ -37,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ..campaign import pulse_adopt, pulse_fleet, pulse_removal
+from ..campaign import pulse_fleet, pulse_removal
 from ..campaign.contracts import CAMPAIGN_ID_RE, CampaignSpec, short_id
 from ..campaign.manager_pulse import PULSE_ROOT
 from ..campaign.tick import load_hour, load_spec
@@ -178,12 +181,9 @@ async def _daily_run(s: Sweep, root: Path) -> dict | None:
 
 
 def _pending(hour_root: Path) -> list[str]:
+    """The ledger's recorded nodes not destroyed; never an unsure create (see above)."""
     records = pulse_fleet.load_nodes(hour_root)
-    return [
-        name
-        for name, r in records.items()
-        if (r.droplet_id and r.status != "destroyed") or pulse_adopt.unsure(r)
-    ]
+    return [name for name, r in records.items() if r.droplet_id and r.status != "destroyed"]
 
 
 async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
@@ -201,11 +201,12 @@ async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
         if len(up) > RUN_CAP:
             reason = f"{len(up)} pulse droplets up, over the cap of {RUN_CAP}: none removed"
             return _report(f"{PULSE} {hour_root.name}", left=up, skipped=reason)
-        left = await pulse_removal.remove_all(hour_root, s.cloud, s.clock)
+        reasons = await pulse_removal.retire_many(hour_root, up, s.cloud, s.clock)
     records = pulse_fleet.load_nodes(hour_root)
     removed = [n for n in up if records[n].status == "destroyed"]
     refused = [n for n in up if records[n].status == "destroy_refused"]
-    return _report(f"{PULSE} {hour_root.name}", removed, refused, [x["name"] for x in left])
+    left = [name for name, reason in reasons.items() if reason]
+    return _report(f"{PULSE} {hour_root.name}", removed, refused, left)
 
 
 async def sweep(s: Sweep) -> list[dict]:

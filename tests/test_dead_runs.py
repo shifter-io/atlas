@@ -151,6 +151,24 @@ def test_the_droplet_check_learns_the_dead_runs_after_their_hour(tmp_path):
     assert dead_sids(tmp_path / "daily", AFTER, None, after) == {"01234567", "fedcba98"}
 
 
+async def test_a_dead_hours_unsure_create_never_takes_the_live_hours_same_name_droplet(tmp_path):
+    """Pulse names carry no hour: a dead hour's create left `requested` (no droplet) would prove
+    the live hour's droplet of the same name its own. The sweep never adopts; it retires only
+    recorded ids, and the next hour's leftover sweep adopts with every ledger's ids excluded."""
+    fake = world()
+    old = tmp_path / "pulse" / "hours" / "20270101T22"
+    pending = DropletRecord(
+        "shifter", "lon1", 22, PULSE_NODES[0], status="requested", requested_at=SCHEDULED
+    )
+    pulse_fleet.save_nodes(old, {PULSE_NODES[0]: pending})
+    (old / RUN_LOCK).touch()
+    live_root, live = pulse_hour(tmp_path / "pulse", fake, "20270101T23", PULSE_NODES[:1])
+    with lock(live_root / RUN_LOCK):
+        assert await swept(tmp_path, fake) == []
+    assert not fake.deleted and live[0] in fake.droplets
+    assert pulse_fleet.load_nodes(old)[PULSE_NODES[0]].droplet_id is None
+
+
 async def test_what_the_guard_refuses_stays_up_and_is_reported(tmp_path):
     fake = world()
     root, ours = daily_run(tmp_path / "daily", fake, count=1)
