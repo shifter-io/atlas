@@ -12,7 +12,9 @@ For each member L sharing at least MIN_PAIR addresses with X in the early file, 
 the mean over the per-day files (`ours24`, `theirs24`) and over the early period (`ourslong`,
 `theirslong`), which estimate.serve_pairs serves on the pair rows. It prints one row per
 network and the group; with `--apply` it adds or replaces the group in `overlap_limits`
-(estimate.write_limits), after a day check against the calculator's own day counts.
+(estimate.write_limits), after a day check against the calculator's own day counts. For a group
+`atlas overlap detect` opened, the orchestrator's `overlap_reference` job (auto.py) does the same
+with these functions, and runs the back-test first.
 
 `atlas overlap backtest` pretends a normal network (the catcher) limits our account too and
 checks that its early part, with the age factor, still predicts the recent part.
@@ -76,7 +78,7 @@ def _array(text: str, where: str) -> frozenset[str]:
     return frozenset(part.strip('"') for part in inner.split(",")) if inner else frozenset()
 
 
-def _row(record: dict, where: str) -> Row:
+def parse_row(record: dict, where: str) -> Row:
     try:
         ips = int(record["ips"])
     except (TypeError, ValueError):
@@ -93,7 +95,7 @@ def read_combos(path: Path) -> list[Row]:
             missing = set(COLUMNS) - set(reader.fieldnames or ())
             if missing:
                 raise UserError(f"{path.name} has no column {', '.join(sorted(missing))}")
-            return [_row(record, f"{path.name} line {reader.line_num}") for record in reader]
+            return [parse_row(record, f"{path.name} line {reader.line_num}") for record in reader]
     except OSError as exc:
         raise UserError(f"cannot read {path.name}: {type(exc).__name__}") from None
 
@@ -225,7 +227,7 @@ def _day(day: str) -> datetime:
         raise UserError(f"combos-day-{day}.csv does not name a day (YYYY-MM-DD)") from None
 
 
-def _merge(conn, group: dict, apply: bool) -> dict:
+def merge(conn, group: dict, apply: bool) -> dict:
     """Add or replace the group (by id) in the stored overlap_limits; stored settings that fail
     their check are refused, so no other group is lost."""
     settings = estimate.read(conn)
@@ -245,7 +247,7 @@ def _with_database(args, combos: Combos, group: dict) -> dict:
         if args.apply and problems:
             first = ", ".join(f"{p['network']} on {p['day']}" for p in problems[:3])
             raise UserError(f"the day check failed ({first}); nothing written")
-        _merge(conn, group, args.apply)
+        merge(conn, group, args.apply)
     return {"day_check": problems, "applied": args.apply}
 
 

@@ -37,6 +37,14 @@ def register_jobs(
 
     scheduler.add("overlap_limits", overlap_limits_job, at_utc_minute=50)  # 00:50 UTC
 
+    async def overlap_reference_job() -> dict[str, Any]:
+        from ..overlap.auto import job
+
+        return await job(credentials_file)
+
+    # Every minute, but it reads at most once a UTC day, 02:00-22:00, beside a running build.
+    scheduler.add("overlap_reference", overlap_reference_job, every_s=60)
+
 
 def _register_planners(scheduler: Scheduler, db: Database) -> None:
     async def census_plan() -> dict[str, Any]:
