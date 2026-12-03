@@ -253,5 +253,5 @@ async def test_the_job_alerts_once_per_run_left_up(tmp_path, monkeypatch, db):
     async with db.connection() as conn:
         rows = await (await conn.execute(ALERTS, (dead_runs.KIND,))).fetchall()
     keys = [(row["dedupe_key"], row["severity"]) for row in rows]
-    assert keys == [("dead_run_leftover:pulse 20270101T22", "major")]
+    assert keys == [("dead_run_leftover:pulse hour 20270101T22", "major")]
     assert "2 refused by the ownership guard" in rows[0]["message"]
