@@ -180,12 +180,6 @@ async def _daily_run(s: Sweep, root: Path) -> dict | None:
     return report if removed or refused or left or skipped else None
 
 
-def _pending(hour_root: Path) -> list[str]:
-    """The ledger's recorded nodes not destroyed; never an unsure create (see above)."""
-    records = pulse_fleet.load_nodes(hour_root)
-    return [name for name, r in records.items() if r.droplet_id and r.status != "destroyed"]
-
-
 async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
     """One pulse hour: None when it is alive, an older job's or has nothing up."""
     if not _settled(hour_root / RUN_LOCK, s.now):  # an older job's (no file) or one starting
@@ -195,7 +189,7 @@ async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
             held.enter_context(lock(hour_root / RUN_LOCK))
         except ValueError:  # held: its hour is running
             return None
-        up = _pending(hour_root)
+        up = pulse_removal.pending(hour_root)
         if not up:
             return None
         if len(up) > RUN_CAP:

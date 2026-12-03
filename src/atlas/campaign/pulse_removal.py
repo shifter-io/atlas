@@ -9,12 +9,20 @@ per node as pulse_fleet.retire (`destroyed`, `destroy_refused` or `destroy_faile
 at the end, also on a signal): a full hour goes in about ceil(144 / 16) x 12.5 s, under 2
 minutes. A record left unsaved by a kill is removed again next time: its fresh GET is absent.
 
-`remove_all` removes every recorded node of an hour not yet gone; `remove_leftovers` removes the
-leftovers of finished hours found by the next hour's cap check through the hour ledgers that
-record them. Both first adopt the droplets of the ledgers' unsure creates (a lost answer, or a
-create a stopped process left `requested`; pulse_adopt: its own create's proof, never a name
-alone) and remove them on the guard's own-unassigned path (pulse_fleet.remove_unassigned): they
-never reached Dev Resources (PULSE-TEARDOWN-1).
+`remove_all` removes every recorded node of an hour not yet gone (`pending`: recorded ids only);
+`remove_leftovers` removes the leftovers of finished hours found by the next hour's cap check
+through the hour ledgers that record them. Only `remove_leftovers` first adopts the droplets of
+the ledgers' unsure creates (a lost answer, or a create a stopped process left `requested`;
+pulse_adopt: its own create's proof, never a name alone) and removes them on the guard's
+own-unassigned path (pulse_fleet.remove_unassigned): they never reached Dev Resources
+(PULSE-TEARDOWN-1). It runs before its hour creates any droplet, excluding every ledger's ids.
+
+PULSE-TEARDOWN-2: `remove_all` never adopts, like the dead-run sweep (daily.dead_runs). Pulse
+names carry no hour, and an hour's removal may run after the next hour has begun creating: an
+unsure create of the ending hour would pass the adoption's proof with the next hour's droplet of
+the same name (created after its request, the only one, not yet recorded) and remove it. A
+`requested` create is listed as left over; a lost answer's droplet, if any, goes with the next
+hour's leftover sweep.
 """
 
 from __future__ import annotations
@@ -71,7 +79,8 @@ async def adopt_unsure(hour_root: Path, cloud, exclude=frozenset()) -> list[dict
     """The ledger's unsure creates (pulse_adopt.unsure): adopt each one's droplet (none of the
     ids in `exclude` or the ledger) and remove it on the own-unassigned path, under the hour
     ledger's lock. A `requested` one without a droplet stays unresolved, left over; a lost
-    answer's without one made none."""
+    answer's without one made none. Only the leftover sweep calls it, before its hour creates
+    any droplet (PULSE-TEARDOWN-2)."""
     with lock(hour_root / ".lock"):
         records = pulse_fleet.load_nodes(hour_root)
         unsure = {n: r for n, r in records.items() if pulse_adopt.unsure(r)}
@@ -93,22 +102,29 @@ async def adopt_unsure(hour_root: Path, cloud, exclude=frozenset()) -> list[dict
     ]
 
 
-async def remove_all(hour_root: Path, cloud, clock) -> list[dict]:
-    """Retire every recorded node not yet gone, an unsure create's adopted and removed first;
-    returns those not verified gone."""
-    try:
-        left = await adopt_unsure(hour_root, cloud)
-    except Exception as error:  # boundary: the recorded nodes still go; listed, so alerted
-        left = [{"name": "unsure creates", "id": None, "reason": type(error).__name__}]
+def pending(hour_root: Path) -> list[str]:
+    """The ledger's recorded nodes not destroyed: the only ones an hour's removal and the
+    dead-run sweep remove; never an unsure create (PULSE-TEARDOWN-2)."""
     records = pulse_fleet.load_nodes(hour_root)
-    up = [n for n, r in records.items() if r.droplet_id and r.status != "destroyed"]
-    reasons = await retire_many(hour_root, up, cloud, clock)  # in parallel, guarded
-    left += [
+    return [name for name, r in records.items() if r.droplet_id and r.status != "destroyed"]
+
+
+async def remove_all(hour_root: Path, cloud, clock) -> list[dict]:
+    """Retire every recorded node not yet gone (`pending`, by its recorded id through the
+    guarded path); returns those not verified gone, and each `requested` create, never taken
+    by a name here (PULSE-TEARDOWN-2): the next hour's leftover sweep adopts them."""
+    reasons = await retire_many(hour_root, pending(hour_root), cloud, clock)  # parallel, guarded
+    records = pulse_fleet.load_nodes(hour_root)
+    left = [
+        {"name": name, "id": None, "reason": "in-flight create: left to the next hour's sweep"}
+        for name, record in sorted(records.items())
+        if pulse_adopt.unsure(record) and record.status == "requested"
+    ]
+    return left + [
         {"name": name, "id": records[name].droplet_id, "reason": reason}
         for name, reason in sorted(reasons.items())
         if reason
     ]
-    return left
 
 
 def hour_roots(root: Path) -> list[Path]:
