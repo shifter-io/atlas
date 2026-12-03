@@ -188,7 +188,6 @@ def test_drops_are_counted_and_reported_once_the_manager_took_them(tmp_path):
     assert spooled.spool.report(SHIFTER)[0] == {}
 
 
-
 def test_the_heartbeat_carries_what_the_mini_watchdog_held_back_today(tmp_path):
     """MINI-ALERT-1: the watchdog's day count reaches the manager while it holds back events."""
     spooled = Spooled(tmp_path, 0)
