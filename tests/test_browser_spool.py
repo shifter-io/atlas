@@ -187,21 +187,76 @@ def test_drops_are_counted_and_reported_once_the_manager_took_them(tmp_path):
     assert spooled.spool.report(SHIFTER)[0] == {}
 
 
-def test_the_guard_cleans_then_refuses_a_run_on_a_full_disk(tmp_path):
+def test_the_guard_cleans_then_refuses_a_run_on_a_critically_full_disk(tmp_path):
     spooled = Spooled(tmp_path, 2, hours=10, max_age_s=9.5 * HOUR)
     gb = 10**9  # far more than the bundles: dropping them could not help the disk
     spooled.spool.usage = lambda path: (79 * gb, 100 * gb)
     spooled.spool.guard()  # below the start level: nothing cleaned
     assert spooled.left() == [0, 1]
-    spooled.spool.usage = lambda path: (91 * gb, 100 * gb)
-    with pytest.raises(spool.DiskFull, match=r"^disk_full: the disk is 91% full, above the 80%"):
+    spooled.spool.usage = lambda path: (93 * gb, 100 * gb)
+    with pytest.raises(
+        spool.DiskFull, match=r"^disk_full: the disk is 93% full, above the critical 92%, after"
+    ):
         spooled.spool.guard()
     assert spooled.left() == [1]  # the cleanup pass ran first: only the too old one went
     assert spooled.lines[-1]["kind"] == "browser_disk_full"
-    assert spooled.lines[-1]["percent"] == 91.0
+    assert spooled.lines[-1]["percent"] == 93.0
+    assert spooled.lines[-1]["own_bytes"] == spooled.spool.own_bytes() > 0
     readings = [(85 * gb, 100 * gb)]
     spooled.spool.usage = lambda path: readings.pop() if readings else (70 * gb, 100 * gb)
     spooled.spool.guard()  # the cleanup brought it below: the run starts
+
+
+# The survey of a new mini (MINI-DISK-2): its data volume 86% full (142.4 GB used, 23 GB free),
+# 27 GB of swap besides, and the node's own data about 4.6 GB in all, its outbox empty.
+SURVEY_USED, SURVEY_SIZE = 142_400_000_000, 165_400_000_000
+SURVEY_NODE = 4_600_000_000
+
+
+def test_a_disk_filled_by_others_does_not_stop_the_runs():
+    budget = spool.Budget(10**9, HOUR)
+    assert round(100 * SURVEY_USED / SURVEY_SIZE) == 86
+    # Even counting all of the node's data (browser, caches, releases), not only what it frees.
+    assert spool.decide(SURVEY_USED, SURVEY_SIZE, SURVEY_NODE, budget) is None
+    assert spool.decide(SURVEY_USED, SURVEY_SIZE, 0, budget) is None
+    own = spool.decide(SURVEY_USED, SURVEY_SIZE, SURVEY_SIZE // 20, budget)
+    assert own is not None and own.startswith("above the 80% a run starts at, and the node's own")
+    full = SURVEY_SIZE * 93 // 100
+    assert spool.decide(full, SURVEY_SIZE, 0, budget) == "above the critical 92%"
+    assert spool.decide(SURVEY_SIZE * 80 // 100, SURVEY_SIZE, SURVEY_SIZE, budget) is None
+
+
+def test_the_survey_mini_keeps_running_and_says_so(tmp_path, caplog):
+    spooled = Spooled(tmp_path, 0)  # an empty outbox
+    spooled.spool.usage = lambda path: (SURVEY_USED, SURVEY_SIZE)
+    with caplog.at_level(logging.WARNING, "atlas.browser.spool"):
+        spooled.spool.guard()
+        spooled.spool.guard()  # the line at most once an hour
+    high = {"percent": 86.1, "own_bytes": 0}
+    assert [line["kind"] for line in spooled.lines] == ["browser_disk_high"]
+    assert {key: spooled.lines[0][key] for key in high} == high
+    assert caplog.text.count("browser_disk_high: the disk is 86.1% full") == 1
+    assert spooled.spool.report(SHIFTER)[0] == {"disk_high": high}
+    spooled.spool.usage = lambda path: (70, 100)
+    spooled.spool.guard()
+    assert spooled.spool.report(SHIFTER)[0] == {}
+
+
+def test_a_node_whose_own_files_fill_the_disk_cleans_then_stops(tmp_path):
+    spooled = Spooled(tmp_path, 2, hours=10, max_age_s=9.5 * HOUR)
+    temp = spooled.state / spool.TEMP_DIR
+    temp.mkdir()
+    (temp / "left-by-a-browser").write_bytes(b"x" * 6000)
+    spooled.busy = {run_id(1)}  # being sent: no drop for the disk level touches it
+    spooled.spool.usage = lambda path: (86_000, 100_000)  # the node's 6% or more of it
+    with pytest.raises(spool.DiskFull, match=r"^disk_full: the disk is 86% full, above the 80%"):
+        spooled.spool.guard()
+    assert spooled.left() == [1]  # the cleanup pass ran first
+    line = spooled.lines[-1]
+    assert line["kind"] == "browser_disk_full" and line["own_bytes"] >= 6000
+    beat, _ = spooled.spool.report(SHIFTER)
+    assert beat["disk_high"] == {"percent": 86.0, "own_bytes": line["own_bytes"]}
+    assert beat["outbox_dropped"]["bundles"] == 1
 
 
 def test_sweep_empties_the_own_temp_and_stale_browser_folders_only(tmp_path, monkeypatch):
@@ -262,7 +317,7 @@ def test_own_temp_keeps_a_temporary_folder_too_long_for_sockets(tmp_path, caplog
 
 
 async def test_a_host_on_a_full_disk_refuses_the_run_and_reports_it_failed(tmp_path, monkeypatch):
-    monkeypatch.setattr(spool, "disk_usage", lambda path: (90, 100))
+    monkeypatch.setattr(spool, "disk_usage", lambda path: (95, 100))
     state = make_state(tmp_path)
     fake = Orchestrator({TOKENS[SHIFTER]: [browser_work(1, "amazon_pdp")]})
     server = TestServer(fake.app)
@@ -276,7 +331,7 @@ async def test_a_host_on_a_full_disk_refuses_the_run_and_reports_it_failed(tmp_p
     finally:
         await server.close()
     token, error = fake.failed[1]
-    assert token == TOKENS[SHIFTER] and error.startswith("disk_full: the disk is 90% full")
+    assert token == TOKENS[SHIFTER] and error.startswith("disk_full: the disk is 95% full")
     assert fake.results == {} and fleet.browsers == []  # no browser started
     assert [line["percent"] for line in log_lines(state) if line["kind"] == "browser_disk_full"]
 

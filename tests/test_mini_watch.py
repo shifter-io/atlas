@@ -43,10 +43,13 @@ if tool == "launchctl":
         sys.exit(113)
     print(f"{args[1]} = {{\n\tactive count = 1\n\tstate = {state}\n}}")
 elif tool == "sysctl":
-    print(text("loadavg", "{ 1.00 1.00 1.00 }") if args[-1] == "vm.loadavg" else 4)
+    if args[-1] == "vm.swapusage":
+        print(text("swap"), end="")
+    else:
+        print(text("loadavg", "{ 1.00 1.00 1.00 }") if args[-1] == "vm.loadavg" else 4)
 elif tool == "df":
     print("Filesystem 1024-blocks Used Available Capacity Mounted")
-    print(f"/dev/disk1 100 50 50 {text('disk', '40')}% /")
+    print(f"/dev/disk1 100 {text('used', '50')} 50 {text('disk', '40')}% /")
 elif tool == "id":
     print(501)
 elif tool == "du":
@@ -150,6 +153,13 @@ class Mini:
 @pytest.fixture
 def mini(tmp_path: Path) -> Mini:
     return Mini(tmp_path)
+
+
+# The disk alert's breakdown when du and the swap read nothing (df's 50 KB in use).
+NOTHING_READ = (
+    "the node 0.0K (none readable); swap used unknown; the rest 50.0K, not the node's "
+    "(biggest readable: none readable)"
+)
 
 
 def once(mini: Mini, service: str, detail: str, heal) -> None:
@@ -262,7 +272,7 @@ def test_uploads_disk_and_load(mini: Mini) -> None:
         lambda: mini.log(run_at=mini.now - 60, pending=3),
     )
     mini.set("disk", "86")
-    full = "the disk is 86% full (clears at 80%); biggest: none readable"
+    full = f"the disk is 86% full (clears at 80%); {NOTHING_READ}"
     once(mini, "disk", full, lambda: mini.set("disk", "80"))
     mini.set("loadavg", "{ 9.00 9.00 8.50 }")
     once(mini, "load", "the 15-minute load is 8.50 on 4 CPUs", lambda: mini.set("loadavg", None))
@@ -292,7 +302,7 @@ def test_heartbeat_silence_and_test_post(mini: Mini) -> None:
     mini.set("disk", "99")
     assert mini.check() == []
     mini.now += 1800
-    full = "the disk is 99% full (clears at 80%); biggest: none readable"
+    full = f"the disk is 99% full (clears at 80%); {NOTHING_READ}"
     assert mini.check() == [f"{HEAD}disk: check failed: {full}"]
     mini.run("test", "--host", "browser-2")
     assert mini.posts()[-1] == "Atlas mini browser-2: watchdog installed"
@@ -339,23 +349,35 @@ def test_live_router_a_late_queue_that_recovers_within_the_hour_posts_nothing(mi
     assert text.startswith(HEAD + "queue: check failed: late: ")
 
 
-def test_a_disk_at_the_limit_pages_once_and_names_the_biggest_folders(mini: Mini) -> None:
-    """MINI-DISK-1: above 85% it pages once, with the 3 biggest folders; it clears only at 80%,
-    so a disk that hovers at 85-86% no longer pages, recovers and pages again."""
-    caches = mini.home / "Library" / "Caches"
-    mini.set(
-        "du",
-        f"409600\t{mini.node}/outbox\n"
-        f"27262976\t{caches}/ms-playwright\n"
-        "10485760\t/private/var/folders\n"
-        f"1024\t{mini.node}/logs\n",
-    )
+def gb(size: float) -> int:
+    return int(size * 1024 * 1024)  # in du's and df's KB
+
+
+def test_a_disk_at_the_limit_pages_once_and_shows_what_fills_it(mini: Mini) -> None:
+    """MINI-DISK-1: above 85% it pages once; it clears only at 80%, so a disk that hovers at
+    85-86% no longer pages, recovers and pages again. MINI-DISK-2: its message splits the disk
+    into the node, the swap and the rest, here with the numbers of a real mini's survey."""
+    caches, node = mini.home / "Library" / "Caches", mini.node
+    sizes = [
+        (2.4, f"{node}/camoufox"),
+        (1.2, f"{node}/asset-cache"),
+        (0.6, f"{node}/app"),
+        (0.3, f"{caches}/Homebrew"),
+        (0.29, f"{node}/uv-cache"),
+        (0.2, "/private/var/folders"),
+        (0.11, f"{node}/logs"),
+    ]
+    mini.set("du", "".join(f"{gb(size)}\t{path}\n" for size, path in sizes))
+    mini.set("used", str(gb(142.4)))
+    mini.set("swap", "total = 28672.00M  used = 27648.00M  free = 1024.00M  (encrypted)\n")
     mini.set("disk", "86")
-    biggest = (
-        "~/Library/Caches/ms-playwright 26.0G, /private/var/folders 10.0G, state/outbox 400.0M"
+    detail = (
+        "the node 4.6G (state/camoufox 2.4G, state/asset-cache 1.2G, state/app 614.4M); "
+        "swap used 27.0G; the rest 137.8G, not the node's "
+        "(biggest readable: ~/Library/Caches/Homebrew 307.2M, /private/var/folders 204.8M)"
     )
     assert mini.check() == [
-        f"{HEAD}disk: check failed: the disk is 86% full (clears at 80%); biggest: {biggest}"
+        f"{HEAD}disk: check failed: the disk is 86% full (clears at 80%); {detail}"
     ]
     for percent in ("85", "86", "81", "84"):
         mini.now += 600

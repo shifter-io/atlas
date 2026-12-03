@@ -21,7 +21,13 @@ bounds the kinds that could grow without end:
   start, before any browser launched; it also removes what an older version left in the
   system's temporary folder under the names this code and Playwright use, older than STALE_S.
 - guard(), before a run starts: above START_PERCENT, a cleanup pass (clean()); still above,
-  the run is refused (DiskFull) and reported failed with the reason.
+  decide() acts only on what the node can fix (MINI-DISK-2). The run is refused (DiskFull,
+  reported failed with the reason) when the disk is above CRITICAL_PERCENT, where any run
+  could fail, or when the node's own outbox, run folders and temporary files hold OWN_PERCENT
+  of the volume or more. Otherwise what fills the disk is outside the node (swap, a staged
+  system update, other users): the run starts, and a `browser_disk_high` line (at most once
+  an hour) and the heartbeat's `disk_high` field say so. A refusal there would stop every run
+  and free nothing.
 """
 
 from __future__ import annotations
@@ -40,12 +46,16 @@ from typing import Any
 
 from ..node import RunRefused
 from . import rawfiles
+from .rawfiles import _tree_bytes
 from .rawfiles_seal import _write
 
 log = logging.getLogger(__name__)
 
 # A run starts at or below it; the mini's watchdog pages above 85% and clears at 80% again.
 START_PERCENT = 80
+CRITICAL_PERCENT = 92  # above it no run starts, whatever fills the disk
+OWN_PERCENT = 5  # the node's own share of the volume above which it stops adding to it
+RUNS_DIR = "runs"
 LOG_CAP, LOG_KEEP = 64 << 20, 8 << 20
 STALE_S = 3600.0
 STUCK_S = 3600.0  # how long drops for the disk level pause after freeing nothing
@@ -71,7 +81,7 @@ Report = tuple[dict[str, Any], Callable[[], None]]
 
 
 class DiskFull(RunRefused):
-    """The disk stayed above START_PERCENT after a cleanup pass: the run does not start."""
+    """The disk stayed too full after a cleanup pass (decide()): the run does not start."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +89,8 @@ class Budget:
     max_bytes: int
     max_age_s: float
     percent: int = START_PERCENT
+    critical: int = CRITICAL_PERCENT
+    own_percent: int = OWN_PERCENT
 
     @classmethod
     def of(cls, outbox: Any) -> Budget:
@@ -90,6 +102,21 @@ def disk_usage(path: Path) -> tuple[int, int]:
     """(used, used + available) bytes of the file system of `path`, as df counts its percent."""
     _, used, free = shutil.disk_usage(path)
     return used, used + free
+
+
+def decide(used: int, size: int, own: int, budget: Budget) -> str | None:
+    """Why a run must not start on a disk of `size` bytes with `used` in use, `own` of them the
+    node's own outbox, run folders and temporary files; None when it starts."""
+    if not size or 100 * used <= budget.percent * size:
+        return None
+    if 100 * used > budget.critical * size:
+        return f"above the critical {budget.critical}%"
+    if 100 * own >= budget.own_percent * size:
+        return (
+            f"above the {budget.percent}% a run starts at, and the node's own outbox, runs and "
+            f"temporary files hold {own} bytes, {budget.own_percent}% of the disk or more"
+        )
+    return None
 
 
 def own_temp(state: Path) -> None:
@@ -178,6 +205,13 @@ class Spool:
         # or a run writing meanwhile) pause them for STUCK_S, or until the disk is below.
         self._disk_stuck = -float("inf")  # clock() until which they pause
         self._size_freed = 0
+        self.high: dict[str, Any] | None = None  # the last guard()'s disk above the start level
+        self._high_logged = -float("inf")
+
+    def own_bytes(self) -> int:
+        """The bytes of what the node writes and can free: outbox, run folders, temporary files."""
+        roots = (self.outbox.root, self.state / RUNS_DIR, self.temp)
+        return sum(_tree_bytes(root) for root in roots)
 
     def percent(self) -> float:
         used, size = self.usage(self.state)
@@ -191,16 +225,32 @@ class Spool:
             return self._trim()
 
     def guard(self) -> None:
-        """Before a run starts: above the start level, a cleanup pass; still above, DiskFull."""
+        """Before a run starts: above the start level, a cleanup pass; then DiskFull when
+        decide() refuses, else the run starts and a disk still above the level is reported."""
         if self.percent() <= self.budget.percent:
+            self.high = None
             return
         freed = self.clean()
-        percent = self.percent()
-        if percent > self.budget.percent:
-            self.write({"kind": "browser_disk_full", "at": _now(), "percent": round(percent, 1)})
+        used, size = self.usage(self.state)
+        own = self.own_bytes()
+        percent = round(100 * used / size, 1) if size else 0.0
+        facts = {"percent": percent, "own_bytes": own}
+        self.high = facts if 100 * used > self.budget.percent * size else None
+        reason = decide(used, size, own, self.budget)
+        if reason is not None:
+            self.write({"kind": "browser_disk_full", "at": _now(), **facts})
             raise DiskFull(
-                f"disk_full: the disk is {percent:.0f}% full, above the {self.budget.percent}% "
-                f"a run starts at, after a cleanup pass that freed {freed} bytes"
+                f"disk_full: the disk is {percent:.0f}% full, {reason}, after a cleanup pass "
+                f"that freed {freed} bytes"
+            )
+        if self.high is not None and self.clock() - self._high_logged >= STUCK_S:
+            self._high_logged = self.clock()
+            self.write({"kind": "browser_disk_high", "at": _now(), **self.high})
+            log.warning(
+                "browser_disk_high: the disk is %.1f%% full, but the node's own files hold only "
+                "%d bytes: the run starts",
+                percent,
+                own,
             )
 
     def sweep(self) -> None:
@@ -229,12 +279,14 @@ class Spool:
         return stats
 
     def report(self, network: str) -> Report:
-        """The heartbeat field of `network`'s drops not reported yet, and what to call once the
-        manager took it ({} when there are none)."""
+        """The heartbeat fields: `network`'s drops not reported yet, and what to call once the
+        manager took them; `disk_high` while the last guard() saw the disk above the start level
+        ({} when there is neither)."""
+        high = {"disk_high": dict(self.high)} if self.high is not None else {}
         with self._lock:
             dropped = list(self._unreported.get(network, ()))
         if not dropped:
-            return {}, _nothing
+            return high, _nothing
         slots = sorted(bundle.slot for bundle in dropped)
         total = sum(bundle.bytes for bundle in dropped)
         field = {"bundles": len(dropped), "bytes": total}
@@ -244,7 +296,7 @@ class Spool:
             with self._lock:
                 del self._unreported[network][: len(dropped)]
 
-        return {"outbox_dropped": field}, sent
+        return high | {"outbox_dropped": field}, sent
 
     def _queue(self) -> list[tuple[rawfiles.Bundle, bool]]:
         """Every bundle not busy with whether it is marked: marked ones first, each oldest
