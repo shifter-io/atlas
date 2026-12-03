@@ -28,10 +28,14 @@ bounds the kinds that could grow without end:
   system update, other users): the run starts, and a `browser_disk_high` line (at most once
   an hour) and the heartbeat's `disk_high` field say so. A refusal there would stop every run
   and free nothing.
+- The mini's watchdog (scripts/mini-watch.sh, MINI-ALERT-1) keeps flapping or repeated alerts
+  out of Slack and counts them in `logs/mini-watch.json`; report() adds the day's count to the
+  heartbeat as `mini_watch` while it holds back any, so the manager still sees them.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -56,6 +60,7 @@ START_PERCENT = 80
 CRITICAL_PERCENT = 92  # above it no run starts, whatever fills the disk
 OWN_PERCENT = 5  # the node's own share of the volume above which it stops adding to it
 RUNS_DIR = "runs"
+WATCH_FILE = "logs/mini-watch.json"
 LOG_CAP, LOG_KEEP = 64 << 20, 8 << 20
 STALE_S = 3600.0
 STUCK_S = 3600.0  # how long drops for the disk level pause after freeing nothing
@@ -179,6 +184,19 @@ def _nothing() -> None:
     return None
 
 
+def watch_report(state: Path, now: float) -> dict[str, Any]:
+    """The watchdog's held-back events of the day (UTC) as {"mini_watch": {...}}; {} for none."""
+    try:
+        seen = json.loads((state / WATCH_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    today = datetime.fromtimestamp(now, UTC).date().isoformat()
+    if not isinstance(seen, dict) or seen.get("day") != today or not seen.get("held"):
+        return {}
+    keys = ("day", "posts", "held", "last_held")
+    return {"mini_watch": {key: seen[key] for key in keys if key in seen}}
+
+
 class Spool:
     """The outbox as a bounded spool and the host's cleanup pass (module docstring). `busy`
     gives the run ids being sealed or sent, which no trim touches; `write` the host log's."""
@@ -281,8 +299,9 @@ class Spool:
     def report(self, network: str) -> Report:
         """The heartbeat fields: `network`'s drops not reported yet, and what to call once the
         manager took them; `disk_high` while the last guard() saw the disk above the start level
-        ({} when there is neither)."""
+        ({} when there is neither); `mini_watch` (watch_report) while the watchdog holds back."""
         high = {"disk_high": dict(self.high)} if self.high is not None else {}
+        high |= watch_report(self.state, self.clock())
         with self._lock:
             dropped = list(self._unreported.get(network, ()))
         if not dropped:
