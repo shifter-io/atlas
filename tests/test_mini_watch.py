@@ -280,11 +280,13 @@ def test_uploads_disk_and_load(mini: Mini) -> None:
         lambda: mini.log(run_at=mini.now - 60, pending=3),
     )
     mini.now += 86400  # the daily cap: 2 posts a test here
+    mini.log(run_at=mini.now - 60, pending=0)
     mini.set("du", f"10\t{mini.node}/outbox\n")
     mini.set("disk", "86")
     full = f"the disk is 86% full (clears at 80%); {NODE_FILLS}"
     once(mini, "disk", full, lambda: mini.set("disk", "80"))
     mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
     mini.set("loadavg", "{ 9.00 9.00 8.50 }")
     once(mini, "load", "the 15-minute load is 8.50 on 4 CPUs", lambda: mini.set("loadavg", None))
 
@@ -500,5 +502,6 @@ def test_a_disk_the_machine_fills_is_information_until_it_is_critical(mini: Mini
     mini.set("disk", "80")
     assert mini.check() == [f"{HEAD}disk: recovered: ok again"]
     mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
     mini.set("disk", "86")
     assert mini.check() == [info]  # the next day

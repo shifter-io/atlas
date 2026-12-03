@@ -73,7 +73,7 @@ post() { slack_post "$@"; }
 
 slack_post() {
   local url
-  url=$(webhook_url)
+  url=$(webhook_url) || return 1  # its message is on stderr
   printf 'url = "%s"\n' "$url" | curl -fsS --max-time 10 -K - -o /dev/null \
     -H 'Content-Type: application/json' --data-binary "{\"text\": $(json_string "$1")}"
 }
