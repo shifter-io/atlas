@@ -408,10 +408,23 @@ def _droplets(args) -> int:
     from .verify_cloud import watch
 
     token = args.do_token_file or MANAGER_ROOT / ".secrets" / "do-token"
-    checks = watch(DigitalOcean(file_token(token)), utc_now(), args.cap)
+    now = utc_now()
+    checks = watch(DigitalOcean(file_token(token)), now, args.cap, _dead(Path(token), now))
     for check in checks:
         print(f"{check.subject}\t{'ok' if check.ok else 'failed'}\t{check.detail}")
     return 0 if all(check.ok for check in checks) else 3
+
+
+def _dead(token: Path, now: datetime) -> set:
+    """The dead daily runs under the manager root that holds `token` (`.secrets/do-token`);
+    none when they cannot be read (the age limit still pages)."""
+    from .dead_runs import booted_at, dead_sids
+    from .verify_cloud import DEAD_AFTER
+
+    try:
+        return dead_sids(token.parent.parent / "daily", now, booted_at(), DEAD_AFTER)
+    except OSError:
+        return set()
 
 
 def _image(args) -> int:

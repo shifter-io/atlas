@@ -20,6 +20,9 @@ workers still running so their finished countries are collected (DAILY-OVERTIME-
 A network whose cells all ended while others run goes to `ready` at once (DAILY-IMPORT-1).
 The run's outcome is written to `<root>/daily.json` (names and counts, never an address), with
 the code that ran (`code`), each overtime stop's workers (`stopped`), failed cells (`failed_cells`).
+The run holds `<root>/RUN_LOCK` locked while it runs and removes its workers, RETIRE_BATCH at
+once; the lock is free once the process ends, so the orchestrator's dead-run sweep
+(daily.dead_runs, DEAD-RUN-SWEEP-1) removes the workers of a run a reset killed.
 """
 
 from __future__ import annotations
@@ -49,6 +52,10 @@ GONE_CHECKS = 6  # reads of a removed worker before it counts as left over
 GONE_POLL_SECONDS = 5.0
 READY_POLL_SECONDS = 15.0  # how often the hour's cells are read for `ready`
 WAITING = ("pending", "running")  # a cell whose round is not collected yet
+RETIRE_BATCH = 16  # guarded removals at once (each a few API calls)
+# Held (flock) by a live run in its root, and by the pulse hour in its ledger (pulse_ondemand);
+# the kernel frees it when the process dies, a reset too (daily.dead_runs).
+RUN_LOCK = "run.lock"
 
 
 class RunError(ValueError):
@@ -218,9 +225,9 @@ async def _retire_recorded(root: Path, spec: CampaignSpec, record, cloud, clock)
     except Exception as error:  # boundary: a clean-up guard; the recorded workers still go
         skipped = f"in-flight workers not taken ({type(error).__name__}); recorded ones retired"
     work = HourWork(spec, record, root, cloud, clock)
-    for worker in record.droplets:
-        if worker.droplet_id and worker.status != "destroyed":
-            await work.retire(worker)
+    up = [w for w in record.droplets if w.droplet_id and w.status != "destroyed"]
+    for start in range(0, len(up), RETIRE_BATCH):  # each retire keeps its own errors
+        await asyncio.gather(*(work.retire(w) for w in up[start : start + RETIRE_BATCH]))
     work.save()
     return skipped
 
@@ -394,8 +401,9 @@ async def run_hour(
     built = (cloud, remote_factory, launcher, harvester)
     pulses = overtime.pulsed(inputs.template.parent.parent)  # the manager's environment
     slot = _Slot(root, spec, built, pacing, begins, clock, outcome, pulses, ready)
-    error = await _bounded(slot, limit, outcome)
-    await _remove_shielded(root, spec, cloud, clock, outcome)
+    with lock(root / RUN_LOCK):  # alive while held: daily.dead_runs leaves the run alone
+        error = await _bounded(slot, limit, outcome)
+        await _remove_shielded(root, spec, cloud, clock, outcome)
     if error is not None:
         raise error
     return outcome

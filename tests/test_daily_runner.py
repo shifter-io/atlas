@@ -42,7 +42,7 @@ from atlas.campaign.contracts import (
 from atlas.campaign.do_api import ApiError, ScopeError
 from atlas.campaign.tick import load_hour, save_hour
 from atlas.cli import main
-from atlas.daily.runner import RunError, RunInputs, clean_up, run_hour, time_limit
+from atlas.daily.runner import RUN_LOCK, RunError, RunInputs, clean_up, run_hour, time_limit
 from atlas.onboarding import manifest as campaign
 from atlas.onboarding.files import lock, read_json
 
@@ -164,6 +164,28 @@ def test_the_time_limit_is_no_longer_the_slot_plus_a_margin():
     begins = datetime(2027, 1, 1, 22, tzinfo=UTC)
     assert time_limit(begins, begins - timedelta(minutes=2)) == (6 * 60 + 17) * 60
     assert time_limit(begins, begins + timedelta(hours=7)) == 0.0
+
+
+async def test_a_run_holds_its_lock_while_it_runs_and_frees_it_at_its_end(tmp_path):
+    """DEAD-RUN-SWEEP-1: the dead-run sweep (daily.dead_runs) leaves a run alone while it holds
+    RUN_LOCK; the lock is free once the run has ended."""
+    root = template(tmp_path)
+    fake, clock = FakeDigitalOcean(), FakeClock(PRE_CREATE)
+    held = []
+
+    async def check():
+        (hour_root,) = hours(root)
+        with pytest.raises(ValueError), lock(hour_root / RUN_LOCK):
+            pass
+        held.append(hour_root)
+        await asyncio.sleep(3600)
+
+    async with running(fake) as cloud:
+        services = hanging_run(tmp_path, cloud, clock, check)
+        due = inputs(tmp_path, root, GB=22, DE=22)
+        await run_hour(due, services=services, now=NOW, clock=clock, limit=1.0)
+    with lock(held[0] / RUN_LOCK):
+        assert removed(fake, held[0])
 
 
 async def test_a_timeout_inside_the_run_is_a_failure_not_the_time_limit(tmp_path):
