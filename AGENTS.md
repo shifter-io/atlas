@@ -33,10 +33,10 @@ Precheck: `scripts/precheck.sh`
   A check it cannot run there is printed as `not checked`: that is not a pass, CI runs it.
   Reviewers and QA can expect a pushed head to have passed it; CI stays the gate.
 
-Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffic.py`, `src/atlas/browser/__init__.py`, `src/atlas/verdicts.py`, `src/atlas/no_exit_answers.py`, `src/atlas/*.sql`, `src/atlas/overlap/`, `src/atlas/orchestrator/`, `src/atlas/campaign/`, `src/atlas/providers/credentials.py`, `src/atlas/providers/dbconnect.py`, `src/atlas/dbserver/ingest.py`, `src/atlas/proxy_login.py`, `scripts/db/ingest-role*`, `scripts/server-*`, `scripts/ci/`, `.github/workflows/`, `api/internal/store/`, `api/internal/config/`, `api/internal/build/overlap*`, `api/internal/build/*score*`
+Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffic.py`, `src/atlas/browser/__init__.py`, `src/atlas/verdicts.py`, `src/atlas/no_exit_answers.py`, `src/atlas/*.sql`, `api/internal/store/migrations/`, `src/atlas/browser/contracts.py`, `src/atlas/orchestrator/browser_ingest.py`, `src/atlas/dbserver/ingest.py`, `src/atlas/providers/credentials.py`, `src/atlas/providers/dbconnect.py`, `src/atlas/proxy_login.py`, `scripts/db/ingest-role*`, `scripts/server-setup.sh`, `scripts/server-setup/`, `src/atlas/campaign/host_deploy.py`, `src/atlas/campaign/host_layout.py`, `src/atlas/campaign/assets/`, `src/atlas/overlap/estimate.py`, `src/atlas/overlap/pairs.py`
 
-- Review lanes (LEAN-1, Maestro's `RULES.md`): a pull request touching a path above (`*` also matches `/`) is `careful`: a reviewer, then a separate QA run.
-  Every other one (`docs` or `normal`) gets one reviewer who does review and QA in one pass and sets both `maestro/review` and `maestro/qa`.
+- Review lanes (LEAN-1, LEAN-3, Maestro's `RULES.md`): the lean lane is the default: a `docs` or `normal` pull request gets one reviewer who does review and QA in one pass and sets both `maestro/review` and `maestro/qa`.
+  Only a pull request touching a path above (`*` also matches `/`) is `careful` (a reviewer, then a separate QA run): the paths are the narrow places where a mistake costs production data or security: the calculator inputs that force a full recount, storage formats and migrations, the node-to-server upload format, keys and credentials, the release set-up and unit files, and the two files behind the published exclusive-IP estimate.
 
 - Framework: `.github/workflows/ci.yml` (`tier1`) runs on every ready pull request:
   privacy, commit-message, commit-identity and secret checks for every change, then
