@@ -49,6 +49,12 @@ login_pause               every minute (not at minutes 54-58): pause each networ
                           proxy login, in the manager root's files, with one Slack notice,
                           and end the paused networks' open outages as not measured
                           (login_pause.py, PROXY-AUTH-PAUSE-1 and -2)
+overlap_limits            daily at 00:50 UTC: atlas.overlap.detect.job marks a network that limits
+                          our account and opens its group with an empty reference
+overlap_reference         every minute; at most once a UTC day, 02:00-22:00, while a build has
+                          run 5 minutes: atlas.overlap.auto.job computes a new group's reference
+                          and writes it when the back-test and the day check pass, else alerts
+                          overlap_reference (auto.py)
 memory                    every 5 minutes (added by app.build_app): the process's resident memory
                           and the sizes of what it keeps, logged and returned; the major alert
                           orchestrator_memory at or above orchestrator.memory_alert_mb

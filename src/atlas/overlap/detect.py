@@ -224,9 +224,9 @@ def _opened_alert(group: dict, providers: list[str]) -> tuple:
     since = min(m["since"] for m in group["members"] if m["provider"] in providers)[:10]
     message = (
         f"{', '.join(providers)} limit our account since {since} (group {group['id']}). No "
-        "estimate is served until the group has a reference: export the combination counts "
-        f"(scripts/db/overlap-combos.sql) and run atlas overlap reference --group-id {group['id']}"
-        " ... --apply"
+        "estimate is served until the group has a reference: the overlap_reference job computes "
+        "it after 02:00 UTC, or alerts why not (by hand: scripts/db/overlap-combos.sql, then "
+        f"atlas overlap reference --group-id {group['id']} ... --apply)"
     )
     data = {"group": group["id"], "providers": providers, "since": since}
     return (ALERT, "major", message, Jsonb(data), f"overlap-limit-{group['id']}")

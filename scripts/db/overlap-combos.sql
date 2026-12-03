@@ -1,6 +1,7 @@
 -- OVERLAP-EST-2: the residential networks that showed each exit IP in one time range, counted by
 -- combination; `atlas overlap reference` and `atlas overlap backtest` read its output
--- (src/atlas/overlap/reference.py). Read-only; one statement; no IP address leaves the database
+-- (src/atlas/overlap/reference.py), and the orchestrator's overlap_reference job runs its one query
+-- (src/atlas/overlap/auto.py: keep exactly one query besides the SET lines). Read-only; one statement; no IP address leaves the database
 -- (the output is one row per combination of networks, a few thousand rows).
 --
 -- Variables (psql -v):
