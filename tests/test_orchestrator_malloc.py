@@ -3,6 +3,8 @@ ORCH-MEM-3: it also logs what of malloc's main heap and thread arenas is residen
 
 import logging
 import threading
+from pathlib import Path
+from typing import Any
 
 import pytest
 from orchestrator_cases import query, set_setting
@@ -102,18 +104,40 @@ def fragment(megabytes: int) -> list[bytes]:
     return kept
 
 
+def in_main_heap(address: int, maps: Path = Path("/proc/self/maps")) -> bool:
+    """Whether `address` is in the main arena's heap ([heap]), not in a thread arena."""
+    for line in maps.read_text().splitlines():
+        if line.endswith("[heap]"):
+            start, _, end = line.split()[0].partition("-")
+            return int(start, 16) <= address < int(end, 16)
+    return False
+
+
 @GLIBC
-async def test_the_job_gives_the_memory_a_burst_freed_back_to_the_system(db, caplog):
+async def test_the_job_gives_the_memory_a_burst_freed_back_to_the_system(db, caplog, monkeypatch):
+    """FLAKY-MALLOC-1: measured in what /proc/self/status counts, never against an absolute
+    arena floor read from smaps. heaps() finds a thread-arena heap by its mapping starting at a
+    64 MB boundary; the kernel merges a heap with an anonymous mapping that ends where it starts
+    (a pymalloc arena, another thread's block), and that heap's resident part is then not
+    counted: on tier1 a 200 MB burst read 142-148 MB against a floor of 150."""
+    malloc.trim()  # what earlier tests freed goes first: what the job gives back is the burst's
     kept = fragment(200)
-    held, before = resident()["anon_mb"], malloc.heaps()
-    assert before["malloc_arena_heaps"] >= 1 and before["malloc_arenas_rss_mb"] >= 150, before
+    assert not in_main_heap(id(kept[0]))  # a thread arena's, as an executor import's
+    held = resident()["anon_mb"]
+    order: list[Any] = []
+    real_trim, real_heaps = malloc.trim, malloc.heaps
+    monkeypatch.setattr(malloc, "trim", lambda: order.append("trim") or real_trim())
+    monkeypatch.setattr(malloc, "heaps", lambda: order.append(real_heaps()) or order[-1])
     with caplog.at_level(logging.INFO, logger=memory.__name__):
         found = await MemoryGauge().check(db)
+    # 200 MB of 1 kB blocks with one in 64 kept: about 197 MB freed in 63 kB gaps, nearly all
+    # of it whole pages (188-192 MB given back on a test server); half the burst leaves the
+    # margin for what other threads allocate meanwhile.
     assert found["trimmed_mb"] >= 100, (held, found)
-    # Logged after the trim: the thread arena's resident part went with it.
-    assert found["malloc_arenas_rss_mb"] <= before["malloc_arenas_rss_mb"] - 100, found
+    assert found["anon_mb"] <= held - 100 and resident()["anon_mb"] <= held - 100, (held, found)
+    # The heaps logged are read after the trim, not the measure's from before it.
+    assert order[1] == "trim" and found.items() >= order[2].items(), (order, found)
     assert f"malloc_arenas_rss_mb={found['malloc_arenas_rss_mb']}" in caplog.text
-    assert resident()["anon_mb"] <= held - 100
     assert f"trimmed_mb={found['trimmed_mb']}" in caplog.text
     assert len(kept) == 3125  # still alive: only the free pages went
 
