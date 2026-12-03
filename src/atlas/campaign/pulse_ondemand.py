@@ -30,6 +30,8 @@ killed it before its removal: on 2026-11-25 seven such droplets held the 21:00 h
 or one whose record gave it up in any ledger (its assignment, removal, boot or start failed;
 pulse_removal.finished, PULSE-TEARDOWN-1): a reset or one stuck droplet never blocks the next
 hour. The leftovers still up count only toward the account's room (daily.pulses.check_cap).
+The hour holds its ledger's `RUN_LOCK` (daily.runner) while it runs, so after a reset the
+orchestrator's dead-run sweep removes its droplets at once (daily.dead_runs, DEAD-RUN-SWEEP-1).
 
 A node not verified gone opens the `pulse_teardown_failed` alert (major, one per hour) and is
 listed in `leftover`. An hour that created none of its droplets (every create failed, or
@@ -76,8 +78,8 @@ from pathlib import Path
 from ..daily import budget, expected
 from ..daily.planner import HourPlan, load_schedules
 from ..daily.pulses import DEFAULT_CAP, CapError, check_cap, pulse_hour
-from ..daily.runner import start_hour
-from ..onboarding.files import atomic_json
+from ..daily.runner import RUN_LOCK, start_hour
+from ..onboarding.files import atomic_json, lock
 from ..orchestrator import pulse_moves
 from ..orchestrator.db import reconnecting
 from ..orchestrator.pulse_hour import Armed, open_hour, retire_nodes
@@ -363,10 +365,17 @@ async def run_hour(inputs: HourInputs, s: Services, now: datetime) -> dict:
     except (FleetError, CapError) as error:
         await reconnecting(s.clock, hour_failed, s.db, hour, f"0 droplets created: {error}", {})
         raise
-    outcome = {"hour": hour.isoformat(), "plan": plan.to_dict(), "state": "failed"}
-    outcome["code"] = code.record() if code else {"wheel": config.wheel.name}
     hour_root = inputs.root / "hours" / f"{hour:%Y%m%dT%H}"
     hour_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with lock(hour_root / RUN_LOCK):  # alive while held: daily.dead_runs leaves the hour alone
+        return await _run_locked(inputs, s, now, hour_root, (hour, config, plan, code))
+
+
+async def _run_locked(inputs: HourInputs, s: Services, now: datetime, hour_root: Path, planned):
+    """run_hour's hour, its ledger `hour_root` locked: (hour, config, plan, code) `planned`."""
+    hour, config, plan, code = planned
+    outcome = {"hour": hour.isoformat(), "plan": plan.to_dict(), "state": "failed"}
+    outcome["code"] = code.record() if code else {"wheel": config.wheel.name}
     error = None
     try:
         where = inputs.campaigns or pulse_late.campaigns_dir(inputs.formulas)

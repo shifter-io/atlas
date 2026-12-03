@@ -9,7 +9,8 @@ has gone on that long.
 A failed job raises job_failed, one alert per job (dedupe key job_failed:<job>), or per the
 exception's own `dedupe_key` when it has one (raw_upload: per failure kind and hour).
 
-At start-up the runs a stopped orchestrator left 'running' are recorded failed (fail_leftovers).
+At start-up the runs a stopped orchestrator left 'running' are recorded failed (fail_leftovers),
+and a task added with `at_start` fires at once, then on its schedule (dead_runs: after a reset).
 
 A job may return {"skipped": "<reason>"} to record a fire that decided there was nothing to do
 (the debounced calculate, a planner switched off) as 'skipped' instead of 'ok'.
@@ -47,6 +48,7 @@ class Task:
     at_utc_minute: int | None = None
     # A run still going this long is reported stuck (job_stuck) at the next skipped fire.
     stuck_after_s: float | None = None
+    at_start: bool = False  # also fire as soon as the clock starts
     next_at: datetime | None = None
     running: bool = False
     began: float = 0.0  # perf_counter of the running run's start
@@ -90,6 +92,7 @@ class Scheduler:
         aligned: bool = False,
         at_minute: int | None = None,
         at_utc_minute: int | None = None,
+        at_start: bool = False,
     ) -> Task:
         task = self.tasks[name] = Task(
             name=name,
@@ -98,6 +101,7 @@ class Scheduler:
             aligned=aligned,
             at_minute=at_minute,
             at_utc_minute=at_utc_minute,
+            at_start=at_start,
         )
         return task
 
@@ -208,7 +212,7 @@ class Scheduler:
     async def _loop(self) -> None:
         now = datetime.now(UTC)
         for task in self.tasks.values():
-            task.next_at = task.schedule(now)
+            task.next_at = now if task.at_start else task.schedule(now)
         while True:
             now = datetime.now(UTC)
             for task in [t for t in self.tasks.values() if t.next_at and t.next_at <= now]:

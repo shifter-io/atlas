@@ -61,6 +61,11 @@ overlap_reference         every minute; at most once a UTC day, 02:00-22:00, whi
                           run 5 minutes: atlas.overlap.auto.job computes a new group's reference
                           and writes it when the back-test and the day check pass, else alerts
                           overlap_reference (auto.py)
+dead_runs                 at the start and hourly at HH:02, on the manager (its DigitalOcean
+                          token): the workers of a daily run and the droplets of a pulse hour
+                          whose process died (a reset) removed through the guarded paths; one
+                          major alert dead_run_leftover per run with any refused or left up
+                          (daily/dead_runs.py, DEAD-RUN-SWEEP-1)
 memory                    every 5 minutes (added by app.build_app): the process's resident memory
                           and the sizes of what it keeps, logged and returned; the major alert
                           orchestrator_memory at or above orchestrator.memory_alert_mb

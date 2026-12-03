@@ -111,7 +111,8 @@ async def remove_all(hour_root: Path, cloud, clock) -> list[dict]:
     return left
 
 
-def _hour_roots(root: Path) -> list[Path]:
+def hour_roots(root: Path) -> list[Path]:
+    """The newest LEDGER_HOURS hour ledgers of the pulse root `root`, oldest first."""
     return sorted((root / "hours").glob("*T*"))[-LEDGER_HOURS:]
 
 
@@ -119,7 +120,7 @@ def _ledgers(root: Path) -> dict[str, tuple[Path, str, bool]]:
     """Each droplet id the newest hour ledgers record: its hour root, node name and whether its
     record gave it up (GIVEN_UP, or the ledger mark)."""
     found = {}
-    for hour_root in _hour_roots(root):
+    for hour_root in hour_roots(root):
         try:
             records = pulse_fleet.load_nodes(hour_root)
         except (OSError, ValueError, TypeError, KeyError):  # corrupt: never blocks the hour
@@ -151,7 +152,7 @@ def _always_on(root: Path) -> set[str] | None:
 
 async def _adopt_ledgers(root: Path, cloud, exclude: set[str]) -> None:
     """adopt_unsure in each of the newest hour ledgers; a held lock or an error skips one."""
-    for hour_root in _hour_roots(root):
+    for hour_root in hour_roots(root):
         try:
             await adopt_unsure(hour_root, cloud, exclude)
         except Exception as error:  # boundary: never blocks the hour; listed if still up

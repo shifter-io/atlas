@@ -131,3 +131,22 @@ async def test_only_a_reason_string_marks_a_skip(stats):
     scheduler.add("plan", job)
     assert await scheduler.run_now("plan") == stats
     assert scheduler.tasks["plan"].last["status"] == "ok"
+
+
+async def test_a_task_added_at_start_fires_as_soon_as_the_clock_starts():
+    """DEAD-RUN-SWEEP-1: `dead_runs` runs at the orchestrator's start (after a reset), then on
+    its own schedule; a task without `at_start` waits for its time."""
+    pool = Pool()
+    scheduler = Scheduler(pool)
+    fired = asyncio.Event()
+
+    async def sweep():
+        fired.set()
+
+    scheduler.add("sweep", sweep, at_minute=2, at_start=True)
+    scheduler.add("later", idle, at_minute=2)
+    scheduler.start()
+    await asyncio.wait_for(fired.wait(), 5)
+    await scheduler.stop()
+    assert scheduler.tasks["sweep"].next_at.minute == 2
+    assert ("INSERT INTO job_runs", ("later",)) not in pool.statements
