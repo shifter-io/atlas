@@ -18,21 +18,30 @@ TEXT = "Cannot connect to host gateway.test:8080 ssl:default [Name or service no
 
 
 def fake_lookup(monkeypatch):
-    """getaddrinfo fails for gateway.test only, as a droplet's broken resolver does."""
-    real = socket.getaddrinfo
+    """getaddrinfo fails for gateway.test only, as a droplet's broken resolver does; returns the
+    names it was asked for."""
+    real, looked = socket.getaddrinfo, []
 
     def lookup(host, *args, **kwargs):
+        looked.append(host)
         if host == "gateway.test":
             raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return real(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    return looked
 
 
 async def test_a_dns_failure_keeps_its_exact_text_and_the_resolver(tmp_path, monkeypatch):
-    fake_lookup(monkeypatch)
+    looked = fake_lookup(monkeypatch)
     proxy = ProxyConfig("http", "gateway.test", 8080, username="user", password="hunter2")
-    summary = await run(RunConfig("generic_http", proxy, requests=3), JsonSink(tmp_path))
+    # One process: a run's worker processes start fresh (spawn), without this test's patched
+    # lookup, and would ask the machine's real resolver, which can hang past the timeout.
+    config = RunConfig("generic_http", proxy, requests=3, processes=1)
+    summary = await run(config, JsonSink(tmp_path))
+    # The gateway's name was looked up through the patched lookup (concurrent requests may
+    # share one lookup), never by the real resolver of a worker process.
+    assert set(looked) == {"gateway.test"}
     assert summary.errors == {"dns": 3} and summary.proxy_errors == 3
     failures = summary.to_dict()["dns_failures"]
     [(text, count)] = failures["texts"].items()
