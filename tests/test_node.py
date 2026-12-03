@@ -274,3 +274,35 @@ async def test_a_target_known_only_to_the_database_runs_as_an_echo_target(tmp_pa
     assert summary["target"]["url"] == "http://127.0.0.1:9/ip"
     assert summary["successes"] == 6 and summary["unique_ips"] == 4
     await test_server.close()
+
+
+async def test_a_run_that_fails_leaves_no_files_behind(tmp_path, monkeypatch):
+    """MINI-DISK-1: a run that raised is reported failed; its partial directory went with it. It
+    stayed before, and a browser host sealed it at its next start into a bundle the manager
+    could only refuse (the run already failed), kept on disk for good."""
+    from types import SimpleNamespace
+
+    from atlas import node as node_module
+    from atlas.node import Active
+
+    async def failing_run(config, sink, options):
+        sink.start("0b6a7e4c-1d2e-4f3a-9b8c-7d6e5f4a3b2c")
+        (sink.directory / "summary.json").write_text("{}")
+        raise RuntimeError("Run failed (OSError); partial results saved")
+
+    monkeypatch.setattr(node_module, "run", failing_run)
+    agent = NodeAgent(
+        NodeSettings(
+            "http://orchestrator.invalid",
+            "tok",
+            provider="p",
+            product="q",
+            region="fra1",
+            proxy_factory=None,
+            work_dir=tmp_path / "work",
+        )
+    )
+    (tmp_path / "work").mkdir()
+    with pytest.raises(RuntimeError, match="partial results saved"):
+        await agent._attempt(Active(assignment()), SimpleNamespace(concurrency=1), {})
+    assert list((tmp_path / "work").iterdir()) == []

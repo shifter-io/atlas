@@ -56,7 +56,7 @@ from ..node_tls import check_private as _check_private
 from ..node_tls import client_tls
 from ..sinks import JsonSink
 from ..targets import TargetRegistry, registry
-from . import asset_cache, chrome, chrome_current, engines, procstats, rawfiles, release
+from . import asset_cache, chrome, chrome_current, engines, procstats, rawfiles, release, spool
 from .contracts import BROWSER_KIND, BROWSER_REGION, user_agent
 from .contracts import CAMOUFOX_FIELDS as CAMOUFOX
 from .driver import host_os
@@ -237,6 +237,9 @@ class BrowserAgent(NodeAgent):
     async def _fail(self, batch_id: int, error: str) -> None:
         await super()._fail(batch_id, STALLED if self.watch.stalled(batch_id) else error)
 
+    def heartbeat_report(self) -> spool.Report:
+        return self.browser_host.spool.report(self.network.name)  # its dropped bundles
+
     async def register(self) -> int:
         node_id = await super().register()
         self.browser_host.wake_outbox()  # host start: send what earlier runs left
@@ -315,6 +318,8 @@ class BrowserHost:
         self.discarded = self.unsealed = self.discard_failed = 0
         # Run ids being sealed now: a pass must not send a bundle before its seal has ended.
         self.sealing: set[str] = set()
+        budget, busy = spool.Budget.of(settings.outbox), lambda: self.sealing | self.outbox.sending
+        self.spool = spool.Spool(self.outbox, self.state, budget, self.log.write, busy)
         self._wake: asyncio.Event | None = None
         self.agents = [BrowserAgent(self, n, orchestrator, **agent_options) for n in self.networks]
         self.by_network = {agent.network.name: agent for agent in self.agents}
@@ -407,6 +412,7 @@ class BrowserHost:
         while not stop.is_set():  # run() cancels it when it stops
             self._wake.clear()
             try:
+                await asyncio.to_thread(self.spool.clean)  # the disk budget first (spool.py)
                 await self.flush()
             except Exception as exc:  # boundary: the next pass retries; type only
                 log.warning("outbox pass failed (%s)", type(exc).__name__)
@@ -422,6 +428,7 @@ class BrowserHost:
         if entry is None:
             raise UnknownTarget
         self.current.check(self.registry.get(entry.id), self.settings.engine(entry.id))
+        self.spool.guard()  # a disk above the start level: a cleanup pass, else refused
         page_timeout_s = entry.timeout_s or self.settings.browser.page_timeout_s
         options: dict[str, Any] = {
             "requests": entry.tries,
@@ -500,7 +507,7 @@ class BrowserHost:
         line = {"kind": "hour", "at": _iso(time.time()), "browsers": self.pool.size}
         line |= {"browser_seconds": seconds, "pool": stats, "rss_mb": resident_mb()}
         line["utilization"] = round(seconds / (self.pool.size * self.hour_interval), 4)
-        line |= self.outbox.hour_stats()
+        line |= self.outbox.hour_stats() | self.spool.hour_stats()
         line |= {"discarded": self.discarded, "discard_failed": self.discard_failed}
         line |= {"unsealed": self.unsealed, "chrome_current": self.current.state()}
         gates = {n.provider: self.gates[n.name] for n in self.networks if n.name in self.gates}
@@ -529,6 +536,7 @@ class BrowserHost:
             rawfiles.recover, self.runs, self.outbox_dir, self.seal_run
         )
         self.discarded, self.unsealed, self.discard_failed = recovered
+        await asyncio.to_thread(self.spool.sweep)  # no browser runs yet: its temporary folder
         tasks = [asyncio.create_task(agent.run(stop)) for agent in self.agents]
         loops = [self._hourly, self._outbox_loop] + [self.current.loop] * (self.chrome is not None)
         helpers = [asyncio.create_task(loop(stop)) for loop in loops]
@@ -676,6 +684,7 @@ def dispatch(args) -> int:
         log.warning("the browser settings say enabled = false: this host runs nothing")
         asyncio.run(serve(None))
         return 0
+    spool.own_temp(state)  # the browsers' temporary files in the state, cleaned at start
     host = BrowserHost(settings, state, args.orchestrator, launch=launch)
     for agent in host.agents:
         agent.tls = tls

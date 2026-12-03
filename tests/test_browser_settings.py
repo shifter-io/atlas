@@ -23,6 +23,7 @@ def test_example_loads():
     assert settings.browser.browsers_per_host == 10
     assert settings.browser.block_resources == ("image", "media", "font")
     assert settings.outbox.dir == "outbox" and settings.outbox.max_pending_gb == 20.0
+    assert settings.outbox.max_age_hours == 168.0  # optional: 7 days (MINI-DISK-1)
     assert settings.chrome.executable == DEFAULT_EXECUTABLE
     assert settings.targets_for_planner() == (
         ("amazon_pdp", 100, 60),
@@ -238,6 +239,9 @@ CASES = [
     (lambda d: d["outbox"].update(dir="../outbox"), r"outbox\.dir"),
     (lambda d: d["outbox"].update(max_pending_gb=0), r"outbox\.max_pending_gb"),
     (lambda d: d["outbox"].update(max_pending_gb=True), r"outbox\.max_pending_gb"),
+    (lambda d: d["outbox"].update(max_age_hours=0.5), r"outbox\.max_age_hours: .* 1 to 2160"),
+    (lambda d: d["outbox"].update(max_age_hours=2161), r"outbox\.max_age_hours"),
+    (lambda d: d["outbox"].update(max_age_hours="7d"), r"outbox\.max_age_hours"),
     # Orchestrator settings and the file itself.
     (
         lambda d: d["schedule"].update(countries=["XX"]),

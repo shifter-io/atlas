@@ -359,6 +359,7 @@ class NodeAgent:
         then, before = self._rate_mark
         self._rate_mark = (now, total)
         rate = max(total - before, 0) / (now - then) if now > then else 0.0
+        report, reported = self.heartbeat_report()
         body = {
             # In-flight connections, approximated by the concurrency of running assignments.
             "open_conns": sum(active.concurrency for active in self.active.values()),
@@ -366,11 +367,19 @@ class NodeAgent:
             "rss_mb": resident_mb(),
             "version": __version__,
             **self.health.sample(),  # the host's I/O pressure, memory and swap (node_health)
+            **report,
         }
         try:
             await self._call("POST", "/v1/heartbeat", json=body)
         except (aiohttp.ClientError, OSError, TimeoutError, Rejected) as exc:
             log.warning("heartbeat failed (%s)", type(exc).__name__)
+        else:
+            reported()
+
+    def heartbeat_report(self) -> tuple[dict[str, Any], Callable[[], None]]:
+        """Extra heartbeat fields, and what to call once the orchestrator took them (a subclass
+        hook: a browser host's dropped bundles, browser.spool)."""
+        return {}, lambda: None
 
     # --- one assignment -------------------------------------------------------------------
 
@@ -553,6 +562,11 @@ class NodeAgent:
                 **{"transport_factory": self.transport_factory} | extra,
             )
             summary = await run(config, sink, options)
+        except Exception:
+            # execute() reports the run failed: its partial files go now, not at a later start.
+            if sink.directory is not None:
+                await asyncio.to_thread(shutil.rmtree, sink.directory, True)
+            raise
         finally:
             active.concurrency = 0
         return summary, sink.directory

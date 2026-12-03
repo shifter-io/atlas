@@ -1,6 +1,6 @@
 """scripts/mini-watch.sh (MONITOR-1, #1094), the browser mini's own watchdog, against fake
-launchctl, sysctl, df, id and curl on PATH, a fake clock and a fake home. It runs under the Linux
-bash of CI; the script keeps to bash 3.2 (macOS) and tries GNU date before BSD date."""
+launchctl, sysctl, df, du, id and curl on PATH, a fake clock and a fake home. It runs under the
+Linux bash of CI; the script keeps to bash 3.2 (macOS) and tries GNU date before BSD date."""
 
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ elif tool == "df":
     print(f"/dev/disk1 100 50 50 {text('disk', '40')}% /")
 elif tool == "id":
     print(501)
+elif tool == "du":
+    print(text("du"), end="")
 elif tool == "curl":
     (fake / "curl-config").write_text(sys.stdin.read())
     if (fake / "slack-down").exists():
@@ -68,7 +70,7 @@ class Mini:
         self.node = tmp / "node-state"
         for d in (self.home, self.fake, self.bin, self.node / "logs"):
             d.mkdir(parents=True)
-        for tool in ("launchctl", "sysctl", "df", "id", "curl"):
+        for tool in ("launchctl", "sysctl", "df", "id", "curl", "du"):
             path = self.bin / tool
             path.write_text(f"#!{sys.executable}\n{FAKE}")
             path.chmod(0o755)
@@ -260,7 +262,8 @@ def test_uploads_disk_and_load(mini: Mini) -> None:
         lambda: mini.log(run_at=mini.now - 60, pending=3),
     )
     mini.set("disk", "86")
-    once(mini, "disk", "the disk is 86% full", lambda: mini.set("disk", "85"))
+    full = "the disk is 86% full (clears at 80%); biggest: none readable"
+    once(mini, "disk", full, lambda: mini.set("disk", "80"))
     mini.set("loadavg", "{ 9.00 9.00 8.50 }")
     once(mini, "load", "the 15-minute load is 8.50 on 4 CPUs", lambda: mini.set("loadavg", None))
 
@@ -289,7 +292,8 @@ def test_heartbeat_silence_and_test_post(mini: Mini) -> None:
     mini.set("disk", "99")
     assert mini.check() == []
     mini.now += 1800
-    assert mini.check() == [f"{HEAD}disk: check failed: the disk is 99% full"]
+    full = "the disk is 99% full (clears at 80%); biggest: none readable"
+    assert mini.check() == [f"{HEAD}disk: check failed: {full}"]
     mini.run("test", "--host", "browser-2")
     assert mini.posts()[-1] == "Atlas mini browser-2: watchdog installed"
 
@@ -333,3 +337,32 @@ def test_live_router_a_late_queue_that_recovers_within_the_hour_posts_nothing(mi
     mini.now += 61 * 60
     [text] = mini.check()
     assert text.startswith(HEAD + "queue: check failed: late: ")
+
+
+def test_a_disk_at_the_limit_pages_once_and_names_the_biggest_folders(mini: Mini) -> None:
+    """MINI-DISK-1: above 85% it pages once, with the 3 biggest folders; it clears only at 80%,
+    so a disk that hovers at 85-86% no longer pages, recovers and pages again."""
+    caches = mini.home / "Library" / "Caches"
+    mini.set(
+        "du",
+        f"409600\t{mini.node}/outbox\n"
+        f"27262976\t{caches}/ms-playwright\n"
+        "10485760\t/private/var/folders\n"
+        f"1024\t{mini.node}/logs\n",
+    )
+    mini.set("disk", "86")
+    biggest = (
+        "~/Library/Caches/ms-playwright 26.0G, /private/var/folders 10.0G, state/outbox 400.0M"
+    )
+    assert mini.check() == [
+        f"{HEAD}disk: check failed: the disk is 86% full (clears at 80%); biggest: {biggest}"
+    ]
+    for percent in ("85", "86", "81", "84"):
+        mini.now += 600
+        mini.set("disk", percent)
+        assert mini.check() == []
+    mini.now += 600
+    mini.set("disk", "80")
+    assert mini.check() == [f"{HEAD}disk: recovered: ok again"]
+    mini.set("disk", "85")
+    assert mini.check() == []  # at the limit, not above it
