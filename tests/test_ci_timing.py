@@ -285,7 +285,7 @@ def test_history_from_two_artifacts(tmp_path):
     artifact(store, 3, "ci-timing", 85, [("tests.a::slow", 40.0), ("tests.b::mid", 20.0)])
     artifact(store, 2, "ci-timing", 95, [("tests.a::slow", 45.5), ("tests.c::other", 30.0)])
 
-    result = run("timing_history.py", "--runs", 5, "--event", "merge_group", env=env)
+    result = run("timing_history.py", "--runs", 5, "--event", "push", env=env)
 
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
@@ -323,8 +323,10 @@ def test_history_from_two_artifacts(tmp_path):
     assert often[0].split() == ["2", "45.5", "tests.a::slow"]
     assert {line.split()[-1] for line in often[1:]} == {"tests.b::mid", "tests.c::other"}
     calls = (store / "calls.txt").read_text().splitlines()
-    assert calls[0].startswith("run list --workflow ci.yml --status completed --limit 5 ")
-    assert "--event merge_group" in calls[0]
+    # Full testing's runs by default (FAST-MAIN-2): the called ci.yml uploads into them.
+    assert calls[0].startswith("run list --workflow full-testing.yml --status completed --limit 5 ")
+    assert "--event push" in calls[0]
+    assert all("--name ci-timing" in call for call in calls if call.startswith("run download"))
     assert sum(call.startswith("run download") for call in calls) == 3
 
 
@@ -343,7 +345,50 @@ def test_history_of_the_api_workflow(tmp_path):
     assert "1 runs with timing, 0 without" in result.stdout
     assert "Most often" not in result.stdout
     calls = (store / "calls.txt").read_text()
-    assert "--workflow api.yml" in calls and "--branch main" in calls and "-R o/r" in calls
+    assert "--workflow full-testing.yml" in calls
+    assert "--branch main" in calls and "-R o/r" in calls
+    assert "--name api-timing" in calls
+
+
+def test_history_defaults_to_the_rounds_after_a_merge(tmp_path):
+    store, env = fake_gh(tmp_path)
+    runs = [{"databaseId": i, "createdAt": "", "headSha": ""} for i in (2, 1)]
+    (store / "runs.json").write_text(json.dumps(runs))
+    # Round 2's api job was skipped or failed before its upload: only tier1 kept a record.
+    artifact(store, 2, "ci-timing", 85, [])
+    artifact(store, 1, "api-timing", 81, [])
+
+    result = run("timing_history.py", "--workflow", "api", env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert "1 runs with timing, 1 without" in result.stdout
+    listed = (store / "calls.txt").read_text().splitlines()[0]
+    assert listed.startswith("run list --workflow full-testing.yml ")
+    assert "--branch main" in listed and "--event push" in listed
+
+
+def test_history_of_a_workflows_own_runs(tmp_path):
+    store, env = fake_gh(tmp_path)
+    (store / "runs.json").write_text(
+        json.dumps([{"databaseId": 1, "createdAt": "", "headSha": ""}])
+    )
+    artifact(store, 1, "api-timing", 81, [])
+
+    result = run(
+        "timing_history.py",
+        "--workflow",
+        "api",
+        "--source",
+        "own",
+        "--event",
+        "merge_group",
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = (store / "calls.txt").read_text()
+    assert "--workflow api.yml" in calls and "--event merge_group" in calls
+    assert "--branch" not in calls
     assert "--name api-timing" in calls
 
 
@@ -412,3 +457,11 @@ def test_the_workflows_time_their_tests_and_keep_the_record():
         in next(s for s in api if "latency" in s.get("name", ""))["run"]
     )
     assert "--go --title" in next(s for s in api if s.get("id") == "timing")["run"]
+
+
+def test_full_testing_calls_the_timed_workflows():
+    # timing_history.py lists full-testing.yml's runs: the artifacts are only there while it
+    # calls ci.yml and api.yml as reusable workflows.
+    jobs = yaml.safe_load((WORKFLOWS / "full-testing.yml").read_text())["jobs"]
+    called = {job.get("uses") for job in jobs.values()}
+    assert {"./.github/workflows/ci.yml", "./.github/workflows/api.yml"} <= called

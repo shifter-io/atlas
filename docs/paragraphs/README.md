@@ -11,6 +11,7 @@ its own file here, and no two pull requests edit the same file (SHARED-LISTS-3).
 | `index-browser-scores/` | `docs/index.html`, "Browser targets": the score rules after the `browser_overall` paragraph, before `traffic.by_test` |
 | `index-network-overlap/` | `docs/index.html`, "Network scores, ranks and overlap": the overlap rules after the `overlap` paragraph, before the one on `exclusiveIps` |
 | `index-storage/` | `docs/index.html`, "6. PostgreSQL persistence": after the table of tables, before "Schema v5" |
+| `index-ci/` | `docs/index.html`, "7. Validate in CI": how a change reaches `main` and the CI after the merge, after the commands, before "Tests outside CI" |
 
 ## Adding a paragraph
 

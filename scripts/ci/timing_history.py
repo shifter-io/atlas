@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """CI time across runs (CI-TIME-1), from the timing artifacts the workflows keep for 90 days.
 
-Usage: timing_history.py [--workflow ci|api] [--runs 30] [--branch BRANCH] [--event EVENT]
-                         [--repo OWNER/REPO]
-Lists the workflow's latest completed runs with `gh run list`, downloads each run's timing
-artifact (`ci-timing` from ci.yml's tier1, `api-timing` from api.yml) with `gh run download`
+Usage: timing_history.py [--workflow ci|api] [--source full-testing|own] [--runs 30]
+                         [--branch BRANCH] [--event EVENT] [--repo OWNER/REPO]
+Lists the latest completed runs with `gh run list`, downloads each run's timing artifact
+(`ci-timing` from ci.yml's tier1, `api-timing` from api.yml's api) with `gh run download`
 and prints one line per run: date, commit, test step seconds, suite seconds (pytest, or the
 slowest Go package), test count and the slowest test. Then the tests that appear most often
-in the runs' 20 slowest. A run without the artifact (a docs-only change, a run from before
-CI-TIME-1) is skipped and counted. Both workflows run on pull requests and in the merge queue,
-never on pushes to main: `--event merge_group` shows what landed. Each run costs one `gh` call.
+in the runs' 20 slowest. A run without the artifact (a round that stopped before the tests, a
+run from before CI-TIME-1) is skipped and counted. Each run costs one `gh` call.
+
+Since FAST-MAIN-2, ci.yml and api.yml run as full testing: full-testing.yml calls them on every
+push to main, nightly and on dispatch, and a called workflow's artifacts belong to the caller's
+run, so by default the runs listed are full-testing.yml's on `--branch main --event push`, the
+rounds that tested what landed (`ci-timing` comes from its `ci / tier1` job, `api-timing` from
+`api / api`; `--event schedule` shows the nightly rounds). A round where that job was skipped or
+failed before its upload has no artifact. `--source own` lists ci.yml's or api.yml's own runs,
+on any branch and event unless given: a dispatch of that workflow alone, and the pull request
+and merge queue runs from before FAST-MAIN-2 (`--event merge_group` shows what landed then).
 """
 
 import argparse
@@ -22,6 +30,8 @@ from pathlib import Path
 
 ARTIFACTS = {"ci": "ci-timing", "api": "api-timing"}
 MOST_OFTEN = 10
+# The workflow whose runs hold the artifacts: full testing calls ci.yml and api.yml (FAST-MAIN-2).
+FULL_TESTING = "full-testing.yml"
 
 
 def gh(*args):
@@ -33,7 +43,7 @@ def list_runs(args):
         "run",
         "list",
         "--workflow",
-        f"{args.workflow}.yml",
+        FULL_TESTING if args.source == "full-testing" else f"{args.workflow}.yml",
         "--status",
         "completed",
         "--limit",
@@ -103,11 +113,15 @@ def report(records, skipped):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--workflow", choices=sorted(ARTIFACTS), default="ci")
+    parser.add_argument("--source", choices=("full-testing", "own"), default="full-testing")
     parser.add_argument("--runs", type=int, default=30)
     parser.add_argument("--branch")
     parser.add_argument("--event")
     parser.add_argument("--repo")
     args = parser.parse_args(argv)
+    if args.source == "full-testing":
+        args.branch = args.branch or "main"
+        args.event = args.event or "push"
     records, skipped = [], 0
     with tempfile.TemporaryDirectory() as folder:
         for run in list_runs(args):

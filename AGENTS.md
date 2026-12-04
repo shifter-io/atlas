@@ -170,8 +170,9 @@ server (`ci-32cpu`), all their work in parallel there. Both write their slowest 
 their test step's time to the job summary and the `ci-timing` / `api-timing` artifact;
 they warn when a test takes over 60 s or the step over 90 s, and fail when a test takes
 90 s or more or the step over 240 s. Trends across runs:
-`python3 scripts/ci/timing_history.py [--workflow api] --event merge_group` (the queue
-runs before FAST-MAIN-2; it does not read full-testing.yml's runs yet).
+`python3 scripts/ci/timing_history.py [--workflow api]` (full testing's rounds after each
+merge; `--event schedule` the nightly ones, `--source own --event merge_group` the queue runs
+before FAST-MAIN-2).
 
 What a run tests (CI-SPLIT-1): full testing and dispatches run every test, with the lint,
 format, type, limit and coverage checks over the whole change. The pull-request scope of
