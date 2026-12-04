@@ -159,10 +159,11 @@ async def lives(db, wanted: set[Key], hour: datetime, now: datetime) -> dict[Key
         params[part] = [key[index] for key in ordered]
     async with db.connection() as conn:
         rows = await _rows(conn, LIVES, params)
-    return {
-        (r["provider"], r["product"], r["region"]): Life(r["beat"], r["active"], True, tuple(r["stuck"]))
-        for r in rows
-    }
+    found = {}
+    for r in rows:
+        life = Life(r["beat"], r["active"], True, tuple(r["stuck"]))
+        found[(r["provider"], r["product"], r["region"])] = life
+    return found
 
 
 Stuck = dict[str, tuple[dict, ...]]  # a droplet's name: its node's stuck runs of the hour
@@ -188,5 +189,6 @@ async def split(w: Watch, hour_root: Path, up: list[str]) -> tuple[list[str], li
             stuck[name] = life.stuck
     if stuck:
         runs = [f"{name}: {run}" for name, runs_of in sorted(stuck.items()) for run in runs_of]
-        LOG.warning("pulse hour %s: stuck runs keep no droplet: %s", hour_root.name, "; ".join(runs))
+        message = "; ".join(runs)
+        LOG.warning("pulse hour %s: stuck runs keep no droplet: %s", hour_root.name, message)
     return may_go, sorted(alive), stuck

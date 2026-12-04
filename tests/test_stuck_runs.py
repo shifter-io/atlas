@@ -26,7 +26,7 @@ pytest_plugins = ["test_storage", "orchestrator_cases"]
 END = RESET + 60 * MIN  # the 19:00 hour's end
 LON1 = "atlas-pulse-lon1-shifter"
 NODE = "(SELECT node_id FROM nodes JOIN runner_regions USING (region_id) WHERE slug=%s)"
-RUNS = "SELECT batch_id, product_id, status FROM batch_runs ORDER BY batch_id, product_id"
+RUNS = f"SELECT batch_id,product_id,status FROM batch_runs WHERE node_id={NODE} ORDER BY 1,2"
 
 
 def runs_are(database, region, status, progress=None, started=None):
@@ -42,30 +42,26 @@ def runs_are(database, region, status, progress=None, started=None):
 async def test_a_queued_run_never_started_keeps_no_droplet_46_minutes_after_its_hour(
     tmp_path, database, db, caplog
 ):
-    """A queued run no node picked up: 46 minutes after its hour the droplet goes, the run is
+    """Queued runs no node picked up: 46 minutes after their hour the droplet goes, each run is
     reported (node, batch, product, status, schedule, last progress) with one warning line for
     the hour, and its status stays queued: failing it is the reaper's job."""
     fake = world()
     ids = await reset_hour(tmp_path, database, db, fake, ("lon1",))
     runs_are(database, "lon1", "queued")
-    [(batch, product, _)] = query(database, RUNS)
+    runs = query(database, RUNS, ("lon1",))
+    assert runs and {status for _, _, status in runs} == {"queued"}
     with caplog.at_level(logging.WARNING, logger=pulse_alive.LOG.name):
         (report,) = await swept(tmp_path, fake, END + 46 * MIN, None, db)
     assert deleted(fake) == [ids["lon1"]] and report["removed"] == [LON1]
     assert "alive" not in report
-    [stuck] = report["stuck"]
-    assert stuck == {
-        "node": LON1,
-        "batch_id": batch,
-        "product_id": product,
-        "status": "queued",
-        "scheduled_for": stuck["scheduled_for"],
-        "last_progress_at": None,
-    }
-    assert RESET <= datetime.fromisoformat(stuck["scheduled_for"]) < END
-    assert query(database, RUNS) == [(batch, product, "queued")]  # never changed by the sweep
+    stuck = report["stuck"]
+    found = [(r["node"], r["batch_id"], r["product_id"], r["status"]) for r in stuck]
+    assert found == [(LON1, *run) for run in runs]
+    assert all(r["last_progress_at"] is None for r in stuck)
+    assert all(RESET <= datetime.fromisoformat(r["scheduled_for"]) < END for r in stuck)
+    assert query(database, RUNS, ("lon1",)) == runs  # never changed by the sweep
     [line] = [r.getMessage() for r in caplog.records if "stuck runs" in r.getMessage()]
-    assert RESET_HOUR in line and LON1 in line and str(batch) in line
+    assert RESET_HOUR in line and LON1 in line and str(runs[0][0]) in line
 
 
 async def test_a_run_still_progressing_keeps_its_droplet_50_minutes_after_its_hour(
@@ -109,10 +105,12 @@ async def test_the_leftover_sweep_retires_a_stuck_runs_droplet_and_lists_the_run
     pulse = tmp_path / "pulse"
     async with running(fake, per_minute=10**6) as cloud:
         old = [await cloud.get(rid) for rid in ids.values()]
-        items = await pulse_removal.remove_leftovers(pulse, old, cloud, FakeClock(), Watch(pulse, db, now))
+        watch = Watch(pulse, db, now)
+        items = await pulse_removal.remove_leftovers(pulse, old, cloud, FakeClock(), watch)
     assert deleted(fake) == [ids["lon1"]]
     entries = {i["name"]: i for i in items}
-    assert entries[LON1]["removed"] and [r["status"] for r in entries[LON1]["stuck"]] == ["queued"]
+    queued = [(r["batch_id"], r["product_id"], r["status"]) for r in entries[LON1]["stuck"]]
+    assert entries[LON1]["removed"] and queued == query(database, RUNS, ("lon1",))
     fra1 = entries["atlas-pulse-fra1-shifter"]
     assert (fra1["removed"], fra1["reason"]) == (False, "alive") and "stuck" not in fra1
 
