@@ -53,8 +53,8 @@ NODE_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("node", dict)
 BROWSER_TLS_KEY: web.AppKey[ssl.SSLContext] = web.AppKey("browser_tls", ssl.SSLContext)
 # The admin listener's port: set, /admin is served there alone and nothing else is.
 ADMIN_PORT_KEY: web.AppKey[int] = web.AppKey("admin_port", int)
-# UPLOAD-PEAK-2: the imports' own threads (app.use_ingest_threads), so no other to_thread user
-# waits behind them, and the per-network admission in front of them (admission.py).
+# UPLOAD-PEAK-2: the imports' own threads (app.use_ingest_threads; unset, asyncio's default
+# executor, as before), and the per-network admission in front of them (admission.py).
 INGEST_EXECUTOR_KEY: web.AppKey[ThreadPoolExecutor] = web.AppKey(
     "ingest_executor", ThreadPoolExecutor
 )
@@ -425,8 +425,9 @@ async def _upload(
             int(await setting(conn, "results.max_artifact_rows")),
         )
         spool_dir = await setting(conn, "raw.spool_dir")
+        per_network = await setting(conn, "results.ingest_per_network")
         admit = (
-            int(await setting(conn, "results.ingest_per_network")),
+            None if per_network is None else int(per_network),
             float(await setting(conn, "results.ingest_admission_seconds")),
         )
     with tempfile.TemporaryDirectory(prefix="atlas-upload-") as temporary:
@@ -507,15 +508,20 @@ def _ingest_busy() -> web.HTTPException:
 
 @contextlib.asynccontextmanager
 async def _admitted(
-    request: web.Request, network: str, admit: tuple[int, float]
+    request: web.Request, network: str, admit: tuple[int | None, float]
 ) -> AsyncIterator[None]:
     """The block as one of at most admit[0] imports of `network` in this process, after at
-    most admit[1] seconds of waiting in the event loop; past that 503 ingest_busy."""
+    most admit[1] seconds of waiting in the event loop; past that 503 ingest_busy. admit[0]
+    None: no limit (results.ingest_per_network unset)."""
+    limit, wait = admit
+    if limit is None:
+        yield
+        return
     try:
-        async with request.app[ADMISSION_KEY].slot(network, *admit):
+        async with request.app[ADMISSION_KEY].slot(network, limit, wait):
             yield
     except admission.Busy:
-        log.warning("upload of %s waited %ss for an import slot; retry", network, admit[1])
+        log.warning("upload of %s waited %ss for an import slot; retry", network, wait)
         raise _ingest_busy() from None
 
 
@@ -523,8 +529,9 @@ async def _ingest(
     request: web.Request, batch_id: int, directory: Path, *, ip_rows: bool, counters: bool = False
 ):
     """storage.ingest of an upload's run directory with the ingest login, on the imports' own
-    threads: 503 when the database is unreachable or a lock stays held past UPLOAD_LOCK_WAIT
-    (the node keeps its file and retries), 422 and a failed run when the data is refused."""
+    threads if set (else asyncio's default executor): 503 when the database is unreachable or
+    a lock stays held past UPLOAD_LOCK_WAIT (the node keeps its file and retries), 422 and a
+    failed run when the data is refused."""
     runtime = request.app[CREDENTIALS_KEY]
     login = request.app.get(INGEST_CREDENTIALS_KEY, runtime)
     work = functools.partial(
@@ -539,7 +546,7 @@ async def _ingest(
     )
     try:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(request.app[INGEST_EXECUTOR_KEY], work)
+        return await loop.run_in_executor(request.app.get(INGEST_EXECUTOR_KEY), work)
     except psycopg.errors.LockNotAvailable:
         log.warning("ingest of batch %s waited %s for a lock; retry", batch_id, UPLOAD_LOCK_WAIT)
         raise _ingest_busy() from None

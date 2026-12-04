@@ -11,11 +11,13 @@ client certificate of that CA, the node API only (api.node_auth), and with a rev
 listener of its own (SEC-MANAGER-1): `Listeners.admin` (host, port), loopback and the node port
 + 3 by default, with the node port's TLS; the node and browser ports answer 404 for it.
 
-UPLOAD-PEAK-2: the uploads' imports run on an executor of their own, ATLAS_INGEST_THREADS
-threads (48), fewer when the import login's role has a connection limit that they and the
-pool would pass; every port listens with a queue of ATLAS_LISTEN_BACKLOG connections (1024;
-the kernel's net.core.somaxconn caps it, and both are logged at start). Both are read at start
-from the environment, so a change is a systemd drop-in and a restart, never a unit re-render.
+UPLOAD-PEAK-2: with ATLAS_INGEST_THREADS set (staging measures 48 before production), the
+uploads' imports run on an executor of their own with that many threads, fewer when the import
+login's role has a connection limit that they and the pool would pass; unset, they stay on
+asyncio's default executor, as before. Every port listens with a queue of ATLAS_LISTEN_BACKLOG
+connections (unset: 128, aiohttp's default, as before; staging measures 1024); the kernel's
+net.core.somaxconn caps it, and both are logged at start. Both are read at start from the
+environment, so turning them on is a systemd drop-in and a restart, never a unit re-render.
 """
 
 from __future__ import annotations
@@ -60,8 +62,8 @@ log = logging.getLogger(__name__)
 SCHEDULER_KEY: web.AppKey[Scheduler] = web.AppKey("scheduler", Scheduler)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 ADMIN_PORT_OFFSET = 3  # the admin port when none is given: 8443 gives 8446, 9443 gives 9446
-INGEST_THREADS, THREADS_ENV = 48, "ATLAS_INGEST_THREADS"
-LISTEN_BACKLOG, BACKLOG_ENV = 1024, "ATLAS_LISTEN_BACKLOG"
+THREADS_ENV = "ATLAS_INGEST_THREADS"  # unset: imports on asyncio's default executor
+LISTEN_BACKLOG, BACKLOG_ENV = 128, "ATLAS_LISTEN_BACKLOG"  # aiohttp's own default
 SOMAXCONN = Path("/proc/sys/net/core/somaxconn")
 ROLE_LIMIT = "SELECT rolconnlimit FROM pg_roles WHERE rolname=current_user"
 
@@ -85,7 +87,6 @@ def build_app(
     app[DB_KEY] = database
     app[CREDENTIALS_KEY] = str(credentials_file)
     app[ADMISSION_KEY] = Admission()
-    use_ingest_threads(app, INGEST_THREADS)
     enricher = pulse_enrich.configured()  # $DBIP_MMDB, for the pulse uploads
     if enricher is not None:
         app[pulse_enrich.ENRICHER_KEY] = enricher
@@ -113,7 +114,8 @@ def build_app(
 
     async def cleanup(_: web.Application) -> None:
         await scheduler.stop()
-        app[INGEST_EXECUTOR_KEY].shutdown(wait=False, cancel_futures=True)
+        if INGEST_EXECUTOR_KEY in app:
+            app[INGEST_EXECUTOR_KEY].shutdown(wait=False, cancel_futures=True)
         if enricher is not None:
             enricher.close()
         if db is None:
@@ -190,7 +192,7 @@ def capped_ingest_threads(app: web.Application, wanted: int) -> int:
     return threads
 
 
-def env_number(name: str, default: int) -> int:
+def env_number(name: str, default: int | None) -> int | None:
     """A whole number of at least 1 from the environment, else default."""
     value = os.environ.get(name, "").strip()
     if not value:
@@ -364,11 +366,14 @@ def serve(
     )
     # psycopg logs every statement at DEBUG; keep it quiet even in dev.
     logging.getLogger("psycopg").setLevel(logging.INFO)
-    threads = env_number(THREADS_ENV, INGEST_THREADS)
+    threads = env_number(THREADS_ENV, None)
     backlog = env_number(BACKLOG_ENV, LISTEN_BACKLOG)
     app = build_app(credentials_file, dev=dev, methodology=methodology)
     use_ingest_login(app, ingest_file)
-    use_ingest_threads(app, capped_ingest_threads(app, threads))
+    if threads is not None:
+        use_ingest_threads(app, capped_ingest_threads(app, threads))
+    else:
+        log.info("import threads: asyncio's default executor (%s unset)", THREADS_ENV)
     browser_site = None
     if browser and browser[0] is not None and browser_context:
         browser_site = (host, browser[0], browser_context)

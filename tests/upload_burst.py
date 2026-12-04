@@ -10,14 +10,11 @@ share that was not 2xx, the uploads stored and lost, how long until all were in,
 ListenOverflows and ListenDrops during the burst, and the database sessions waiting on a
 network's import lock (storage.NETWORK_LOCK, sampled every 0.5 s: most and mean).
 
-Two ways to run it, never on a workstation:
-- Self-contained, on a disposable server: tests/upload_burst.sh makes a throwaway PostgreSQL;
-  this script then starts `atlas orchestrator` over HTTPS on loopback, as production runs it,
-  with --env for its environment and --server-src for another tree's code (the code before the
-  change, for the "before" numbers).
-- Against a running staging orchestrator: --database-file (staging's, never production's) and
-  --url. The burst's nodes and batches are added to that database; ListenOverflows are the
-  local kernel's, so run it on the orchestrator's machine.
+Run it on a disposable server, never on a workstation: tests/upload_burst.sh makes a throwaway
+PostgreSQL; this script then makes a scratch database and starts `atlas orchestrator` over
+HTTPS on loopback, as production runs it, with --env for its environment, --per-network for
+results.ingest_per_network and --server-src for another tree's code (the code before the change,
+for the "before" numbers). Everything it adds lives in that scratch database.
 """
 
 from __future__ import annotations
@@ -268,12 +265,12 @@ def start_server(args, work: Path, database: Path) -> tuple[subprocess.Popen, st
     return server, f"https://127.0.0.1:{args.port}"
 
 
-async def ready(url: str, server: subprocess.Popen | None) -> None:
+async def ready(url: str, server: subprocess.Popen) -> None:
     context = ssl.create_default_context()
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=context)) as session:
         for _ in range(120):
-            if server is not None and server.poll() is not None:
+            if server.poll() is not None:
                 raise SystemExit("the orchestrator stopped at start: see orchestrator.log")
             try:
                 async with session.get(f"{url}/health") as reply:
@@ -285,27 +282,36 @@ async def ready(url: str, server: subprocess.Popen | None) -> None:
     raise SystemExit("the orchestrator did not answer /health in 60 s")
 
 
+def set_per_network(database: Path, limit: int | None) -> None:
+    from atlas.orchestrator.control import write_settings
+
+    if limit is not None:
+        with connect(database) as conn:
+            write_settings(conn, {"results.ingest_per_network": limit})
+
+
 async def main_async(args) -> None:
     work = Path(tempfile.mkdtemp(prefix="burst-"))
-    database = Path(args.database_file) if args.database_file else own_database(work)
-    server, url = (None, args.url) if args.url else start_server(args, work, database)
+    database = own_database(work)
+    set_per_network(database, args.per_network)
+    server, url = start_server(args, work, database)
     try:
         await ready(url, server)
         runs = plan(database, args.networks, args.uploads)
         jobs = [(i, str(work), args.requests) for i, _, _ in runs]
         with ProcessPoolExecutor(args.makers) as pool:
             bodies = list(pool.map(make_upload, jobs, chunksize=16))
-        head = {n: getattr(args, n) for n in ("label", "uploads", "networks", "spread", "requests")}
+        names = ("label", "uploads", "networks", "spread", "requests", "per_network")
+        head = {n: getattr(args, n) for n in names}
         print(json.dumps(head | {"env": args.env, "server_src": args.server_src}), flush=True)
         print(json.dumps(await burst(args, database, url, runs, bodies), indent=1), flush=True)
     finally:
-        if server is not None:
-            server.terminate()
-            server.wait(60)
-            lines = (work / "orchestrator.log").read_text().splitlines()
-            marks = ("listen backlog", "import threads")
-            started = [line for line in lines if any(mark in line for mark in marks)]
-            print("\n".join(started + lines[-5:]), file=sys.stderr)
+        server.terminate()
+        server.wait(60)
+        lines = (work / "orchestrator.log").read_text().splitlines()
+        marks = ("listen backlog", "import threads")
+        started = [line for line in lines if any(mark in line for mark in marks)]
+        print("\n".join(started + lines[-5:]), file=sys.stderr)
 
 
 def main() -> None:
@@ -319,12 +325,8 @@ def main() -> None:
     parser.add_argument("--label", default="after")
     parser.add_argument("--env", action="append", default=[], help="NAME=value for the server")
     parser.add_argument("--server-src", help="the src/ directory of the code to serve")
-    parser.add_argument("--database-file", help="a running staging's database (with --url)")
-    parser.add_argument("--url", help="a running staging orchestrator's base URL")
-    args = parser.parse_args()
-    if bool(args.database_file) != bool(args.url):
-        parser.error("--database-file and --url go together")
-    asyncio.run(main_async(args))
+    parser.add_argument("--per-network", type=int, help="results.ingest_per_network to set")
+    asyncio.run(main_async(parser.parse_args()))
 
 
 if __name__ == "__main__":
