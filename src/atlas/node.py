@@ -294,7 +294,6 @@ class NodeAgent:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=1800)
         connector = node_beat.connector(self.tls)
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as self.session:
-            self.beat.open(self.tls)
             while not stop.is_set():
                 try:
                     await self.register()
@@ -309,6 +308,7 @@ class NodeAgent:
                         log.warning("register failed (%s); retrying", type(exc).__name__)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(stop.wait(), self.poll_interval)
+            self.beat.open(self.tls)  # closed in the finally below
             beat = asyncio.create_task(self._heartbeats(stop))
             try:
                 while not stop.is_set():

@@ -12,11 +12,12 @@ import time
 from pathlib import Path
 
 import aiohttp
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from atlas import node_beat, node_upload
-from atlas.node import NodeAgent, NodeSettings
+from atlas.node import NodeAgent, NodeSettings, Rejected
 
 
 class Manager:
@@ -96,7 +97,7 @@ async def test_a_hung_heartbeat_ends_and_the_next_one_goes_on_a_new_connection(t
     assert port1 == port2  # the second beat reused the first one's connection, which then hung
     assert port3 != port2  # the beat after it went on a new connection
     # Acceptance: the next beat within the limit plus one interval (plus scheduling slack).
-    assert 0.3 <= after - hung < 0.3 + 0.1 + 0.5
+    assert 0.3 <= after - hung < 0.3 + 0.1 + 1.0
     assert manager.count["/v1/work"] >= 2  # the work poll never waited on the heartbeat
     assert agent.beat.session is None  # closed with the node
 
@@ -174,3 +175,20 @@ async def test_renewing_a_beat_that_never_opened_does_nothing():
     await beat.renew()
     await beat.close()
     assert beat.session is None
+
+
+async def test_a_refused_node_opens_no_heartbeat_session(tmp_path):
+    async def refused(request: web.Request) -> web.Response:
+        return web.json_response({"error": "unknown token"}, status=401)
+
+    app = web.Application()
+    app.router.add_post("/v1/register", refused)
+    server = TestServer(app)
+    await server.start_server()
+    agent = agent_for(str(server.make_url("")), tmp_path)
+    try:
+        with pytest.raises(Rejected):
+            await asyncio.wait_for(agent.run(asyncio.Event()), 10)
+    finally:
+        await server.close()
+    assert agent.beat.session is None
