@@ -14,7 +14,17 @@ from datetime import timedelta
 import pytest
 from campaign_fakes import PROD_PROJECT, running
 from orchestrator_cases import query
-from pulse_fleet_cases import DEV, NODE, FakeClock, Remote, ids_named, make_root, records, world
+from pulse_fleet_cases import (
+    DEV,
+    NODE,
+    FakeClock,
+    Remote,
+    ended,
+    ids_named,
+    make_root,
+    records,
+    world,
+)
 from pulse_fleet_cases import reconcile as fleet_reconcile
 from test_pulse_ondemand import FRA1, LON1, NOW, HourClock, hour, ready
 from test_pulse_replace import run
@@ -117,7 +127,9 @@ async def test_the_sweep_adopts_an_unrecorded_leftover_but_never_another_hours_d
     pulse_fleet.save_nodes(hours / "20261123T20", {NODE: unsure(NODE), FRA1: unsure(FRA1)})
     async with running(fake, per_minute=10**6) as cloud:
         old = [await cloud.get(stray)]
-        swept = await pulse_removal.remove_leftovers(tmp_path, old, cloud, FakeClock())
+        swept = await pulse_removal.remove_leftovers(
+            tmp_path, old, cloud, FakeClock(), ended(tmp_path)
+        )
     assert [(s["name"], s["removed"], s["reason"]) for s in swept] == [(FRA1, True, None)]
     assert kept in fake.droplets and fake.deleted == [("droplet", stray)]
     hour20 = pulse_fleet.load_nodes(hours / "20261123T20")
@@ -243,7 +255,9 @@ async def test_a_ledger_held_by_a_running_hour_is_skipped_by_the_sweep(tmp_path)
     async with running(fake, per_minute=10**6) as cloud:
         old = [await cloud.get(stray)]
         with lock(busy / ".lock"):
-            swept = await pulse_removal.remove_leftovers(tmp_path, old, cloud, FakeClock())
+            swept = await pulse_removal.remove_leftovers(
+                tmp_path, old, cloud, FakeClock(), ended(tmp_path)
+            )
     assert [(s["removed"], s["reason"]) for s in swept] == [(False, "in no hour ledger")]
     assert stray in fake.droplets and not fake.deleted
 
@@ -258,6 +272,7 @@ async def test_a_reset_hours_armed_droplets_never_block_the_next_hour(tmp_path, 
     young = (NOW - timedelta(minutes=12)).isoformat().replace("+00:00", "Z")
     rid = fake.add("atlas-pulse-syd1-shifter", [PULSE_TAG], project=DEV, created=young)
     record = DropletRecord("shifter", "syd1", 11, "atlas-pulse-syd1-shifter", rid, status="armed")
+    record.requested_at = young  # silent since: idle (DEAD-RUN-SWEEP-3)
     ledger = {"20261001T11": {record.name: record}}
     root, outcome = await hour(tmp_path, fake, db, HourClock(database), cap=2, ledger=ledger)
     assert outcome["state"] == "done" and outcome["armed"] == 2
@@ -295,6 +310,6 @@ async def test_the_sweep_never_adopts_an_always_on_fleet_node(tmp_path, readable
     pulse_fleet.save_nodes(hour20, {NODE: unsure(NODE), FRA1: unsure(FRA1, "fra1")})
     async with running(fake, per_minute=10**6) as cloud:
         old = [await cloud.get(always), await cloud.get(stray)]
-        await pulse_removal.remove_leftovers(tmp_path, old, cloud, FakeClock())
+        await pulse_removal.remove_leftovers(tmp_path, old, cloud, FakeClock(), ended(tmp_path))
     assert always in fake.droplets
     assert (stray in fake.droplets) is not readable  # the stray goes only when adoption ran

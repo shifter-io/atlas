@@ -292,6 +292,7 @@ async def test_a_leftover_of_a_finished_hour_never_blocks_the_next_one(tmp_path,
     rid = fake.add("atlas-pulse-syd1-shifter", [PULSE_TAG], project=DEV, created=old)
     stray = fake.add("atlas-pulse-blr1-shifter", [PULSE_TAG], project=DEV, created=old)
     record = DropletRecord("shifter", "syd1", 11, "atlas-pulse-syd1-shifter", rid, status="armed")
+    record.requested_at = old  # silent since: idle (DEAD-RUN-SWEEP-3)
     ledger = {"20261001T10": "{not json", "20261001T11": {record.name: record}}  # one corrupt
     root, outcome = await hour(tmp_path, fake, db, HourClock(database), cap=2, ledger=ledger)
     assert outcome["state"] == "done" and outcome["armed"] == 2  # the cap of 2 held the hour

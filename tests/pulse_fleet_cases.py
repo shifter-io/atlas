@@ -6,16 +6,24 @@ from __future__ import annotations
 import io
 import json
 import tarfile
+from datetime import UTC, datetime
 
 from campaign_fakes import FakeDigitalOcean, running
 
 from atlas.campaign import pulse_fleet
+from atlas.campaign.pulse_alive import Watch
 
 DEV = "33333333-3333-4333-8333-333333333333"
 TOKEN = "node-token-for-tests-only"
 CREDENTIALS = b"password = 'credential-for-tests-only'\n"
 WHEEL = "atlas-1.0-py3-none-any.whl"
 NODE = "atlas-pulse-lon1-shifter"
+
+
+def ended(root) -> Watch:
+    """The leftover sweep's liveness inputs (DEAD-RUN-SWEEP-3) long after every hour ledger
+    under the pulse root `root` ended: each recorded leftover is idle by its hour's end."""
+    return Watch(root, None, datetime(2030, 1, 1, tzinfo=UTC))
 
 
 class FakeClock:

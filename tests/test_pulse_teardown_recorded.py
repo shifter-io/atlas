@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 
 from campaign_fakes import PROD_PROJECT, running
-from pulse_fleet_cases import DEV, NODE, FakeClock, world
+from pulse_fleet_cases import DEV, NODE, FakeClock, ended, world
 from test_pulse_ondemand import FRA1
 
 from atlas.campaign import pulse_fleet, pulse_removal
@@ -127,7 +127,9 @@ async def test_the_next_hours_sweep_still_adopts_the_ending_hours_lost_create(tm
         assert await pulse_removal.remove_all(hour20, cloud, FakeClock()) == []
         assert stray in fake.droplets  # the teardown left it
         old = [await cloud.get(stray)]
-        swept = await pulse_removal.remove_leftovers(tmp_path, old, cloud, FakeClock())
+        swept = await pulse_removal.remove_leftovers(
+            tmp_path, old, cloud, FakeClock(), ended(tmp_path)
+        )
     assert [(s["name"], s["removed"]) for s in swept] == [(FRA1, True)]
     assert live in fake.droplets and fake.deleted == [("droplet", ours), ("droplet", stray)]
     assert pulse_fleet.load_nodes(hour20)[FRA1].status == "destroyed"
