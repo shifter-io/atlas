@@ -30,6 +30,11 @@ end counts (not our start), and since its clean-up is whole, the run is cleaned 
 every worker up is idle. What stays is reported `alive` (the job result and a daily run's
 dead-run.json), never alerted, and checked again by the next sweep.
 
+DEAD-RUN-SWEEP-4 (#1517): a run of the hour stuck active (pulse_alive.STUCK_AFTER: its hour
+ended 45 minutes ago, no progress for 10) no longer keeps its droplet; it is reported in the
+pulse hour's report as `stuck` (node, batch, product, status, schedule, last progress) and
+counted in the job's result. Its status is left as it is: failing it is the reaper's job.
+
 `dead_sids` gives the droplet check (verify_cloud) the runs that are dead by the same rule, so
 it pages for their workers soon after their hour, not at the age limit.
 
@@ -211,13 +216,15 @@ async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
         if len(up) > RUN_CAP:
             reason = f"{len(up)} pulse droplets up, over the cap of {RUN_CAP}: none removed"
             return _report(f"{PULSE} {hour_root.name}", left=up, skipped=reason)
-        idle, alive = await split(s.watch, hour_root, up)
+        idle, alive, stuck = await split(s.watch, hour_root, up)
         reasons = await pulse_removal.retire_many(hour_root, idle, s.cloud, s.clock) if idle else {}
     records = pulse_fleet.load_nodes(hour_root)
     removed = [n for n in idle if records[n].status == "destroyed"]
     refused = [n for n in idle if records[n].status == "destroy_refused"]
     left = [name for name, reason in reasons.items() if reason]
     extra = {"alive": alive} if alive else {}
+    runs = [{"node": name} | run for name, of in sorted(stuck.items()) for run in of]
+    extra |= {"stuck": runs} if runs else {}
     return _report(f"{PULSE} {hour_root.name}", removed, refused, left, **extra)
 
 
@@ -265,7 +272,8 @@ async def job(
             await _alert(db, report)
     removed = sum(len(r["removed"]) for r in reports)
     alive = sum(len(r.get("alive", ())) for r in reports)
-    return {"removed": removed, "alive": alive, "runs": reports}
+    stuck = sum(len(r.get("stuck", ())) for r in reports)
+    return {"removed": removed, "alive": alive, "stuck": stuck, "runs": reports}
 
 
 async def _alert(db, report: dict) -> None:

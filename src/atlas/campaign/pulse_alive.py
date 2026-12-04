@@ -15,12 +15,23 @@ A pulse droplet's node is the orchestrator's own key, (provider, product, region
 read from the pulse root's fleet.json; one query per hour reads them all (`lives`). A droplet
 with no such key (a network not in fleet.json, or no database) is idle only by its hour's end.
 
+DEAD-RUN-SWEEP-4 (#1517): a run stuck active (a `queued` run no node ever picks up) would keep
+its droplet for ever. An active run stops keeping it once its hour ended at least STUCK_AFTER
+ago and it shows no progress for SILENT (its last progress, else its start; a run that never
+started has neither): a run still reporting progress always keeps it. The hour's end is the
+reference, not the run's start (a `queued` run never starts). Such a run is `stuck`: `lives`
+returns it (one query still), `split` reports it per droplet and logs one warning per ledger;
+the sweep never changes a run's status (the reaper's job). The heartbeat counts only during the
+hour and its AFTER_HOUR, as before: node rows are shared by every hour of a cell, so after that
+the next hour's droplet beats on the same row.
+
 Two callers: the orchestrator's dead-run sweep (daily.dead_runs, at its start and HH:02) and the
 next hour's leftover sweep (pulse_removal.remove_leftovers, from pulse_ondemand at HH:57).
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,6 +44,11 @@ from .contracts import DropletRecord
 HOUR = timedelta(hours=1)
 SILENT = timedelta(minutes=10)  # a droplet silent this long (or created this long ago) is idle
 AFTER_HOUR = timedelta(minutes=15)  # its hour ended this long ago: idle (uploads are done)
+# An active run of an hour that ended this long ago, silent SILENT, keeps no droplet: AFTER_HOUR
+# plus a 30-minute margin over the upload window (a node retries until the end of the run's hour
+# and at least 10 minutes after its first try, INGEST-HANG-2).
+STUCK_AFTER = timedelta(minutes=45)
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,24 +67,34 @@ class Watch:
 @dataclass(frozen=True)
 class Life:
     """A droplet's node as the orchestrator knows it: its last heartbeat, how many of the
-    hour's runs on it are still queued, running or uploading, and whether it heartbeats to us
-    at all (a daily worker never does)."""
+    hour's runs on it are still queued, running or uploading (and not stuck), whether it
+    heartbeats to us at all (a daily worker never does), and its stuck runs (STUCK_AFTER)."""
 
     beat: datetime | None = None
     active: int = 0
     beats: bool = True
+    stuck: tuple[dict, ...] = ()
 
 
 Key = tuple[str, str, str]  # a node's (provider, product, region slug)
 NEVER = Life(beats=False)  # a daily worker: never registers, never runs an orchestrator run
+RUN = (
+    "json_build_object('batch_id',q.batch_id,'product_id',q.product_id,'status',q.status,"
+    "'scheduled_for',q.scheduled_for,'last_progress_at',q.last_progress_at)"
+)
 LIVES = (
-    "SELECT w.provider,w.product,w.region,n.last_heartbeat AS beat,"
-    "(SELECT count(*) FROM batch_runs br JOIN test_batches b ON b.batch_id=br.batch_id "
-    "WHERE br.node_id=n.node_id AND br.status IN ('queued','running','uploading') "
-    "AND b.scheduled_for>=%(hour)s AND b.scheduled_for<%(end)s) AS active "
+    "SELECT w.provider,w.product,w.region,n.last_heartbeat AS beat,a.active,a.stuck "
     "FROM unnest(%(providers)s::text[],%(products)s::text[],%(regions)s::text[]) "
     "w(provider,product,region) JOIN runner_regions r ON r.slug=w.region JOIN nodes n "
-    "ON n.region_id=r.region_id AND n.provider=w.provider AND n.product=w.product"
+    "ON n.region_id=r.region_id AND n.provider=w.provider AND n.product=w.product "
+    "CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE NOT q.stuck) AS active,"
+    f"coalesce(json_agg({RUN} ORDER BY q.batch_id,q.product_id) FILTER (WHERE q.stuck),"
+    "'[]') AS stuck FROM (SELECT br.batch_id,br.product_id,br.status,b.scheduled_for,"
+    "br.last_progress_at,(%(late)s AND coalesce(br.last_progress_at,br.started_at,"
+    "'-infinity')<%(quiet)s) AS stuck FROM batch_runs br JOIN test_batches b "
+    "ON b.batch_id=br.batch_id WHERE br.node_id=n.node_id "
+    "AND br.status IN ('queued','running','uploading') "
+    "AND b.scheduled_for>=%(hour)s AND b.scheduled_for<%(end)s) q) a"
 )
 
 
@@ -119,32 +145,48 @@ def keys(pulse: Path, records: dict[str, DropletRecord], names: list[str]) -> di
     return found
 
 
-async def lives(db, wanted: set[Key], hour: datetime) -> dict[Key, Life]:
-    """Each key's node row (one query): its last heartbeat and its active runs of the hour."""
+async def lives(db, wanted: set[Key], hour: datetime, now: datetime) -> dict[Key, Life]:
+    """Each key's node row (one query): its last heartbeat, its active runs of the hour that
+    are not stuck at `now`, and the stuck ones (the hour ended STUCK_AFTER ago, no progress
+    for SILENT)."""
     if db is None or not wanted:
         return {}
     ordered = sorted(wanted)
-    params: dict[str, Any] = {"hour": hour, "end": hour + HOUR}
+    late = hour + HOUR + STUCK_AFTER <= now  # the same for every run of the hour
+    params: dict[str, Any] = {"hour": hour, "end": hour + HOUR, "late": late}
+    params["quiet"] = now - SILENT  # no progress since: silent
     for index, part in enumerate(("providers", "products", "regions")):
         params[part] = [key[index] for key in ordered]
     async with db.connection() as conn:
         rows = await _rows(conn, LIVES, params)
-    return {(r["provider"], r["product"], r["region"]): Life(r["beat"], r["active"]) for r in rows}
+    return {
+        (r["provider"], r["product"], r["region"]): Life(r["beat"], r["active"], True, tuple(r["stuck"]))
+        for r in rows
+    }
 
 
-async def split(w: Watch, hour_root: Path, up: list[str]) -> tuple[list[str], list[str]]:
+Stuck = dict[str, tuple[dict, ...]]  # a droplet's name: its node's stuck runs of the hour
+
+
+async def split(w: Watch, hour_root: Path, up: list[str]) -> tuple[list[str], list[str], Stuck]:
     """The hour ledger's droplets `up` that may go and those still alive (`idle`), each by its
     node: one with a key but no node row never registered; one without a key (or no database)
-    has no node known. A ledger not named for an hour: its hour is unknown, nothing goes."""
+    has no node known. A ledger not named for an hour: its hour is unknown, nothing goes. Also
+    the stuck runs that no longer keep a droplet, logged once per ledger as a warning."""
     try:
         hour = datetime.strptime(hour_root.name, "%Y%m%dT%H").replace(tzinfo=UTC)
     except ValueError:
-        return [], sorted(up)
+        return [], sorted(up), {}
     records = pulse_fleet.load_nodes(hour_root)
     found = keys(w.pulse, records, up) if w.db is not None else {}
-    known = await lives(w.db, set(found.values()), hour)
-    may_go, alive = [], []
+    known = await lives(w.db, set(found.values()), hour, w.now)
+    may_go, alive, stuck = [], [], {}
     for name in up:
         life = known.get(found[name], Life()) if name in found else None  # no row: never beat
         (may_go if idle(w, records[name], life, hour + HOUR) else alive).append(name)
-    return may_go, sorted(alive)
+        if life is not None and life.stuck:
+            stuck[name] = life.stuck
+    if stuck:
+        runs = [f"{name}: {run}" for name, runs_of in sorted(stuck.items()) for run in runs_of]
+        LOG.warning("pulse hour %s: stuck runs keep no droplet: %s", hour_root.name, "; ".join(runs))
+    return may_go, sorted(alive), stuck
