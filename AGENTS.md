@@ -50,15 +50,14 @@ Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffi
   `ci.yml`, `api.yml` and `public.yml` below, whose check runs are then named `ci / tier1`,
   `api / api`, `public / public-python (1/6)` and so on. A failed round reverts the merged pull
   request (the job names its push's commits as `suspects:`), and the newest commit that passed
-  all of it becomes the `last-known-good` branch. Until the required checks move to `build`
-  (FAST-MAIN-2), `tier1` and `api` still run on pull requests and in the queue as well.
-- Framework: `.github/workflows/ci.yml` (`tier1`) runs on every ready pull request:
+  all of it becomes the `last-known-good` branch. Since FAST-MAIN-2 these three run on no
+  pull request and in no queue test.
+- Framework: `.github/workflows/ci.yml` (`tier1`), in full testing:
   privacy, commit-message, commit-identity and secret checks for every change, then
   for framework code `uv sync --locked`, ruff, the source limits, pytest with a
   PostgreSQL (database tests must not skip) and changed-line coverage of at least 85%
   (in full testing: of every line changed since `last-known-good`).
-- API: `.github/workflows/api.yml` runs when `api/`, the framework's SQL
-  (`src/atlas/**/*.sql`), the configuration its tests read or a CI file changes:
+- API: `.github/workflows/api.yml` (`api`), in full testing:
   `gofmt`, `go vet` and `go test`
   with the database tests against a throwaway PostgreSQL 17 and the framework schema
   read from `src/atlas/` of the same checkout. A framework schema change that
@@ -145,12 +144,8 @@ they may take: the CI paragraph in `README.md`.
 1. Open a ready (not draft) pull request. On its head these must pass: `build`
    (`build.yml`), `maestro-policy` (size, privacy, attribution; `maestro-policy.yml`),
    and the `maestro/review` and `maestro/qa` statuses the reviewer and QA set on that
-   same commit; until FAST-MAIN-2 also `tier1` (`ci.yml`) and `api` (`api.yml`). `api`
-   runs and is required on every pull request
-   and every queue test (CI-GATE-1): when a pull request touches neither `api/`, the
-   framework's SQL, the configuration the Go tests read nor a CI file, it finishes green
-   in seconds on GitHub's runner, without a CI server or database; otherwise it runs the
-   Go build and tests. A new push, a merge of `main` into the branch included, needs review and
+   same commit. `tier1`, `api` and `public` run on no pull request (FAST-MAIN-2): they
+   are full testing after the merge. A new push, a merge of `main` into the branch included, needs review and
    QA again for the new head.
    `maestro-policy` warns above 400 changed production lines and fails above 800 unless the
    body has an owner-approved `Size-exception:` line. The number on a `Size-exception:` line
@@ -160,7 +155,7 @@ they may take: the CI paragraph in `README.md`.
 2. Join the queue: `gh pr merge <pr> --auto`. The queue's merge method is squash, so
    pass no method flag. It enters the queue once every check is green.
 3. The queue builds the change on top of `main` and the entries ahead of it: `build`
-   (until FAST-MAIN-2 also `tier1` and `api`) runs again for the merge commit
+   runs again for the merge commit
    (`merge_group` event), and the queue gate
    (`maestro-queue.yml`) reports `maestro/review`, `maestro/qa` and `maestro-policy`
    for it after checking that they passed on the pull request's head. Nothing is
@@ -170,27 +165,18 @@ they may take: the CI paragraph in `README.md`.
    `maestro-wait pr --repo <this repository> --pr <pr> --head <sha>`
    reports `merged`, `checks-failed`, `conflict` or `left-queue`.
 
-`tier1` and `api`'s build and tests each run as one job on their own fresh 32-CPU CI
+In full testing, `tier1` and `api`'s build and tests each run as one job on their own fresh 32-CPU CI
 server (`ci-32cpu`), all their work in parallel there. Both write their slowest tests and
 their test step's time to the job summary and the `ci-timing` / `api-timing` artifact;
 they warn when a test takes over 60 s or the step over 90 s, and fail when a test takes
 90 s or more or the step over 240 s. Trends across runs:
-`python3 scripts/ci/timing_history.py [--workflow api] --event merge_group`.
+`python3 scripts/ci/timing_history.py [--workflow api] --event merge_group` (the queue
+runs before FAST-MAIN-2; it does not read full-testing.yml's runs yet).
 
-What a run tests (CI-SPLIT-1): the merge queue, dispatches and `api`'s nightly run run
-every test. A pull request runs the tests its change can affect, as
-`scripts/ci/affected.py` decides it, and writes that scope to its job summary: `tier1`
-the test files that import a changed module (directly or not) and the tests that run
-subprocesses or read the source tree, and for a change under `api/` (other than its
-Markdown) the tests that read `api/` files (the full-coverage gate of whole files then
-waits for the queue);
-`api` the changed Go packages and every package importing them. Any change the tests
-can read that is not a module (configuration, fixtures, SQL, scripts, CI files,
-lockfiles), a module `tests/conftest.py` reaches, or `internal/build` or
-`internal/server` among the Go packages, runs everything; so does a scope that cannot be
-worked out, never "nothing". Lint, format, type, limit and coverage checks always cover the
-whole change. Today the `atlas` package imports most modules on import, so nearly every
-framework change still runs every test.
+What a run tests (CI-SPLIT-1): full testing and dispatches run every test, with the lint,
+format, type, limit and coverage checks over the whole change. The pull-request scope of
+`scripts/ci/affected.py` (only the tests a change can affect) is still in the workflows,
+but since FAST-MAIN-2 no pull request event reaches them.
 
 Post-merge jobs (FAST-MAIN-1 replaces LEAN-2's "none"): every job of `ci.yml`, `api.yml`
 and `public.yml` runs after the merge as full testing, never as a required check. On the 30

@@ -1,11 +1,10 @@
-# PUBLIC-CI-1: the tests on GitHub's own runners, for every ready pull request (a fork's too),
-# on dispatches, and as full testing after the merge (FAST-MAIN-1: called by full-testing.yml on
-# every push to main and nightly, where its check runs are `public / public-checks`,
-# `public / public-python (1/6)` to `(6/6)`, `public / public-go` and `public / public`). Never
-# our CI servers: a pull request from a fork runs here only (ci.yml's tier1 and api.yml's api use
-# the CI servers for the maintainers' own branches).
-# Not a required check: for the maintainers' pull requests tier1 and api test more; this run is
-# the result an outside contributor sees, and its nightly run on main keeps it working.
+# PUBLIC-CI-1: the tests on GitHub's own runners, never our CI servers, as full testing after the
+# merge (FAST-MAIN-1, FAST-MAIN-2: called by full-testing.yml on every push to main and nightly,
+# where its check runs are `public / public-checks`, `public / public-python (1/6)` to `(6/6)`,
+# `public / public-go` and `public / public`) and on dispatches. It runs on no pull request (a
+# fork's neither) and in no merge-queue test: those run only build.yml's `build` (and the Maestro
+# checks). Anyone can run it from a fork of their own by dispatch, which uses that fork's runners
+# (CONTRIBUTING.md). Not a required check.
 #
 # public-checks: the secret scan of the change (pinned gitleaks, redacted), ruff, the format
 # check and the package build. public-python: the Python tests in 6 shards of the test files
@@ -15,22 +14,20 @@
 # performance tests (peak memory, latency, page latency, flood: CI-server measurements, noise on
 # shared runners). public: green only when every job above passed. The coverage gates and the
 # CI-time budgets stay in tier1 (they need the whole run, and are tuned for the CI servers).
-# On a pull request, public-python and public-go test only when the change can touch their
-# area, as tier1 and api decide it (scripts/ci/affected.py areas, CI-SPLIT-1); otherwise they
-# end green after their first steps. Full testing and dispatches test everything.
+# Every run tests everything (the pull-request scope by scripts/ci/affected.py areas, CI-SPLIT-1,
+# only matters for a pull request event, which no longer reaches it).
 # The pins are ci.yml's and api.yml's (tests/test_ci_public.py keeps them equal).
 name: public
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   # Full testing (full-testing.yml): pushes to main and the nightly run.
   workflow_call:
   workflow_dispatch:
 
 concurrency:
+  # Never cancelled: full-testing.yml runs one round at a time.
   group: public-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

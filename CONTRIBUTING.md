@@ -29,7 +29,7 @@ go test ./...
 
 ### What happens to a pull request from a fork
 
-The required check `build` (it compiles the Python and Go code and their tests) runs only on the maintainers' own CI servers, never for a fork, and so do `tier1` and `api` while they are still required. On a fork's pull request they show as failed within seconds, by design. The result to watch is `public`, which runs the tests on GitHub's own runners. A maintainer may have to approve that run first.
+The required check `build` (it compiles the Python and Go code and their tests) runs only on the maintainers' own CI servers, never for a fork: on a fork's pull request it shows as failed within seconds, by design. The full tests run on `main` after the merge, not on pull requests. To run them on GitHub's own runners before you open the pull request, enable Actions in your fork and start the `public` workflow on your branch from its Actions tab (it runs on your fork's runners and needs no secrets).
 
 A maintainer then reviews the change and re-creates it on a branch of this repository as one commit with a `Co-authored-by` line naming you, so GitHub credits you. That pull request passes `build`, review and the merge queue; once it is on `main`, the full tests (lint, every test, the coverage gates) run there, and a failure reverts it. Your pull request is closed with a link to it. [docs/plans/public-ci.md](docs/plans/public-ci.md) ("Outside pull requests") describes this.
 
