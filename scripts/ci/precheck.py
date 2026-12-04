@@ -272,7 +272,9 @@ def coverage(root: Path, files: list[str] | None, base: str | None) -> Result:
         return Result("coverage", "not checked", f"{len(tests)} test files name the change")
     block, env, cwd = step_script(root, CI, COVERAGE_STEP)
     with tempfile.TemporaryDirectory() as ev:
-        env = {**os.environ, **env, "BASE": base, "EV": ev, "COVERAGE_FILE": f"{ev}/.coverage"}
+        # The coverage step compares with COV_BASE (FAST-MAIN-1): here, the change itself.
+        env = {**os.environ, **env, "BASE": base, "COV_BASE": base, "EV": ev}
+        env["COVERAGE_FILE"] = f"{ev}/.coverage"
         rc, log = run_bash(PYTEST + " ".join(tests), cwd, env)
         if rc:
             return Result("coverage", "FAIL", "the tests of the changed code fail", log)

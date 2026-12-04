@@ -423,5 +423,7 @@ def test_public_fails_when_the_decision_fails_and_its_steps_follow_it(tmp_path):
         steps = public[job]["steps"]
         scope = next(i for i, s in enumerate(steps) if s.get("name") == "What this run tests")
         assert steps[scope]["run"] == f"scripts/ci/public_scope.sh {area}"
-        # Every step after the decision follows it: none runs a test on a skipped area.
-        assert all(s.get("if") == "env.SKIP != 'true'" for s in steps[scope + 1 :]), job
+        # Every step after the decision follows it: none runs a test on a skipped area. The
+        # suspects step only annotates a failed push (FAST-MAIN-1), which never skips.
+        after = [s for s in steps[scope + 1 :] if "suspects.sh" not in s.get("run", "")]
+        assert all(s.get("if") == "env.SKIP != 'true'" for s in after), job

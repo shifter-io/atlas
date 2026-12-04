@@ -22,26 +22,41 @@ workstation.
 
 Precheck: `scripts/precheck.sh`
 
-- The quick check before every push (PRECHECK-1): a worker runs the line above on a
-  disposable server (Maestro's `maestro-run "scripts/precheck.sh"`) and pushes only when it
-  passes. It runs the static checks the change needs with CI's own commands, which
+- The quick check before a push (PRECHECK-1), optional since FAST-MAIN-1: a worker may run
+  the line above on a disposable server (Maestro's `maestro-run "scripts/precheck.sh"`) to
+  catch lint and coverage findings before full testing does it after the merge. It runs the
+  static checks the change needs with CI's own commands, which
   `scripts/ci/precheck.py` reads from `ci.yml` and `api.yml`: privacy, AI attribution,
   neutral wording, commit identities and gitleaks on every change; for Python ruff, ruff
   format, C901, the source limits and the 85% changed-line floor on the tests that name the
   changed modules (not judged when they need the database); for `api/` `gofmt` and `go vet`.
   A file outside these areas, or no git history to list the changed files, runs every check.
   A check it cannot run there is printed as `not checked`: that is not a pass, CI runs it.
-  Reviewers and QA can expect a pushed head to have passed it; CI stays the gate.
+  A pushed head may not have run it: the PR's gate is `build`, and full testing after the
+  merge runs every check.
 
 Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffic.py`, `src/atlas/browser/__init__.py`, `src/atlas/verdicts.py`, `src/atlas/no_exit_answers.py`, `src/atlas/*.sql`, `api/internal/store/migrations/`, `src/atlas/browser/contracts.py`, `src/atlas/orchestrator/browser_ingest.py`, `src/atlas/dbserver/ingest.py`, `src/atlas/providers/credentials.py`, `src/atlas/providers/dbconnect.py`, `src/atlas/proxy_login.py`, `scripts/db/ingest-role*`, `scripts/server-setup.sh`, `scripts/server-setup/`, `src/atlas/campaign/host_deploy.py`, `src/atlas/campaign/host_layout.py`, `src/atlas/campaign/assets/`, `src/atlas/overlap/estimate.py`, `src/atlas/overlap/pairs.py`
 
-- Review lanes (LEAN-1, LEAN-3, Maestro's `RULES.md`): the lean lane is the default: a `docs` or `normal` pull request gets one reviewer who does review and QA in one pass and sets both `maestro/review` and `maestro/qa`.
+- Review lanes (LEAN-1, LEAN-3, Maestro's `RULES.md`): the lean lane is the default: a `docs` or `normal` pull request gets one reviewer who does review and QA in one pass and sets both `maestro/review` and `maestro/qa`. The pull request's tests run after the merge
+  (fast main, below): the reviewer judges them by reading them, and full testing on `main` runs
+  them; a red round there reverts the merged pull request.
   Only a pull request touching a path above (`*` also matches `/`) is `careful` (a reviewer, then a separate QA run): the paths are the narrow places where a mistake costs production data or security: the calculator inputs that force a full recount, storage formats and migrations, the node-to-server upload format, keys and credentials, the release set-up and unit files, and the two files behind the published exclusive-IP estimate.
 
+- Fast main (FAST-MAIN-1, Maestro's `docs/ci-split.md`): a pull request's only CI gate is
+  `build` (`.github/workflows/build.yml`: Python compiles, `uv.lock` matches, the Go code and
+  its tests build; under 3 minutes), on the pull request and in the merge queue. Lint, every
+  test and the coverage gates run as full testing (`.github/workflows/full-testing.yml`) on
+  every push to `main`, one round at a time on the newest `main`, and nightly: it calls
+  `ci.yml`, `api.yml` and `public.yml` below, whose check runs are then named `ci / tier1`,
+  `api / api`, `public / public-python (1/6)` and so on. A failed round reverts the merged pull
+  request (the job names its push's commits as `suspects:`), and the newest commit that passed
+  all of it becomes the `last-known-good` branch. Until the required checks move to `build`
+  (FAST-MAIN-2), `tier1` and `api` still run on pull requests and in the queue as well.
 - Framework: `.github/workflows/ci.yml` (`tier1`) runs on every ready pull request:
   privacy, commit-message, commit-identity and secret checks for every change, then
   for framework code `uv sync --locked`, ruff, the source limits, pytest with a
-  PostgreSQL (database tests must not skip) and changed-line coverage of at least 85%.
+  PostgreSQL (database tests must not skip) and changed-line coverage of at least 85%
+  (in full testing: of every line changed since `last-known-good`).
 - API: `.github/workflows/api.yml` runs when `api/`, the framework's SQL
   (`src/atlas/**/*.sql`), the configuration its tests read or a CI file changes:
   `gofmt`, `go vet` and `go test`
@@ -123,14 +138,15 @@ The repository moved from its former organization to `shifter-io` on 18 November
 address redirects. Update a local clone with `git remote set-url origin https://github.com/shifter-io/atlas.git`.
 
 Nobody pushes to `main`. Every change is a pull request that GitHub's merge queue
-merges (squashed), so `main` is only ever what the queue tested; pushes to `main` run
-no CI. What the checks run and how long they may take: the CI paragraph in
-`README.md`.
+merges (squashed), so `main` is only ever what the queue built; every push to `main` then
+runs full testing (`full-testing.yml`, fast main above). What the checks run and how long
+they may take: the CI paragraph in `README.md`.
 
-1. Open a ready (not draft) pull request. On its head these must pass: `tier1`
-   (`ci.yml`), `maestro-policy` (size, privacy, attribution; `maestro-policy.yml`),
-   `api` (`api.yml`), and the `maestro/review` and `maestro/qa` statuses the reviewer
-   and QA set on that same commit. `api` runs and is required on every pull request
+1. Open a ready (not draft) pull request. On its head these must pass: `build`
+   (`build.yml`), `maestro-policy` (size, privacy, attribution; `maestro-policy.yml`),
+   and the `maestro/review` and `maestro/qa` statuses the reviewer and QA set on that
+   same commit; until FAST-MAIN-2 also `tier1` (`ci.yml`) and `api` (`api.yml`). `api`
+   runs and is required on every pull request
    and every queue test (CI-GATE-1): when a pull request touches neither `api/`, the
    framework's SQL, the configuration the Go tests read nor a CI file, it finishes green
    in seconds on GitHub's runner, without a CI server or database; otherwise it runs the
@@ -143,8 +159,9 @@ no CI. What the checks run and how long they may take: the CI paragraph in
    has no number.
 2. Join the queue: `gh pr merge <pr> --auto`. The queue's merge method is squash, so
    pass no method flag. It enters the queue once every check is green.
-3. The queue tests the change on top of `main` and the entries ahead of it: `tier1`
-   and `api` run again for the merge commit (`merge_group` event), and the queue gate
+3. The queue builds the change on top of `main` and the entries ahead of it: `build`
+   (until FAST-MAIN-2 also `tier1` and `api`) runs again for the merge commit
+   (`merge_group` event), and the queue gate
    (`maestro-queue.yml`) reports `maestro/review`, `maestro/qa` and `maestro-policy`
    for it after checking that they passed on the pull request's head. Nothing is
    re-reviewed. If the combined test fails, the entry leaves the queue and `main` is
@@ -175,17 +192,20 @@ worked out, never "nothing". Lint, format, type, limit and coverage checks alway
 whole change. Today the `atlas` package imports most modules on import, so nearly every
 framework change still runs every test.
 
-No post-merge jobs (LEAN-2): no queue check is a separate slow job that could move, so nothing
-runs after the merge and pushes to `main` still run no CI. On the 30 queue runs of 1 and 2
-December 2026,
+Post-merge jobs (FAST-MAIN-1 replaces LEAN-2's "none"): every job of `ci.yml`, `api.yml`
+and `public.yml` runs after the merge as full testing, never as a required check. On the 30
+queue runs of 1 and 2 December 2026, before the switch,
 `tier1` took a median 242 s (p90 252 s) and `api` 217 s (p90 228 s), side by side on their
 own servers, and the queue gate's checks a few seconds. `tier1`'s time is its 6,472 tests
 spread evenly over 32 workers (each busy 166–192 s, the slowest test 65 s), not a separate
-slow part; `api`'s latency tests (about 90 s, alone at its end) finish before `tier1`, so
-moving them would not shorten the queue. A job moves to a post-merge workflow (on a push to
-`main`, nightly and on dispatch, never a required check; its failure reverts the merged
-pull request) only when it is a separate job that keeps the queue well past its 4 minutes,
-such as a macOS or Windows build or a long suite. The required check names never change.
+slow part; `api`'s latency tests (about 90 s, alone at its end) finish before `tier1`.
+
+Releases and production deploys come from the `last-known-good` branch by default, the
+newest `main` commit where every full-testing job passed (Maestro moves it forward, never
+back). An urgent change gets an `Expedite: <reason>` line in its pull request body and may
+then be deployed from its `main` commit before the branch reaches it, with the architect's
+approval (the owner's for anything public); a failure in its full testing is fixed forward,
+never reverted. See `docs/release-checklist.md`.
 
 ## Changing an API field
 

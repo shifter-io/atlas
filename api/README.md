@@ -886,7 +886,9 @@ disposable server, the database steps a deploy may need, when not to deploy, the
 idle colour's own ports, the graceful switch, the 60 s drain, the checks after the switch and the
 rollback).
 Never restart the serving siteapi in place: a fresh process answers 503 until its first build
-is done.
+is done. The binary is built from the `last-known-good` branch, not from the newest `main`
+(an `Expedite:` change may go from its own `main` commit with the architect's approval; see
+"Which commit" in `docs/release-checklist.md`).
 
 ## Rollback
 

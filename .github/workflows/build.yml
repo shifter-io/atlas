@@ -1,0 +1,83 @@
+# FAST-MAIN-1: the one required CI check of a pull request, and the merge queue's only CI run
+# (Maestro's docs/ci-split.md, Rule 2). It only compiles: every Python file of src/, tests/ and
+# scripts/ under the project's pinned CPython, the uv lockfile against pyproject.toml, and the
+# API's Go code with its tests. No lint, no test run, no coverage: those run as full testing
+# after the merge (full-testing.yml), and a failure there reverts the merged pull request.
+# A test file that no longer compiles fails here, on the pull request.
+#
+# It reports on every pull request, drafts too, and every queue test: no `paths:` filter, no
+# job-level `if:` (a skipped required check counts as passed). PUBLIC-CI-1: the CI server only
+# for the maintainers' own work, as tier1 and api: the merge queue, and pull requests from a
+# branch of this repository opened by a person. A pull request from a fork or by a bot runs on
+# GitHub's runner and fails in its first step, never skipped; a maintainer adopts the change on
+# a branch of this repository (CONTRIBUTING.md). Not the security boundary (a fork's pull
+# request runs its own copy of this file): that is the servers' job-started hook, the runner
+# group and the approval GitHub requires for outside contributors. The pinned uv, CPython and
+# Go and the Go caches are tier1's and api's, in the same server cache folder.
+name: build
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+# One group per queue entry (its merge commit), never cancelled; a new push to a pull request
+# cancels its older run.
+concurrency:
+  group: build-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: 0.12.10
+  UV_SHA256: 173d95a0c32d18c896c46ba6fafbf3cf9c14ab74b033f81b76c883ef492a976b
+  PYTHON_VERSION: 3.12.14
+  GO_VERSION: 1.27.4
+  GO_SHA256: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && '["self-hosted", "ci-32cpu"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Maintainers' pull requests only (a fork never reaches the CI server)
+        if: ${{ !(github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) }}
+        run: |
+          echo "a pull request from a fork or a bot: this check runs only for the maintainers' branches;"
+          echo "a maintainer adopts the change on a branch of this repository (CONTRIBUTING.md)"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The pull request's exact head, or the queue's merge commit (github.sha).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pinned uv and Go in the server cache
+        run: |
+          tools=$CI_CACHE_DIR/atlas/tools
+          scripts/ci/fetch_tool.sh "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" "$UV_SHA256" "$tools/uv-$UV_VERSION"
+          scripts/ci/fetch_tool.sh "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" "$GO_SHA256" "$tools/go-$GO_VERSION"
+          echo "$tools/uv-$UV_VERSION" >> "$GITHUB_PATH"
+          echo "$tools/go-$GO_VERSION/bin" >> "$GITHUB_PATH"
+          {
+            echo "UV_CACHE_DIR=$CI_CACHE_DIR/atlas/uv-cache"
+            echo "UV_PYTHON_INSTALL_DIR=$tools/python"
+            echo "GOCACHE=$CI_CACHE_DIR/atlas/go/build"
+            echo "GOMODCACHE=$CI_CACHE_DIR/atlas/go/mod"
+            echo "GOTOOLCHAIN=local"
+            echo "GOFLAGS=-mod=readonly"
+            echo "GOTELEMETRY=off"
+          } >> "$GITHUB_ENV"
+      - name: Python compiles (src, tests, scripts) and uv.lock matches pyproject.toml
+        run: |
+          uv lock --check
+          uv run --no-project --python "$PYTHON_VERSION" python -m compileall -q src tests scripts
+      - name: Go builds, tests included (api/)
+        working-directory: api
+        run: go build ./... && go test -count=1 -run '^$' ./...
