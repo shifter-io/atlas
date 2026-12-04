@@ -67,7 +67,8 @@ async def test_a_full_ingest_semaphore_answers_503_before_the_body_and_retries_s
 
     monkeypatch.setattr(browser_ingest, "_receive", unread)
     status, body, headers = await upload(client, *uploads[2])
-    assert (status, body) == (503, {"error": "ingest_busy"}) and headers["Retry-After"] == "30"
+    assert (status, body) == (503, {"error": "ingest_busy"})
+    assert 22 <= int(headers["Retry-After"]) <= 53
     monkeypatch.setattr(browser_ingest, "_receive", receive)
     gate.release.set()
     assert [reply[0] for reply in await asyncio.gather(*first)] == [200, 200]

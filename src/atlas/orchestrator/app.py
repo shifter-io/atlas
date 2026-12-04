@@ -10,17 +10,26 @@ client certificate of that CA, the node API only (api.node_auth), and with a rev
 (SEC-MINI-KEYS-1, --client-crl) it refuses a certificate the list revokes. The admin API has a
 listener of its own (SEC-MANAGER-1): `Listeners.admin` (host, port), loopback and the node port
 + 3 by default, with the node port's TLS; the node and browser ports answer 404 for it.
+
+UPLOAD-PEAK-2: the uploads' imports run on an executor of their own, ATLAS_INGEST_THREADS
+threads (48), fewer when the import login's role has a connection limit that they and the
+pool would pass; every port listens with a queue of ATLAS_LISTEN_BACKLOG connections (1024;
+the kernel's net.core.somaxconn caps it, and both are logged at start). Both are read at start
+from the environment, so a change is a systemd drop-in and a restart, never a unit re-render.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import psycopg
 from aiohttp import web
 
 from ..enrichment import SharedEnricher
@@ -28,12 +37,15 @@ from ..node_tls import CRL_BEGIN
 from ..providers.dbconnect import connect_options
 from . import pulse_enrich
 from .admin import routes as admin
+from .admission import Admission
 from .api import (
     ADMIN_PORT_KEY,
+    ADMISSION_KEY,
     BROWSER_TLS_KEY,
     CREDENTIALS_KEY,
     DB_KEY,
     INGEST_CREDENTIALS_KEY,
+    INGEST_EXECUTOR_KEY,
     add_routes,
     node_auth,
 )
@@ -48,6 +60,10 @@ log = logging.getLogger(__name__)
 SCHEDULER_KEY: web.AppKey[Scheduler] = web.AppKey("scheduler", Scheduler)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 ADMIN_PORT_OFFSET = 3  # the admin port when none is given: 8443 gives 8446, 9443 gives 9446
+INGEST_THREADS, THREADS_ENV = 48, "ATLAS_INGEST_THREADS"
+LISTEN_BACKLOG, BACKLOG_ENV = 1024, "ATLAS_LISTEN_BACKLOG"
+SOMAXCONN = Path("/proc/sys/net/core/somaxconn")
+ROLE_LIMIT = "SELECT rolconnlimit FROM pg_roles WHERE rolname=current_user"
 
 
 def build_app(
@@ -68,6 +84,8 @@ def build_app(
     database = db or Database(credentials_file)
     app[DB_KEY] = database
     app[CREDENTIALS_KEY] = str(credentials_file)
+    app[ADMISSION_KEY] = Admission()
+    use_ingest_threads(app, INGEST_THREADS)
     enricher = pulse_enrich.configured()  # $DBIP_MMDB, for the pulse uploads
     if enricher is not None:
         app[pulse_enrich.ENRICHER_KEY] = enricher
@@ -95,6 +113,7 @@ def build_app(
 
     async def cleanup(_: web.Application) -> None:
         await scheduler.stop()
+        app[INGEST_EXECUTOR_KEY].shutdown(wait=False, cancel_futures=True)
         if enricher is not None:
             enricher.close()
         if db is None:
@@ -127,6 +146,66 @@ def use_ingest_login(app: web.Application, ingest_file: str | None) -> None:
     if ingest_file:
         connect_options(ingest_file)
         app[INGEST_CREDENTIALS_KEY] = str(ingest_file)
+
+
+def use_ingest_threads(app: web.Application, threads: int) -> None:
+    """The uploads' imports run on `threads` threads of their own (replacing any executor set
+    before, which has started none yet)."""
+    previous = app.get(INGEST_EXECUTOR_KEY)
+    app[INGEST_EXECUTOR_KEY] = ThreadPoolExecutor(threads, thread_name_prefix="atlas-ingest")
+    if previous is not None:
+        previous.shutdown(wait=False)
+
+
+def ingest_threads(wanted: int, role_limit: int | None, pool: int) -> int:
+    """wanted, or fewer so the import threads and the pool's connections stay within the import
+    login's role connection limit (None or -1: none); at least 1."""
+    if role_limit is None or role_limit < 0:
+        return wanted
+    return max(1, min(wanted, role_limit - pool))
+
+
+def capped_ingest_threads(app: web.Application, wanted: int) -> int:
+    """ingest_threads for the import login's role, read now; wanted when the database cannot
+    be reached (the uploads answer 503 until it can)."""
+    from ..storage import connect
+
+    login = app.get(INGEST_CREDENTIALS_KEY, app[CREDENTIALS_KEY])
+    try:
+        with connect(login) as conn:
+            (role_limit,) = conn.execute(ROLE_LIMIT).fetchone()
+    except psycopg.Error as exc:
+        log.warning("import threads: the role's connection limit is unknown (%s)", exc)
+        return wanted
+    threads = ingest_threads(wanted, role_limit, app[DB_KEY].size)
+    if threads < wanted:
+        log.warning(
+            "import threads: %d, not %d: the role's connection limit is %d, the pool's %d",
+            threads,
+            wanted,
+            role_limit,
+            app[DB_KEY].size,
+        )
+    log.info("import threads: %d", threads)
+    return threads
+
+
+def env_number(name: str, default: int) -> int:
+    """A whole number of at least 1 from the environment, else default."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1")
+    return int(value)
+
+
+def somaxconn() -> int | None:
+    """The kernel's cap on a listen queue (Linux); None where it cannot be read."""
+    try:
+        return int(SOMAXCONN.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def server_tls(
@@ -170,25 +249,34 @@ def _has_crl(path: str) -> bool:
 Site = tuple[str, int, ssl.SSLContext | None]
 
 
-async def start_sites(app: web.Application, sites: list[Site]) -> web.AppRunner:
-    """Start serving `app` on every (host, port, TLS context); the caller cleans the runner up."""
+async def start_sites(
+    app: web.Application, sites: list[Site], backlog: int = LISTEN_BACKLOG
+) -> web.AppRunner:
+    """Start serving `app` on every (host, port, TLS context), each with a listen queue of
+    `backlog` connections; the caller cleans the runner up."""
+    kernel = somaxconn()
+    effective = backlog if kernel is None else min(backlog, kernel)
+    log.info("listen backlog %d (net.core.somaxconn %s): %d", backlog, kernel, effective)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
         for host, port, context in sites:
-            await web.TCPSite(runner, host, port, ssl_context=context).start()
+            site = web.TCPSite(runner, host, port, ssl_context=context, backlog=backlog)
+            await site.start()
     except BaseException:
         await runner.cleanup()
         raise
     return runner
 
 
-async def until_signal(app: web.Application, sites: list[Site]) -> None:
+async def until_signal(
+    app: web.Application, sites: list[Site], backlog: int = LISTEN_BACKLOG
+) -> None:
     """Serve until SIGINT or SIGTERM, then stop the sites and run the app's cleanup."""
     stop, loop = asyncio.Event(), asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    runner = await start_sites(app, sites)
+    runner = await start_sites(app, sites, backlog)
     try:
         await stop.wait()
     finally:
@@ -276,10 +364,13 @@ def serve(
     )
     # psycopg logs every statement at DEBUG; keep it quiet even in dev.
     logging.getLogger("psycopg").setLevel(logging.INFO)
+    threads = env_number(THREADS_ENV, INGEST_THREADS)
+    backlog = env_number(BACKLOG_ENV, LISTEN_BACKLOG)
     app = build_app(credentials_file, dev=dev, methodology=methodology)
     use_ingest_login(app, ingest_file)
+    use_ingest_threads(app, capped_ingest_threads(app, threads))
     browser_site = None
     if browser and browser[0] is not None and browser_context:
         browser_site = (host, browser[0], browser_context)
     sites = listen(app, (host, port, context), browser_site, admin_site)
-    asyncio.run(until_signal(app, sites))
+    asyncio.run(until_signal(app, sites, backlog=backlog))

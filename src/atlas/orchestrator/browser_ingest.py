@@ -9,13 +9,14 @@ temporary file goes before the reply. The mini deletes its copy only on the conf
 reply carries (`browser.contracts.confirmed`); any other answer leaves it in place.
 
 Uploads from several minis are safe and bounded: at most `browser.ingest_concurrency` bundles
-are received and processed at once by this process (checked before the body is read: 503,
-Retry-After 30), and one per (batch, product) by any process (a PostgreSQL advisory try-lock;
-429, Retry-After 10); a body not received within `results.upload_timeout_seconds` is 408. A
-run the reaper failed without a run_key (`stale`, `not_started`) is a late upload: it is
-ingested, becomes done, and its batch is closed again with it, also once queued again to run
-once more (browser_rerun, BROWSER-COVERAGE-1: its node finished it cut off from the manager). A
-replay of a finished run whose object holds the same sha256 is answered again untouched.
+are received and processed at once by this process (checked before the body is read: 503 with
+a Retry-After of 22 to 52 s, admission.retry_after), and one per (batch, product) by any
+process (a PostgreSQL advisory try-lock; 429, Retry-After 10); a body not received within
+`results.upload_timeout_seconds` is 408. A run the reaper failed without a run_key (`stale`,
+`not_started`) is a late upload: it is ingested, becomes done, and its batch is closed again
+with it, also once queued again to run once more (browser_rerun, BROWSER-COVERAGE-1: its node
+finished it cut off from the manager). A replay of a finished run whose object holds the same
+sha256 is answered again untouched.
 
 Manifests of version 1 (Camoufox, no engine block) and 2 are read. The run's engine is its
 summary's `browser_engine` (none in a version 1 bundle: Camoufox), which must be the manifest's;
@@ -49,6 +50,7 @@ from .api import (
     _check_sha256,
     _error,
     _ingest,
+    _ingest_busy,
     _receive,
     _reject,
     _sent_sha256,
@@ -164,7 +166,7 @@ async def ingest_bundle(request: web.Request, run: dict, node: dict) -> web.Resp
     except psycopg.OperationalError:
         raise _unavailable("database unavailable; retry") from None
     if _active[0] >= int(config["browser.ingest_concurrency"]):
-        raise _busy(30, "ingest_busy", web.HTTPServiceUnavailable)
+        raise _ingest_busy()
     _active[0] += 1
     try:
         return await _receive_and_lock(request, run, node, config, sent)

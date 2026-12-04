@@ -41,10 +41,12 @@ def credentials(tmp_path):
 def run_app(monkeypatch):
     calls = []
 
-    async def served(app, sites):
+    async def served(app, sites, backlog=None):
         calls.append((app, sites))
 
     monkeypatch.setattr(app_module, "until_signal", served)
+    # The import threads' cap reads the role's limit; this database file is never connected to.
+    monkeypatch.setattr(app_module, "capped_ingest_threads", lambda app, wanted: wanted)
     psycopg_log = logging.getLogger("psycopg")
     level = psycopg_log.level
     psycopg_log.setLevel(logging.DEBUG)

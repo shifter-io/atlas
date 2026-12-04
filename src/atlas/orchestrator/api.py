@@ -16,13 +16,16 @@ the admin port answers 404 for anything else.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import hashlib
 import json
 import logging
 import re
 import ssl
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +35,7 @@ from aiohttp import web
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
-from . import node_reports, nodework, pulse_enrich, results_watch
+from . import admission, node_reports, nodework, pulse_enrich, results_watch
 from .archive import ArchiveError, check_rows, unpack
 from .db import Database, setting
 from .events import raise_alert
@@ -50,15 +53,21 @@ NODE_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("node", dict)
 BROWSER_TLS_KEY: web.AppKey[ssl.SSLContext] = web.AppKey("browser_tls", ssl.SSLContext)
 # The admin listener's port: set, /admin is served there alone and nothing else is.
 ADMIN_PORT_KEY: web.AppKey[int] = web.AppKey("admin_port", int)
+# UPLOAD-PEAK-2: the imports' own threads (app.use_ingest_threads), so no other to_thread user
+# waits behind them, and the per-network admission in front of them (admission.py).
+INGEST_EXECUTOR_KEY: web.AppKey[ThreadPoolExecutor] = web.AppKey(
+    "ingest_executor", ThreadPoolExecutor
+)
+ADMISSION_KEY: web.AppKey[admission.Admission] = web.AppKey("admission", admission.Admission)
 CHUNK = 1 << 20
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 # INGEST-HANG-1: an upload's import waits at most this long for a lock (its networks', held by
-# another import), then answers 503 with RETRY_AFTER; at most `results.ingest_concurrency`
-# uploads are received and imported at once by this process, the next answered the same way
-# before its body is read. Waiting uploads never hold the executor's threads, the database's
-# connections, or the memory their bodies take (/tmp is memory on the manager), without bound.
+# another import), then answers 503 ingest_busy; at most `results.ingest_concurrency` uploads
+# are received and imported at once by this process, the next answered the same way before its
+# body is read. Waiting uploads never hold the executor's threads, the database's connections,
+# or the memory their bodies take (/tmp is memory on the manager), without bound. Every 503
+# ingest_busy carries a jittered Retry-After (admission.retry_after, UPLOAD-PEAK-2).
 UPLOAD_LOCK_WAIT = "30s"
-RETRY_AFTER = 30
 _uploads = [0]  # census and pulse uploads this process is receiving or importing now
 
 
@@ -393,7 +402,7 @@ async def _results(request: web.Request) -> web.Response:
     async with db.connection() as conn:
         concurrency = int(await setting(conn, "results.ingest_concurrency"))
     if _uploads[0] >= concurrency:
-        raise _busy(RETRY_AFTER, "ingest_busy", web.HTTPServiceUnavailable)
+        raise _ingest_busy()
     _uploads[0] += 1
     try:
         return await _upload(request, run, batch_id, sent)
@@ -416,6 +425,10 @@ async def _upload(
             int(await setting(conn, "results.max_artifact_rows")),
         )
         spool_dir = await setting(conn, "raw.spool_dir")
+        admit = (
+            int(await setting(conn, "results.ingest_per_network")),
+            float(await setting(conn, "results.ingest_admission_seconds")),
+        )
     with tempfile.TemporaryDirectory(prefix="atlas-upload-") as temporary:
         archive, directory = Path(temporary, "run.tar.gz"), Path(temporary, "run")
         _check_sha256(sent, await _receive(request, archive, *limits))
@@ -424,7 +437,10 @@ async def _upload(
         if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
             enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
             await pulse_enrich.enrich(db, enricher, batch_id, directory, summary)
-        imported = await _ingest(request, batch_id, directory, ip_rows=not pulse, counters=pulse)
+        async with _admitted(request, node["provider"], admit):
+            imported = await _ingest(
+                request, batch_id, directory, ip_rows=not pulse, counters=pulse
+            )
         if spool_dir:  # the raw file this update used (ARCHIVE-1: 30 days here, then Spaces)
             await _spool(db, spool_dir, run, summary, archive)
     status = await nodework.finish_run(db, node, batch_id, summary, imported["run_key"])
@@ -485,28 +501,48 @@ def _check_summary(summary: Any, node: dict[str, Any], run: dict[str, Any]) -> N
         raise ArchiveError("results are for another target")
 
 
+def _ingest_busy() -> web.HTTPException:
+    return _busy(admission.retry_after(), "ingest_busy", web.HTTPServiceUnavailable)
+
+
+@contextlib.asynccontextmanager
+async def _admitted(
+    request: web.Request, network: str, admit: tuple[int, float]
+) -> AsyncIterator[None]:
+    """The block as one of at most admit[0] imports of `network` in this process, after at
+    most admit[1] seconds of waiting in the event loop; past that 503 ingest_busy."""
+    try:
+        async with request.app[ADMISSION_KEY].slot(network, *admit):
+            yield
+    except admission.Busy:
+        log.warning("upload of %s waited %ss for an import slot; retry", network, admit[1])
+        raise _ingest_busy() from None
+
+
 async def _ingest(
     request: web.Request, batch_id: int, directory: Path, *, ip_rows: bool, counters: bool = False
 ):
-    """storage.ingest of an upload's run directory with the ingest login: 503 when the database is
-    unreachable or a lock stays held past UPLOAD_LOCK_WAIT (the node keeps its file and
-    retries), 422 and a failed run when the data is refused."""
+    """storage.ingest of an upload's run directory with the ingest login, on the imports' own
+    threads: 503 when the database is unreachable or a lock stays held past UPLOAD_LOCK_WAIT
+    (the node keeps its file and retries), 422 and a failed run when the data is refused."""
     runtime = request.app[CREDENTIALS_KEY]
     login = request.app.get(INGEST_CREDENTIALS_KEY, runtime)
+    work = functools.partial(
+        storage.ingest,
+        directory,
+        login,
+        batch_id=batch_id,
+        ip_rows=ip_rows,
+        counters=counters,
+        partitions_file=None if login == runtime else runtime,
+        lock_wait=UPLOAD_LOCK_WAIT,
+    )
     try:
-        return await asyncio.to_thread(
-            storage.ingest,
-            directory,
-            login,
-            batch_id=batch_id,
-            ip_rows=ip_rows,
-            counters=counters,
-            partitions_file=None if login == runtime else runtime,
-            lock_wait=UPLOAD_LOCK_WAIT,
-        )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(request.app[INGEST_EXECUTOR_KEY], work)
     except psycopg.errors.LockNotAvailable:
         log.warning("ingest of batch %s waited %s for a lock; retry", batch_id, UPLOAD_LOCK_WAIT)
-        raise _busy(RETRY_AFTER, "ingest_busy", web.HTTPServiceUnavailable) from None
+        raise _ingest_busy() from None
     except psycopg.OperationalError:
         log.exception("ingest of batch %s could not reach the database", batch_id)
         raise _error(web.HTTPServiceUnavailable, "database unavailable; retry") from None
