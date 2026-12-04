@@ -21,6 +21,25 @@ read past it. With the lock taken:
   ledger's ids before that hour creates its own. A ledger without the lock file is left to that
   sweep too, as before.
 
+DEAD-RUN-SWEEP-2 (#1514): a free lock proves the process dead, not its droplets: a pulse hour's
+nodes heartbeat to the orchestrator and run its runs without their hour's process (reset 17, 4
+Dec). So a recorded droplet is handed to the removal only when both hold (`_idle`):
+- no run of it is active: none of its node's runs of the hour's batches (scheduled_for in the
+  hour; node rows are shared by every hour of a cell) is queued, running or uploading;
+- it is idle: its last sign of life is at least SILENT old, or its hour ended at least
+  AFTER_HOUR ago. The last sign of life is the latest of its node's last heartbeat, its creation
+  (`requested_at`; a beat older than it is an earlier droplet's: this one never registered) and
+  our own start (the manager's boot and the orchestrator's start; Sweep.started): while we were
+  down no node could heartbeat, so a sweep at the start never takes that silence for death.
+A pulse droplet's node is the orchestrator's own key, (provider, product, region), its network
+read from the pulse root's fleet.json; one query per hour reads them all (`_lives`). A droplet
+with no such key (a network not in fleet.json, or no database) is idle only by its hour's end.
+A daily run's workers never register (campaign workers, no `atlas node`): no run, no heartbeat,
+so only their creation or the hour's end counts (not our start), and since its clean-up is
+whole, the run is cleaned up only once every worker up is idle. What stays is reported `alive`
+(the job result and a daily run's dead-run.json), never alerted, and checked again by the next
+sweep.
+
 `dead_sids` gives the droplet check (verify_cloud) the runs that are dead by the same rule, so
 it pages for their workers soon after their hour, not at the age limit.
 
@@ -41,17 +60,20 @@ from pathlib import Path
 from typing import Any
 
 from ..campaign import pulse_fleet, pulse_removal
-from ..campaign.contracts import CAMPAIGN_ID_RE, CampaignSpec, short_id
+from ..campaign.contracts import CAMPAIGN_ID_RE, CampaignSpec, DropletRecord, short_id
 from ..campaign.manager_pulse import PULSE_ROOT
 from ..campaign.tick import load_hour, load_spec
 from ..onboarding.files import atomic_json, lock, read_json
 from ..onboarding.scheduler import Clock
 from ..orchestrator.events import raise_alert
+from ..orchestrator.sqlrows import _rows
 from . import runner
 from .runner import RUN_LOCK
 
 LOOKBACK = timedelta(days=2)  # the daily roots searched, by the hour in their name
 HOUR = timedelta(hours=1)
+SILENT = timedelta(minutes=10)  # a droplet silent this long (or created this long ago) is idle
+AFTER_HOUR = timedelta(minutes=15)  # its hour ended this long ago: idle (uploads are done)
 LOCK_SETTLE = 60.0  # seconds: a younger lock file may be one a starting run is about to take
 DAILY, PULSE = "daily run", "pulse hour"  # the reports' labels
 RUN_CAP = 200  # more droplets up than any hour plans (18 networks x 8 regions = 144)
@@ -71,6 +93,32 @@ class Sweep:
     clock: Any
     now: datetime
     booted: datetime | None = None
+    db: Any = None  # the orchestrator's pool; None: no droplet's node is known
+    started: datetime | None = None  # the orchestrator process's start
+
+
+@dataclass(frozen=True)
+class Life:
+    """A droplet's node as the orchestrator knows it: its last heartbeat, how many of the
+    hour's runs on it are still queued, running or uploading, and whether it heartbeats to us
+    at all (a daily worker never does)."""
+
+    beat: datetime | None = None
+    active: int = 0
+    beats: bool = True
+
+
+Key = tuple[str, str, str]  # a node's (provider, product, region slug)
+NEVER = Life(beats=False)  # a daily worker: never registers, never runs an orchestrator run
+LIVES = (
+    "SELECT w.provider,w.product,w.region,n.last_heartbeat AS beat,"
+    "(SELECT count(*) FROM batch_runs br JOIN test_batches b ON b.batch_id=br.batch_id "
+    "WHERE br.node_id=n.node_id AND br.status IN ('queued','running','uploading') "
+    "AND b.scheduled_for>=%(hour)s AND b.scheduled_for<%(end)s) AS active "
+    "FROM unnest(%(providers)s::text[],%(products)s::text[],%(regions)s::text[]) "
+    "w(provider,product,region) JOIN runner_regions r ON r.slug=w.region JOIN nodes n "
+    "ON n.region_id=r.region_id AND n.provider=w.provider AND n.product=w.product"
+)
 
 
 def booted_at(stat: Path = Path("/proc/stat")) -> datetime | None:
@@ -90,11 +138,63 @@ def _report(run: str, removed=(), refused=(), left=(), **extra) -> dict:
     return {"run": run} | {key: sorted(value) for key, value in lists.items()} | extra
 
 
+def _moment(stamp: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(stamp).astimezone(UTC) if stamp else None
+    except ValueError:
+        return None
+
+
+def _idle(s: Sweep, record: DropletRecord, life: Life | None, ended: datetime) -> bool:
+    """Whether a dead run's droplet may go: no run of it active, and silent for SILENT since its
+    creation and its node's last heartbeat, or its hour ended AFTER_HOUR ago. `life` None: no
+    node is known for it (no key), so only its hour's end counts."""
+    if life is not None and life.active:
+        return False
+    if ended + AFTER_HOUR <= s.now:
+        return True
+    created = _moment(record.requested_at)
+    if life is None or created is None:
+        return False
+    ours = (s.booted, s.started) if life.beats else ()  # no beat could reach us before
+    signs = (created, life.beat, *ours)
+    return max(t for t in signs if t is not None) + SILENT <= s.now
+
+
+def _keys(pulse: Path, records: dict[str, DropletRecord], names: list[str]) -> dict[str, Key]:
+    """The node key of each named pulse droplet whose network fleet.json names."""
+    try:
+        networks = pulse_fleet.load_config(pulse).networks
+    except (OSError, ValueError, KeyError, TypeError):  # no fleet: no node is known
+        return {}
+    keys = {}
+    for name in names:
+        network = networks.get(records[name].network)
+        if network is not None:
+            keys[name] = (network.provider, network.product, records[name].region)
+    return keys
+
+
+async def _lives(db, keys: set[Key], hour: datetime) -> dict[Key, Life]:
+    """Each key's node row (one query): its last heartbeat and its active runs of the hour."""
+    if db is None or not keys:
+        return {}
+    ordered = sorted(keys)
+    params: dict[str, Any] = {"hour": hour, "end": hour + HOUR}
+    for index, part in enumerate(("providers", "products", "regions")):
+        params[part] = [key[index] for key in ordered]
+    async with db.connection() as conn:
+        rows = await _rows(conn, LIVES, params)
+    return {(r["provider"], r["product"], r["region"]): Life(r["beat"], r["active"]) for r in rows}
+
+
 def _known_clean(root: Path) -> bool:
-    """The run's own end (`daily.json`) or its last sweep found none of its workers up."""
+    """The run's own end (`daily.json`) or its last sweep found none of its workers up (nor
+    left any up as alive)."""
     for name, key in (("daily.json", "leftover"), (REPORT, "left")):
         try:
-            if read_json(root / name).get(key) == []:
+            data = read_json(root / name)
+            if data.get(key) == [] and not data.get("alive"):
                 return True
         except (OSError, ValueError, AttributeError):
             continue
@@ -154,7 +254,8 @@ def dead_sids(daily: Path, now: datetime, booted: datetime | None, after: timede
 
 
 async def _daily_run(s: Sweep, root: Path) -> dict | None:
-    """One daily run: None when it is alive or too young; else what its clean-up did."""
+    """One daily run: None when it is alive or too young; its workers as `alive` while any is
+    not idle (`_idle`); else what its clean-up did."""
     spec = load_spec(root)
     if spec.synthetic or not _may_be_dead(s, root, spec):
         return None
@@ -169,6 +270,12 @@ async def _daily_run(s: Sweep, root: Path) -> dict | None:
             reason = f"{len(up)} workers up, over the cap of {RUN_CAP}: none removed"
             ids = [d.droplet_id or d.name for d in up]
             return _report(f"{DAILY} {root.name}", left=ids, skipped=reason)
+        ended = datetime.fromisoformat(spec.starts_at) + HOUR
+        alive = sorted(d.name for d in up if not _idle(s, d, NEVER, ended))
+        if alive:  # its clean-up is whole: none goes until all are idle
+            report = _report(f"{DAILY} {root.name}", alive=alive)
+            atomic_json(root / REPORT, report | {"swept_at": s.now.isoformat()})
+            return report
         left, skipped = await runner.clean_up(root, spec, s.cloud, s.clock)
         after = load_hour(root, spec, 0).droplets
         pairs = [(old.status, new) for old, new in zip(was, after, strict=False)]
@@ -181,7 +288,8 @@ async def _daily_run(s: Sweep, root: Path) -> dict | None:
 
 
 async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
-    """One pulse hour: None when it is alive, an older job's or has nothing up."""
+    """One pulse hour: None when its process is alive, an older job's or has nothing up; else
+    what its removal did, its droplets still alive (`_idle`) left up as `alive`."""
     if not _settled(hour_root / RUN_LOCK, s.now):  # an older job's (no file) or one starting
         return None
     with ExitStack() as held:
@@ -195,12 +303,32 @@ async def _pulse_hour(s: Sweep, hour_root: Path) -> dict | None:
         if len(up) > RUN_CAP:
             reason = f"{len(up)} pulse droplets up, over the cap of {RUN_CAP}: none removed"
             return _report(f"{PULSE} {hour_root.name}", left=up, skipped=reason)
-        reasons = await pulse_removal.retire_many(hour_root, up, s.cloud, s.clock)
+        idle, alive = await _split(s, hour_root, up)
+        reasons = await pulse_removal.retire_many(hour_root, idle, s.cloud, s.clock) if idle else {}
     records = pulse_fleet.load_nodes(hour_root)
-    removed = [n for n in up if records[n].status == "destroyed"]
-    refused = [n for n in up if records[n].status == "destroy_refused"]
+    removed = [n for n in idle if records[n].status == "destroyed"]
+    refused = [n for n in idle if records[n].status == "destroy_refused"]
     left = [name for name, reason in reasons.items() if reason]
-    return _report(f"{PULSE} {hour_root.name}", removed, refused, left)
+    extra = {"alive": alive} if alive else {}
+    return _report(f"{PULSE} {hour_root.name}", removed, refused, left, **extra)
+
+
+async def _split(s: Sweep, hour_root: Path, up: list[str]) -> tuple[list[str], list[str]]:
+    """The hour's droplets up that may go and those still alive (`_idle`), each by its node:
+    one with a key but no node row never registered; one without a key (or no database) has
+    no node known."""
+    try:
+        hour = datetime.strptime(hour_root.name, "%Y%m%dT%H").replace(tzinfo=UTC)
+    except ValueError:  # not an hour's ledger name: its hour is unknown, nothing goes
+        return [], sorted(up)
+    records = pulse_fleet.load_nodes(hour_root)
+    keys = _keys(s.pulse, records, up) if s.db is not None else {}
+    lives = await _lives(s.db, set(keys.values()), hour)
+    idle, alive = [], []
+    for name in up:
+        life = lives.get(keys[name], Life()) if name in keys else None  # no row: never beat
+        (idle if _idle(s, records[name], life, hour + HOUR) else alive).append(name)
+    return idle, sorted(alive)
 
 
 async def sweep(s: Sweep) -> list[dict]:
@@ -227,22 +355,27 @@ def _client(root: Path):
     return DigitalOcean(file_token(token)) if token.exists() else None
 
 
-async def job(db, root: Path, now: datetime | None = None) -> dict[str, Any]:
-    """The orchestrator job `dead_runs` on the manager root `root`."""
+async def job(
+    db, root: Path, now: datetime | None = None, started: datetime | None = None
+) -> dict[str, Any]:
+    """The orchestrator job `dead_runs` on the manager root `root`; `started`: the
+    orchestrator process's start (no node could heartbeat before it)."""
     cloud = _client(root)
     if cloud is None:
         return {"skipped": "no DigitalOcean token on this server"}
     try:
         now = now or datetime.now(UTC)
         pulse = root / Path(PULSE_ROOT).name
-        s = Sweep(root / "daily", pulse, cloud, Clock(), now, booted_at())
+        s = Sweep(root / "daily", pulse, cloud, Clock(), now, booted_at(), db, started)
         reports = await sweep(s)
     finally:
         await cloud.close()
     for report in reports:
         if report["refused"] or report["left"] or "error" in report:
             await _alert(db, report)
-    return {"removed": sum(len(r["removed"]) for r in reports), "runs": reports}
+    removed = sum(len(r["removed"]) for r in reports)
+    alive = sum(len(r.get("alive", ())) for r in reports)
+    return {"removed": removed, "alive": alive, "runs": reports}
 
 
 async def _alert(db, report: dict) -> None:

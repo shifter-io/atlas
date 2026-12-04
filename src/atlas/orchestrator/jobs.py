@@ -65,9 +65,11 @@ overlap_reference         every minute; at most once a UTC day, 02:00-22:00, whi
                           overlap_reference (auto.py)
 dead_runs                 at the start and hourly at HH:02, on the manager (its DigitalOcean
                           token): the workers of a daily run and the droplets of a pulse hour
-                          whose process died (a reset) removed through the guarded paths; one
-                          major alert dead_run_leftover per run with any refused or left up
-                          (daily/dead_runs.py, DEAD-RUN-SWEEP-1)
+                          whose process died (a reset) removed through the guarded paths, each
+                          only once it has no active run and is silent 10 minutes or its hour
+                          ended 15 minutes ago (else reported alive); one major alert
+                          dead_run_leftover per run with any refused or left up
+                          (daily/dead_runs.py, DEAD-RUN-SWEEP-1, DEAD-RUN-SWEEP-2)
 memory                    every 5 minutes (added by app.build_app): the process's resident memory
                           and the sizes of what it keeps, logged and returned; the major alert
                           orchestrator_memory at or above orchestrator.memory_alert_mb

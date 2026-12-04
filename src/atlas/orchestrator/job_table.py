@@ -47,11 +47,13 @@ def register_jobs(
     # Every minute, but it reads at most once a UTC day, 02:00-22:00, beside a running build.
     scheduler.add("overlap_reference", overlap_reference_job, every_s=60)
 
+    started = datetime.now(UTC)  # no node could heartbeat before (DEAD-RUN-SWEEP-2)
+
     async def dead_runs_job() -> dict[str, Any]:
         from ..campaign.collector import MANAGER_ROOT
         from ..daily.dead_runs import job
 
-        return await job(db, MANAGER_ROOT)
+        return await job(db, MANAGER_ROOT, started=started)
 
     # At the start (after a reset of the manager) and each hour: a dead run's droplets go.
     scheduler.add("dead_runs", dead_runs_job, at_minute=2, at_start=True)
