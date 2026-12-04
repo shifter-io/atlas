@@ -6,7 +6,7 @@ wall clock (keep the host NTP-synced), builds the proxy from the local provider 
 with the batch's country and a rotating session, posts live counters to /v1/progress (a
 {"stop": true} reply stops the run), enriches the finished directory with the local MMDB,
 uploads it as tar.gz to /v1/results with retries, and deletes it once accepted. Heartbeats go
-out every ten seconds.
+out every ten seconds on their own connection; no call waits on a dead connection (node_beat).
 
 Credentials never leave the node and are never logged: errors are reported by type only.
 Every request verifies the orchestrator's TLS as `tls` says (node_tls.client_tls: the pinned
@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from . import __version__, node_dns, node_upload
+from . import __version__, node_beat, node_dns, node_upload
 from .models import ProxySource, RunConfig, RunSummary
 from .node_health import HostHealth
 from .node_pace import StartPacer, run_seconds
@@ -212,6 +212,7 @@ class NodeSettings:
     mmdb: str | Path | None = None
     poll_interval: float = 5.0
     heartbeat_interval: float = 10.0
+    heartbeat_timeout: float = node_beat.HEARTBEAT_SECONDS
     progress_interval: float = 30.0
     transport_factory: Callable[[RunConfig], Any] = HttpTransport
     upload_backoff: float = 2.0
@@ -238,6 +239,7 @@ class NodeAgent:
         self.enricher, self.mmdb = settings.enricher, settings.mmdb
         self.poll_interval = settings.poll_interval
         self.heartbeat_interval = settings.heartbeat_interval
+        self.heartbeat_timeout, self.beat = settings.heartbeat_timeout, node_beat.Beat()
         self.progress_interval = settings.progress_interval
         self.transport_factory = settings.transport_factory
         self.upload_backoff = settings.upload_backoff
@@ -256,9 +258,13 @@ class NodeAgent:
     # --- HTTP -----------------------------------------------------------------------------
 
     async def _call(self, method: str, path: str, **options: Any) -> dict[str, Any]:
-        assert self.session is not None
+        """One call; `seconds` limits all of it (default node_beat.CALL_SECONDS; None: only the
+        session's timeouts, an upload), `session` replaces self.session (the heartbeat's)."""
+        session = options.pop("session", None) or self.session
+        assert session is not None
         headers = self._headers | options.pop("headers", {})
-        async with self.session.request(
+        limit = options.pop("seconds", node_beat.CALL_SECONDS)
+        async with asyncio.timeout(limit), session.request(
             method, self.base + path, headers=headers, **options
         ) as response:
             text = await response.text()
@@ -286,7 +292,7 @@ class NodeAgent:
         self.work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Results are ingested before the reply, which can take minutes for a large census.
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=1800)
-        connector = aiohttp.TCPConnector(ssl=self.tls)
+        connector = node_beat.connector(self.tls)
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as self.session:
             while not stop.is_set():
                 try:
@@ -302,6 +308,7 @@ class NodeAgent:
                         log.warning("register failed (%s); retrying", type(exc).__name__)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(stop.wait(), self.poll_interval)
+            self.beat.open(self.tls)  # closed in the finally below
             beat = asyncio.create_task(self._heartbeats(stop))
             try:
                 while not stop.is_set():
@@ -316,6 +323,7 @@ class NodeAgent:
                     await asyncio.gather(*self.tasks, return_exceptions=True)
                 beat.cancel()
                 await asyncio.gather(beat, return_exceptions=True)
+                await self.beat.close()
 
     async def reopen_database(self) -> None:
         """Follow `dbip update`: reopen the MMDB when its link moved, only while no run is
@@ -374,9 +382,13 @@ class NodeAgent:
             **report,
         }
         try:
-            await self._call("POST", "/v1/heartbeat", json=body)
+            await self._call(
+                "POST", "/v1/heartbeat", json=body, seconds=self.heartbeat_timeout,
+                session=self.beat.session,
+            )  # fmt: skip
         except (aiohttp.ClientError, OSError, TimeoutError, Rejected) as exc:
             log.warning("heartbeat failed (%s)", type(exc).__name__)
+            await self.beat.renew()  # the next beat goes on a new connection
         else:
             reported()
 
@@ -651,6 +663,7 @@ class NodeAgent:
                         params={"batch_id": str(batch_id)},
                         data=stream,
                         headers={"Content-Type": "application/gzip"},
+                        seconds=None,  # a census is imported before the reply
                         **window.options,
                     )
                 except (aiohttp.ClientError, OSError, TimeoutError) as exc:
