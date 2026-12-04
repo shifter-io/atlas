@@ -375,7 +375,13 @@ def test_history_of_a_workflows_own_runs(tmp_path):
     artifact(store, 1, "api-timing", 81, [])
 
     result = run(
-        "timing_history.py", "--workflow", "api", "--source", "own", "--event", "merge_group",
+        "timing_history.py",
+        "--workflow",
+        "api",
+        "--source",
+        "own",
+        "--event",
+        "merge_group",
         env=env,
     )
 
