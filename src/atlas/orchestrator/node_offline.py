@@ -14,6 +14,11 @@ one of that hour's losses: the nodes lost in an hour share one major alert,
 `pulse_nodes_lost:<YYYYMMDDTHH>` ("pulse hour <H>: N of M nodes lost before the end: <list>"),
 updated in place as more go, so Slack posts it once. Every other node keeps its own
 `node_offline:<id>` alert, which its next heartbeat acknowledges.
+
+Our own outage (RESET-EVENTS-1, node_hearing.py): for `node.offline_seconds` after the server
+starts again or its ticks stood still, no node goes offline; a node whose silence is ours (it
+began while the server was deaf, or every peer fell silent with it) goes offline with its alert
+but without its tape event, so it is never published as an incident of its network.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import psycopg
 
 from .db import Database, setting
 from .events import EventRow, emit, raise_alert
+from .node_hearing import Hearing, our_side
 from .sqlrows import _now, _rows
 
 HOUR = timedelta(hours=1)
@@ -142,15 +148,38 @@ async def _node_alert(conn: psycopg.AsyncConnection, node: dict) -> None:
     )
 
 
-async def mark_offline(db: Database, now: datetime | None = None) -> dict[str, Any]:
+async def _ours(
+    conn: psycopg.AsyncConnection, offline: list[dict], limit: timedelta, since: datetime | None
+) -> list[dict]:
+    """The nodes among `offline` whose silence is our side (node_hearing.our_side)."""
+    beats = [n["last_heartbeat"] for n in offline if n["last_heartbeat"] is not None]
+    if not beats:
+        return []
+    rows = await _rows(
+        conn,
+        "SELECT node_id,last_heartbeat FROM nodes WHERE last_heartbeat>=%s",
+        (min(beats) - limit,),
+    )
+    pairs = [(r["node_id"], r["last_heartbeat"]) for r in rows]
+    return [n for n in offline if our_side(n, pairs, limit, since)]
+
+
+async def mark_offline(
+    db: Database, now: datetime | None = None, hearing: Hearing | None = None
+) -> dict[str, Any]:
     """Stale nodes go offline (alert and tape event) or, of a closed pulse hour, retired.
 
     The event is at the moment the node passed the limit (its last heartbeat plus the limit);
-    a node that never sent a heartbeat goes offline when this call sees it."""
+    a node that never sent a heartbeat goes offline when this call sees it. With `hearing` (the
+    job's), nothing goes offline until the server has heard nodes for the limit, and a node
+    whose silence is ours gets no event (RESET-EVENTS-1, node_hearing.py)."""
     now = _now(now)
+    since = hearing.tick(now) if hearing else None
     await db.ensure_partition("test_events", now)
     async with db.transaction() as conn:
         limit = timedelta(seconds=float(await setting(conn, "node.offline_seconds")))
+        if since is not None and since > now - limit:
+            return {"skipped": f"hearing nodes again since {since.astimezone(UTC).isoformat()}"}
         stale = await _rows(
             conn,
             "SELECT n.node_id,n.region_id,r.slug AS region,n.provider,n.product,n.host,"
@@ -172,13 +201,16 @@ async def mark_offline(db: Database, now: datetime | None = None) -> dict[str, A
             "UPDATE nodes SET status='offline' WHERE node_id=ANY(%s)",
             ([n["node_id"] for n in offline],),
         )
+        ours = {n["node_id"] for n in await _ours(conn, offline, limit, since)}
         for node in offline:
-            await _event(conn, node, limit, now)
+            if node["node_id"] not in ours:
+                await _event(conn, node, limit, now)
         for node in other:
             await _node_alert(conn, node)
         for hour in sorted(lost):
             await _lost_hour(conn, hour)
-    return {
+    result = {
         "offline": sorted(n["node_id"] for n in offline),
         "retired": sorted(n["node_id"] for n in retired),
     }
+    return result | ({"our_side": sorted(ours)} if ours else {})

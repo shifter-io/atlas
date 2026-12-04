@@ -2,7 +2,9 @@
 
 census_plan / pulse_plan  every minute, on the minute: open due batches (batches.py)
 reap                      every minute: fail runs that never started or went silent (nodework.py)
-offline                   every 15 s: nodes without a heartbeat go offline
+offline                   every 15 s: nodes without a heartbeat go offline; none for
+                          node.offline_seconds after a start or a stall of this job, and no
+                          tape event for a silence of our own (node_hearing.py, RESET-EVENTS-1)
 results_watch             every minute: the major alert results_stalled while /v1/results has
                           answered no upload 2xx for results.stalled_alert_minutes as nodes
                           upload; acknowledged after the next 2xx (results_watch.py)

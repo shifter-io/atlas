@@ -6,12 +6,14 @@ are registered, so either module can be imported first.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import batches, db_restart, nodework, pulse, results_watch
 from .browser import browser_plan
 from .db import Database
+from .node_hearing import Hearing
 from .scheduler import Scheduler
 
 
@@ -68,8 +70,11 @@ def _register_planners(scheduler: Scheduler, db: Database) -> None:
     async def reap() -> dict[str, Any]:
         return await nodework.reap(db)
 
+    # Heard from the process's start; the gaps in the job's own ticks move it (RESET-EVENTS-1).
+    hearing = Hearing(since=datetime.now(UTC))
+
     async def offline() -> dict[str, Any]:
-        return await nodework.mark_offline(db)
+        return await nodework.mark_offline(db, hearing=hearing)
 
     async def results_stalled() -> dict[str, Any]:
         return await results_watch.check(db)
