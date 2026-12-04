@@ -1,7 +1,9 @@
 """DEAD-RUN-SWEEP-1 (#1429): after a reset of the manager the droplets of a run whose process
 died are removed through the runs' own guarded paths, at once and for every network alike; a
 live run (its lock held), a run whose hour has not passed and anything the guard refuses stay.
-Fake DigitalOcean and fake ledgers; nothing leaves the machine."""
+DEAD-RUN-SWEEP-2 (#1514): a dead run's droplet still heartbeating, or with a run of its hour
+active, stays up as `alive` (the 4 Dec 19:00 hour after reset 17). Fake DigitalOcean and fake
+ledgers, the test's own database; nothing leaves the machine."""
 
 from __future__ import annotations
 
@@ -12,7 +14,8 @@ from datetime import UTC, datetime, timedelta
 from campaign_fakes import CAMPAIGN_PROJECT, CID, running
 from campaign_hour_cases import PRE_CREATE, SCHEDULED, FakeClock, make_spec
 from daily_cases import Borrowed
-from pulse_fleet_cases import DEV, world
+from orchestrator_cases import prepare, query, set_setting
+from pulse_fleet_cases import DEV, make_root, world
 
 from atlas.campaign import launch, pulse_fleet
 from atlas.campaign.contracts import (
@@ -30,6 +33,9 @@ from atlas.daily import dead_runs
 from atlas.daily.dead_runs import Sweep, booted_at, dead_sids, sweep
 from atlas.daily.runner import RUN_LOCK
 from atlas.onboarding.files import lock, read_json
+from atlas.orchestrator.nodes import issue_token
+from atlas.orchestrator.pulse_hour import Armed, open_hour
+from atlas.storage import connect
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
 
@@ -40,8 +46,9 @@ PULSE_NODES = ("atlas-pulse-lon1-shifter", "atlas-pulse-fra1-shifter")
 ALERTS = "SELECT dedupe_key, severity, message FROM alerts WHERE kind=%s"
 
 
-def daily_run(daily, fake, cid=CID, count=2, *, lock_file=True):
-    """A daily run's root as a reset leaves it: `count` recorded workers up, no daily.json."""
+def daily_run(daily, fake, cid=CID, count=2, *, lock_file=True, requested=None):
+    """A daily run's root as a reset leaves it: `count` recorded workers up (created at
+    `requested`, a datetime, if given), no daily.json."""
     spec = make_spec(campaign_id=cid, networks=("net00",), regions=("lon1",))
     root = daily / cid
     spec_path(root).parent.mkdir(parents=True)
@@ -49,6 +56,8 @@ def daily_run(daily, fake, cid=CID, count=2, *, lock_file=True):
     record = HourRecord(cid, 0, SCHEDULED, state="running")
     for index in range(count):
         add_worker(fake, record, cid, f"net{index:03d}")
+    for worker in record.droplets:
+        worker.requested_at = requested.isoformat() if requested else None
     save_hour(root, record)
     if lock_file:
         (root / RUN_LOCK).touch()
@@ -64,13 +73,17 @@ def add_worker(fake, record, cid, network, tags=None):
     return name, rid
 
 
-def pulse_hour(pulse, fake, hour="20270101T22", names=PULSE_NODES, extra_tags=()):
-    """A pulse hour's ledger with its nodes armed, as a reset leaves it."""
+def pulse_hour(pulse, fake, hour="20270101T22", names=PULSE_NODES, extra_tags=(), requested=None):
+    """A pulse hour's ledger with its nodes armed (created at `requested`, if given), as a reset
+    leaves it; a node's region and network are those its name ends with."""
     hour_root = pulse / "hours" / hour
     records = {}
+    stamp = requested.isoformat() if requested else None
     for name in names:
         rid = fake.add(name, [PULSE_TAG, *extra_tags], project=DEV)
-        records[name] = DropletRecord("shifter", name.split("-")[2], 22, name, rid, status="armed")
+        _, _, region, network = name.split("-")
+        record = DropletRecord(network, region, 22, name, rid, status="armed", requested_at=stamp)
+        records[name] = record
     pulse_fleet.save_nodes(hour_root, records)
     (hour_root / RUN_LOCK).touch()
     return hour_root, [r.droplet_id for r in records.values()]
@@ -80,9 +93,10 @@ def deleted(fake):
     return sorted(rid for kind, rid in fake.deleted if kind == "droplet")
 
 
-async def swept(tmp_path, fake, now=AFTER, booted=None):
+async def swept(tmp_path, fake, now=AFTER, booted=None, db=None, started=None):
     async with running(fake, per_minute=10**6) as cloud:
-        s = Sweep(tmp_path / "daily", tmp_path / "pulse", cloud, FakeClock(PRE_CREATE), now, booted)
+        clock = FakeClock(PRE_CREATE)
+        s = Sweep(tmp_path / "daily", tmp_path / "pulse", cloud, clock, now, booted, db, started)
         return await sweep(s)
 
 
@@ -123,17 +137,23 @@ async def test_an_older_runners_root_counts_as_dead_only_after_a_boot_since_it_b
 
 async def test_a_run_killed_mid_hour_goes_at_once_but_never_while_its_lock_is_young(tmp_path):
     """A free lock file proves the process dead whatever the hour (a reset at 02:01 is swept at
-    the boot); one younger than LOCK_SETTLE may be a run about to take it and is left alone."""
+    the boot); one younger than LOCK_SETTLE may be a run about to take it and is left alone. Its
+    idle droplets go at once; a pulse node not known (no database) waits for its hour's end."""
     fake = world()
-    root, workers = daily_run(tmp_path / "daily", fake)
-    hour_root, pulses = pulse_hour(tmp_path / "pulse", fake)
+    created = datetime(2027, 1, 1, 21, 59, tzinfo=UTC)
+    root, workers = daily_run(tmp_path / "daily", fake, requested=created)
+    hour_root, pulses = pulse_hour(tmp_path / "pulse", fake, requested=created)
     mid = datetime(2027, 1, 1, 22, 20, tzinfo=UTC)
     for path in (root / RUN_LOCK, hour_root / RUN_LOCK):
         os.utime(path, (mid.timestamp() - 10, mid.timestamp() - 10))
     assert await swept(tmp_path, fake, now=mid) == [] and not fake.deleted
     later = mid + timedelta(minutes=2)
     daily, pulse = await swept(tmp_path, fake, now=later)
-    assert deleted(fake) == sorted(workers + pulses) and len(daily["removed"]) == 2
+    assert deleted(fake) == sorted(workers) and len(daily["removed"]) == 2
+    assert pulse["alive"] == sorted(PULSE_NODES) and pulse["removed"] == []
+    ended = datetime(2027, 1, 1, 23, 15, tzinfo=UTC)  # its hour ended AFTER_HOUR ago
+    (pulse,) = await swept(tmp_path, fake, now=ended)
+    assert deleted(fake) == sorted(workers + pulses) and "alive" not in pulse
 
 
 def test_the_droplet_check_learns_the_dead_runs_after_their_hour(tmp_path):
@@ -255,3 +275,144 @@ async def test_the_job_alerts_once_per_run_left_up(tmp_path, monkeypatch, db):
     keys = [(row["dedupe_key"], row["severity"]) for row in rows]
     assert keys == [("dead_run_leftover:pulse hour 20270101T22", "major")]
     assert "2 refused by the ownership guard" in rows[0]["message"]
+
+
+RESET = datetime(2026, 12, 4, 19, tzinfo=UTC)  # the pulse hour reset 17 killed (4 Dec)
+RESET_HOUR = "20261204T19"
+MIN = timedelta(minutes=1)
+
+
+async def reset_hour(tmp_path, database, db, fake, regions=("lon1", "fra1")):
+    """The 4 Dec 19:00 pulse hour as reset 17 left it: its process dead (lock free), a node per
+    region (shifter/residential, the fleet's key) created at 18:57 and registered, the hour's
+    runs opened on them (queued): a country each, as a product has one run per batch."""
+    countries = dict(zip(regions, ("GB", "DE"), strict=False))
+    make_root(tmp_path, regions=regions).rename(tmp_path / "pulse")
+    prepare(database, tuple(countries.values()))
+    with connect(database) as conn:
+        conn.execute("UPDATE targets SET pulse_interval_minutes=60 WHERE engine='http'")
+    for region in regions:
+        issue_token(database, provider="shifter", product="residential", region=region)
+    await set_setting(db, "pulse.on_demand", True)
+    cells = [Armed("shifter", "residential", r, (c,)) for r, c in countries.items()]
+    await open_hour(db, RESET, cells, RESET + MIN)
+    per_node = "SELECT count(DISTINCT node_id) FROM batch_runs"
+    assert query(database, per_node) == [(len(regions),)]
+    names = [f"atlas-pulse-{region}-shifter" for region in regions]
+    created = RESET - 3 * MIN
+    hour_root, rids = pulse_hour(tmp_path / "pulse", fake, RESET_HOUR, names, requested=created)
+    os.utime(hour_root / RUN_LOCK, (created.timestamp(), created.timestamp()))  # taken at 18:57
+    return dict(zip(regions, rids, strict=True))
+
+
+def node_is(database, region, beat=None, runs=None):
+    """The region's node last heartbeated at `beat`, and its runs are now `runs` (if given)."""
+    with connect(database) as conn:
+        node = "(SELECT node_id FROM nodes JOIN runner_regions USING (region_id) WHERE slug=%s)"
+        if beat is not None:
+            conn.execute(f"UPDATE nodes SET last_heartbeat=%s WHERE node_id={node}", (beat, region))
+        if runs is not None:
+            conn.execute(f"UPDATE batch_runs SET status=%s WHERE node_id={node}", (runs, region))
+
+
+async def test_the_4_dec_reset_leaves_every_node_still_heartbeating_or_running_up(
+    tmp_path, database, db, monkeypatch
+):
+    """Reset 17: the 19:00 hour's process died, its nodes kept heartbeating to the restarted
+    orchestrator (started 19:09) and running its runs. The sweep at the start removes none and
+    alerts nothing; each goes only once it has no run active and is silent, or its hour is over."""
+    fake = world()
+    (tmp_path / "manager").mkdir()
+    ids = await reset_hour(tmp_path / "manager", database, db, fake)
+    node_is(database, "lon1", RESET + 8 * MIN, "done")  # heartbeated 2 minutes before the sweep
+    node_is(database, "fra1", RESET - 5 * MIN, "running")  # silent (we were down), runs running
+    monkeypatch.setattr(dead_runs, "booted_at", lambda: None)  # the server itself never rebooted
+
+    async def job(now):
+        async with running(fake, per_minute=10**6) as cloud:
+            monkeypatch.setattr(dead_runs, "_client", lambda _: Borrowed(cloud))
+            return await dead_runs.job(db, tmp_path / "manager", now, RESET + 9 * MIN)
+
+    result = await job(RESET + 10 * MIN)  # at_start
+    assert not fake.deleted and result["removed"] == 0 and result["alive"] == 2
+    (report,) = result["runs"]
+    assert report["alive"] == ["atlas-pulse-fra1-shifter", "atlas-pulse-lon1-shifter"]
+    node_is(database, "lon1", RESET + 11 * MIN)  # then silent for 11 minutes
+    node_is(database, "fra1", RESET - 60 * MIN)  # a running run keeps it, whatever its heartbeat
+    result = await job(RESET + 22 * MIN)
+    assert deleted(fake) == [ids["lon1"]] and result["runs"][0]["alive"] == [
+        "atlas-pulse-fra1-shifter"
+    ]
+    assert (await job(RESET + 76 * MIN))["alive"] == 1  # its hour is over, its run still active
+    node_is(database, "fra1", RESET + 75 * MIN, "done")  # heartbeated a minute ago, runs done
+    result = await job(RESET + 76 * MIN)  # its hour ended 16 minutes ago
+    assert deleted(fake) == sorted(ids.values()) and result["alive"] == 0
+    async with db.connection() as conn:
+        assert await (await conn.execute(ALERTS, (dead_runs.KIND,))).fetchall() == []
+
+
+async def test_a_reset_longer_than_the_silence_never_reads_our_downtime_as_death(
+    tmp_path, database, db
+):
+    """Every heartbeat is old after a reset because our side was down: the silence counts from
+    the boot (or, the boot unknown, the orchestrator's start) too."""
+    fake = world()
+    ids = await reset_hour(tmp_path, database, db, fake, ("lon1",))
+    node_is(database, "lon1", RESET, "done")
+    boot = RESET + 12 * MIN
+    for booted, started in ((boot, None), (None, boot)):
+        (report,) = await swept(tmp_path, fake, boot, booted, db, started)
+        assert report["alive"] == ["atlas-pulse-lon1-shifter"] and not fake.deleted
+    (report,) = await swept(tmp_path, fake, boot + 11 * MIN, None, db, boot)
+    assert deleted(fake) == [ids["lon1"]] and report["removed"] == ["atlas-pulse-lon1-shifter"]
+
+
+async def test_a_node_never_registered_goes_when_created_long_ago_one_not_known_at_hours_end(
+    tmp_path, database, db
+):
+    """A droplet with its key but no node row never registered: idle SILENT after its creation.
+    One whose network fleet.json lacks has no node known: only its hour's end counts."""
+    fake = world()
+    await reset_hour(tmp_path, database, db, fake, ("lon1",))
+    hour = tmp_path / "pulse" / "hours" / RESET_HOUR
+    nodes = pulse_fleet.load_nodes(hour)
+    _, unregistered = pulse_hour(tmp_path, fake, "x", ["atlas-pulse-ams3-shifter"])
+    _, unknown = pulse_hour(tmp_path, fake, "y", ["atlas-pulse-nyc3-other"])  # not in fleet.json
+    for path in ("x", "y"):
+        nodes |= pulse_fleet.load_nodes(tmp_path / "hours" / path)
+    for record in nodes.values():
+        record.requested_at = (RESET - 20 * MIN).isoformat()
+    pulse_fleet.save_nodes(hour, nodes)
+    node_is(database, "lon1", RESET - 1 * MIN, "queued")
+    (report,) = await swept(tmp_path, fake, RESET, None, db)
+    assert deleted(fake) == unregistered and report["removed"] == ["atlas-pulse-ams3-shifter"]
+    assert report["alive"] == ["atlas-pulse-lon1-shifter", "atlas-pulse-nyc3-other"]
+    node_is(database, "lon1", runs="done")
+    (report,) = await swept(tmp_path, fake, RESET + 75 * MIN, None, db)
+    assert len(deleted(fake)) == 3 and unknown[0] in deleted(fake) and "alive" not in report
+    assert dead_runs._keys(tmp_path / "nowhere", nodes, list(nodes)) == {}  # no fleet: none known
+    stray = tmp_path / "pulse" / "hours" / "notTanhour"
+    pulse_fleet.save_nodes(stray, pulse_fleet.load_nodes(tmp_path / "hours" / "x"))
+    (stray / RUN_LOCK).touch()
+    os.utime(stray / RUN_LOCK, (RESET.timestamp(), RESET.timestamp()))
+    (report,) = await swept(tmp_path, fake, RESET + 75 * MIN, None, db)
+    assert report["alive"] == ["atlas-pulse-ams3-shifter"]  # its hour unknown: it stays
+
+
+async def test_a_daily_runs_workers_go_together_once_all_are_idle(tmp_path):
+    """A dead daily run's workers never heartbeat: idle SILENT after their creation (our own
+    start does not count), or AFTER_HOUR after the hour; its clean-up is whole, so while one is
+    not idle all stay (that one reported alive), and the run is read again by the next sweep."""
+    fake = world()
+    created = datetime(2027, 1, 1, 22, 0, tzinfo=UTC)
+    root, workers = daily_run(tmp_path / "daily", fake, requested=created)
+    record = load_hour(root, make_spec(), 0)
+    record.droplets[1].requested_at = (created + 5 * MIN).isoformat()  # a late create
+    save_hour(root, record)
+    (report,) = await swept(tmp_path, fake, created + 12 * MIN)
+    assert not fake.deleted and report["alive"] == [record.droplets[1].name]  # all stay up
+    assert read_json(root / dead_runs.REPORT)["alive"] == report["alive"]
+    booted = created + 10 * MIN  # a reset: daily workers never waited on us
+    (report,) = await swept(tmp_path, fake, created + 15 * MIN, booted)
+    assert deleted(fake) == sorted(workers) and len(report["removed"]) == 2
+    assert "alive" not in report and await swept(tmp_path, fake, created + 16 * MIN) == []
