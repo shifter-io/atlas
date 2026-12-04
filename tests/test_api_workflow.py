@@ -75,10 +75,10 @@ def test_a_pull_request_whose_change_cannot_be_listed_fails_the_decision(tmp_pat
     assert not (tmp_path / "output").exists()
 
 
-def test_api_reports_on_every_pull_request_and_fails_when_the_decision_failed():
+def test_api_fails_when_the_decision_failed():
     flow = workflow()
-    # PyYAML reads the `on:` key as True.
-    assert "paths" not in flow[True]["pull_request"]
+    # PyYAML reads the `on:` key as True. Full testing and dispatches only (FAST-MAIN-2).
+    assert set(flow[True]) == {"workflow_call", "workflow_dispatch"}
     changes, api = flow["jobs"]["api-changes"], flow["jobs"]["api"]
     assert changes["runs-on"] == "ubuntu-latest"
     assert api["needs"] == "api-changes"

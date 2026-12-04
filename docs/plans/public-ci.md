@@ -7,18 +7,23 @@ the settings the owner changes in GitHub, and the risks.
 
 ## Who runs where
 
-| Event | `tier1` (ci.yml), `api` (api.yml) | `public` (public.yml, its own PR) |
-|---|---|---|
-| A maintainer's pull request (a branch of this repository, opened by a person) | our CI server, as before | GitHub's runners, informational |
-| A pull request from a fork, or by a bot | GitHub's runner, **fails in seconds** | GitHub's runners |
-| Merge-queue test, schedule on `main`, dispatch | our CI server | schedule and dispatch only |
+Since FAST-MAIN-2 a pull request and a merge-queue test run only `build` (build.yml) and the Maestro
+checks; `tier1`, `api` and `public` are full testing, called by full-testing.yml on every push to
+`main` and nightly.
+
+| Event | `build` (build.yml) | `tier1` (ci.yml), `api` (api.yml) | `public` (public.yml) |
+|---|---|---|---|
+| A maintainer's pull request (a branch of this repository, opened by a person) | our CI server | not run | not run |
+| A pull request from a fork, or by a bot | GitHub's runner, **fails in seconds** | not run | not run |
+| Merge-queue test | our CI server | not run | not run |
+| Push to `main`, schedule on `main`, dispatch | not run | our CI server | GitHub's runners |
 
 `maestro-policy` and `maestro-queue` already run on GitHub's runners. `maestro-nightly` runs only on
 its schedule and on dispatches (its job says so in an `if:`).
 
 ## The guard in the workflows
 
-`tier1` and `api` pick their runner from the event payload, which an outside author cannot change:
+`build`, `tier1` and `api` pick their runner from the event payload, which an outside author cannot change:
 
 ```
 github.event_name != 'pull_request'
@@ -46,11 +51,11 @@ branch, so a hostile fork can delete the guard. What stops it, in order:
 
 ## Outside pull requests
 
-They are never merged through the queue directly. A maintainer reads the change (its `public` result
-helps) and re-creates it on a branch of this repository as one commit with a
+They are never merged through the queue directly. A maintainer reads the change (a `public` run the
+contributor dispatched in their fork helps) and re-creates it on a branch of this repository as one commit with a
 `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>` line (the contributor's public noreply
 address: the identity check passes and GitHub credits them), then closes the outside pull request with a
-link. That pull request goes through review, QA, `tier1`, `api` and the queue like every other.
+link. That pull request goes through review, QA, `build` and the queue like every other, and full testing on `main` after it.
 
 ## Settings the owner changes (GitHub UI)
 
@@ -79,10 +84,10 @@ After the transfer, before the repository is made public. Names as GitHub shows 
    *Fork pull request workflows in private repositories* leave **Run workflows from fork pull requests**
    unticked.
 7. *Code security → Private vulnerability reporting*: **Enable** (SECURITY.md sends reports there).
-8. *Rules → Rulesets → the `main` ruleset → Require status checks to pass*: keep `tier1`, `api`,
-   `maestro/review`, `maestro/qa`, `maestro-policy`; for `tier1` and `api` open the check's source menu
-   and choose **GitHub Actions**, so nothing else can report them. Do not add `public`. Keep **Require
-   merge queue** as it is. Save.
+8. *Rules → Rulesets → the `main` ruleset → Require status checks to pass*: `build`,
+   `maestro/review`, `maestro/qa`, `maestro-policy` (FAST-MAIN-2; `tier1` and `api` no longer); for
+   `build` open the check's source menu and choose **GitHub Actions**, so nothing else can report it.
+   Do not add `public`. Keep **Require merge queue** as it is. Save.
 
 **ciod and the hook (workstream A, Maestro; listed so the change is complete)**
 9. ciod registers atlas's JIT runners in `atlas-ci` (today every runner goes to the Default group,
@@ -96,7 +101,7 @@ After the transfer, before the repository is made public. Names as GitHub shows 
 ## Risks
 
 1. **Order of the switch.** A public repository's jobs get no runner from a group without **Allow
-   public repositories**: every `tier1` and `api` would wait, and ciod would keep booting servers for
+   public repositories**: every `build`, `tier1` and `api` would wait, and ciod would keep booting servers for
    jobs that never start. Steps 4 and 9 come before the repository is made public; check on the
    sandbox pair first.
 2. **Approving a fork's run is a security decision.** An approved run executes that branch's workflow
@@ -108,6 +113,6 @@ After the transfer, before the repository is made public. Names as GitHub shows 
    artifacts, runner names). Workflows keep printing no local paths, hosts or addresses.
 5. **Adoption is manual work** for each outside pull request; fine while they are rare.
 6. **`public` is a subset of `tier1` and `api`** (no performance tests, no coverage gates), so a change
-   can pass it and fail `tier1`; the adopted pull request runs the full checks.
+   can pass it and fail `tier1`; the adopted pull request's full testing on `main` runs the full checks.
 7. **Concurrency limits** of the organization's plan can queue `public` behind other jobs on GitHub's
    runners; it never delays the required checks.

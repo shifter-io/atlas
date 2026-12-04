@@ -1,23 +1,12 @@
-# The API's Tier 1 (api/), on every ready pull request, every merge-queue test and on
-# owner dispatches, and as full testing after the merge (FAST-MAIN-1: called by
-# full-testing.yml on every push to main and nightly, where its check runs are
-# `api / api-changes` and `api / api`): gofmt, go vet and the Go tests, database tests
-# included. Until the required checks move to build.yml's `build`, pull requests and the
-# queue still run it too.
-# `api` is a required check of the merge queue (CI-GATE-1), so it reports on every
-# pull request and queue test: a first job, `api-changes`, on GitHub's runner (seconds,
-# no CI server), compares a pull request's head with its base branch and decides whether
-# the change touches api/, the framework's SQL (src/atlas/**/*.sql, the schema the
-# database tests load), the configuration its tests read (configs/browser-pulse*.toml,
-# configs/pricing/, formulas/*.json) or a CI file (.github/, scripts/ci/), by
-# scripts/ci/affected.py areas (CI-SPLIT-1). When it does not, `api` ends green in seconds
-# on GitHub's runner, without the server or the database; when it does, `api` runs the
-# build and tests below, the Go tests of the packages the change can affect
-# (affected.py go: a changed package and every package importing it; all of them, and
-# the measurement tests below, whenever internal/build or internal/server is among them).
-# The merge queue, the nightly run and dispatches test everything. If `api-changes`
-# fails, `api` fails. The commit-message, identity, secret and privacy checks run for
-# every change in ci.yml's tier1.
+# The API's Tier 1 (api/) as full testing after the merge (FAST-MAIN-1, FAST-MAIN-2):
+# full-testing.yml calls it on every push to main and nightly, where its check runs are
+# `api / api-changes` and `api / api`, and the owner may dispatch it: gofmt, go vet and the
+# Go tests, database tests included. It runs on no pull request and in no merge-queue test:
+# those run only build.yml's `build` (and the Maestro checks). Every run tests everything:
+# its first job, `api-changes`, on GitHub's runner, says so for every event but a pull
+# request (the pull-request scope by scripts/ci/affected.py areas and go packages, CI-SPLIT-1,
+# only matters for a pull request event, which no longer reaches it). If `api-changes` fails,
+# `api` fails. The commit-message, identity, secret and privacy checks run in ci.yml's tier1.
 #
 # The build and tests run on one fresh one-job CI-SelfHosted server per run, labelled
 # ci-32cpu, with all their work in parallel there (CI-SPEED-2): gofmt, go vet and the Go
@@ -44,27 +33,22 @@
 # go mod tidy that must leave go.mod and go.sum unchanged. Go, the Go build cache and the module cache live under
 # $CI_CACHE_DIR/<repository name>/, beside tier1's tools (both fill the same
 # PostgreSQL folder, each by an atomic rename); the checkout is cleaned each run. A job-started hook on the servers refuses
-# every job except the owner's pull requests from this repository's own branches,
-# merge-queue tests, schedules on main and owner dispatches. Draft pull requests run
-# nothing until they are marked ready; a change whose only API files are Markdown
-# outside api/fixtures/ and no framework SQL skips the build and tests.
+# every job but the maintainers' own (PUBLIC-CI-1: pushes to main, schedules on main, owner
+# dispatches, and the owner's pull requests and queue tests for build.yml); the guard steps
+# below stay for that.
 name: api
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  merge_group:
-    types: [checks_requested]
   # Full testing (full-testing.yml): pushes to main and the nightly run, which also runs the
-  # race run and the Go dependency audit (not merge gates).
+  # race run and the Go dependency audit (they gate no merge).
   workflow_call:
   workflow_dispatch:
 
-# Its own group: ci.yml's `ci-` group would cancel tier1 in the same repository.
-# One group per queue entry (its merge commit), never cancelled.
+# Its own group: a shared one with ci.yml would hold tier1 and api back to back. Never
+# cancelled: full-testing.yml runs one round at a time.
 concurrency:
-  group: api-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: api-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

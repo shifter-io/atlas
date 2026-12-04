@@ -69,9 +69,11 @@ def test_full_testing_runs_tier1_api_and_public_on_main_one_round_at_a_time():
         assert set(job) == {"uses"}, "never skipped: no if, no filter"
     for name in CALLED:
         called = _load(name)[True]
-        assert "workflow_call" in called, name
-        # The nightly runs only as full testing, so it is not run twice.
-        assert "schedule" not in called, name
+        # FAST-MAIN-2: full testing and dispatches only. No pull request and no queue test: those
+        # run build.yml alone. The nightly runs only as full testing, so it is not run twice.
+        assert set(called) == {"workflow_call", "workflow_dispatch"}, name
+        # A newer main never cuts a running round short (Rule 4).
+        assert _load(name)["concurrency"]["cancel-in-progress"] is False, name
 
 
 def test_every_full_testing_test_job_names_its_suspects_on_a_failed_push():

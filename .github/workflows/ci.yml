@@ -1,13 +1,10 @@
-# The framework's Tier 1 (CAMP-1 PLAN §17), on every ready pull request, every
-# merge-queue test and on owner dispatches, and as full testing after the merge
-# (FAST-MAIN-1: called by full-testing.yml on every push to main and nightly, where its
-# check run is `ci / tier1`). Until the required checks move to build.yml's `build`,
-# pull requests and the queue still run it too. The merge queue, dispatches and full
-# testing run every test;
-# a pull request runs the test files its change can affect (CI-SPLIT-1,
-# scripts/ci/affected.py: every test unless the change is only in test files or in
-# modules few tests import), with the build, lint and coverage checks over the whole
-# change. A queue test compares its merge commit with the queue's base.
+# The framework's Tier 1 (CAMP-1 PLAN §17) as full testing after the merge (FAST-MAIN-1,
+# FAST-MAIN-2): full-testing.yml calls it on every push to main and nightly, where its check
+# run is `ci / tier1`, and the owner may dispatch it. It runs on no pull request and in no
+# merge-queue test: those run only build.yml's `build` (and the Maestro checks). Every run
+# tests everything, with the build, lint and coverage checks (coverage of every line changed
+# since `last-known-good`). The pull-request scope steps below (CI-SPLIT-1,
+# scripts/ci/affected.py) only matter for a pull request event, which no longer reaches it.
 #
 # Runs on one fresh one-job CI-SelfHosted server per run, labelled ci-32cpu, with all
 # its work in parallel there: the build and lint checks in the background (nice 19) and
@@ -16,29 +13,20 @@
 # step's time to the job summary and the ci-timing artifact (90 days, with the junit
 # scripts/ci/durations.py reads), and fails the job when a test takes 90 s or more or the step over 240 s (CI-TIME-1). Pinned tools (uv, CPython, PostgreSQL), the uv cache and the
 # virtualenv persist under $CI_CACHE_DIR/atlas/; the checkout is cleaned each
-# run. A job-started hook on the servers refuses every job except the owner's pull
-# requests from this repository's own branches, merge-queue tests and owner dispatches.
-# Draft pull requests run nothing until they are marked ready. A pull request only
-# to docs/ (except docs/onboarding.html, docs/api-web-map.md and docs/api-web-map-gaps.json,
-# which tests read), LICENSE, Markdown outside
-# src/, tests/, scripts/ and configs/ (where Markdown can be a golden) or to the API's
-# Markdown outside api/fixtures/ runs only the privacy, commit-message, commit-identity
-# and secret checks (affected.py areas). A change to the API's other files runs the
-# tests that read api/ files (its SQL, fixtures and Go sources).
+# run. A job-started hook on the servers refuses every job but the maintainers' own
+# (PUBLIC-CI-1: pushes to main, schedules on main, owner dispatches, and the owner's pull
+# requests and queue tests for build.yml); the guard steps below stay for that.
 name: ci
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  merge_group:
-    types: [checks_requested]
+  # Full testing (full-testing.yml): pushes to main and the nightly run.
   workflow_call:
   workflow_dispatch:
 
 concurrency:
-  # One group per queue entry (its merge commit), never cancelled.
-  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Never cancelled: full-testing.yml runs one round at a time.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
