@@ -41,10 +41,13 @@ def beat(database, at, *providers):
         )
 
 
-async def ticks(db, hearing, start, end):
-    """The offline job's ticks from `start` to `end`, 15 s apart; their results."""
+async def ticks(database, db, hearing, start, end, beating=()):
+    """The offline job's ticks from `start` to `end`, 15 s apart, the `beating` providers'
+    nodes sending a heartbeat just before each; their results."""
     results, now = [], start
     while now <= end:
+        if beating:
+            beat(database, now, *beating)
         results.append(await nodework.mark_offline(db, now, hearing))
         now += TICK
     return results
@@ -62,7 +65,7 @@ def test_a_gap_in_the_ticks_moves_the_moment_the_server_heard_again():
     assert hearing.tick(T + TICK) == T
     assert hearing.tick(T + 2 * TICK) == T
     assert hearing.tick(T + 2 * TICK + TICK_GAP) == T  # exactly the gap: still hearing
-    late = T + 3 * TICK + TICK_GAP + timedelta(seconds=1)
+    late = T + 2 * TICK + 2 * TICK_GAP + timedelta(seconds=1)
     assert hearing.tick(late) == late and hearing.last_tick == late
 
 
@@ -84,15 +87,17 @@ async def test_every_node_silent_through_a_server_restart_writes_no_incident(dat
     ids = fleet(database, "cheap", "alpha", "beta")
     hearing = Hearing(since=T - timedelta(hours=1))
     beat(database, T, "cheap", "alpha", "beta")
-    assert (await ticks(db, hearing, T, T + 2 * TICK))[-1] == {"offline": [], "retired": []}
+    assert (await ticks(database, db, hearing, T, T + 2 * TICK))[-1] == {
+        "offline": [],
+        "retired": [],
+    }
     # The server is down from T+40s to T+3m: no tick, no heartbeat received.
     back = T + timedelta(minutes=3)
     first = await nodework.mark_offline(db, back, hearing)
     assert hearing.since == back and first["skipped"].startswith("hearing nodes again since")
     assert status(database) == dict.fromkeys(ids, "online")
     # Two nodes come back; proxy-cheap's node does not.
-    beat(database, back + timedelta(seconds=10), "alpha", "beta")
-    results = await ticks(db, hearing, back + TICK, back + 5 * TICK)
+    results = await ticks(database, db, hearing, back + TICK, back + 5 * TICK, ("alpha", "beta"))
     assert [r.get("skipped") is not None for r in results] == [True] * 3 + [False] * 2
     assert results[3] == {
         "offline": [ids["cheap"]],
@@ -113,7 +118,7 @@ async def test_every_node_silent_at_once_while_the_server_runs_writes_no_inciden
     beat(database, T, "cheap")
     beat(database, T + timedelta(seconds=5), "alpha")
     beat(database, T + timedelta(seconds=20), "beta")
-    results = await ticks(db, hearing, T, T + timedelta(minutes=3))
+    results = await ticks(database, db, hearing, T, T + timedelta(minutes=3))
     gone = sorted(i for r in results for i in r["offline"])
     ours = sorted(i for r in results for i in r.get("our_side", []))
     assert gone == ours == sorted(ids.values())
@@ -125,17 +130,11 @@ async def test_one_node_silent_while_the_others_report_still_writes_its_event(da
     ids = fleet(database, "cheap", "alpha", "beta")
     hearing = Hearing(since=T - timedelta(hours=1))
     beat(database, T, "cheap", "alpha", "beta")
-    now = T
-    while now <= T + timedelta(minutes=3):
-        beat(database, now, "alpha", "beta")
-        result = await nodework.mark_offline(db, now, hearing)
-        if result["offline"]:
-            assert result == {"offline": [ids["cheap"]], "retired": []}
-        now += TICK
+    results = await ticks(database, db, hearing, T, T + timedelta(minutes=3), ("alpha", "beta"))
+    assert [r for r in results if r["offline"]] == [{"offline": [ids["cheap"]], "retired": []}]
     assert status(database) == {"cheap": "offline", "alpha": "online", "beta": "online"}
     assert query(database, "SELECT kind,signal FROM test_events") == [("node_offline", -1)]
-    stamped = "SELECT at FROM test_events"
-    assert query(database, stamped) == [(T + LIMIT,)]
+    assert query(database, "SELECT at FROM test_events") == [(T + LIMIT,)]
 
 
 async def test_the_job_hears_from_the_process_start(database, db):
