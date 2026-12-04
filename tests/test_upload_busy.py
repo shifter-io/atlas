@@ -35,7 +35,7 @@ async def upload(database, db, client, tmp_path):
 
 async def busy(reply):
     assert reply.status == 503, await reply.text()
-    assert reply.headers["Retry-After"] == str(api.RETRY_AFTER)
+    assert 22 <= int(reply.headers["Retry-After"]) <= 53  # jittered (UPLOAD-PEAK-2)
     assert (await reply.json())["error"] == "ingest_busy"
 
 

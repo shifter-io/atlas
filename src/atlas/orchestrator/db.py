@@ -145,6 +145,14 @@ DEFAULTS: dict[str, Any] = {
     # with Retry-After before its body is read (INGEST-HANG-1). The healthy peak of 25 Nov 2026
     # was a few hundred (380 answered in one second); 26 Nov's blocked imports left 16,000.
     "results.ingest_concurrency": 2000,
+    # UPLOAD-PEAK-2 (orchestrator/admission.py): imports of one network run one after the other
+    # under its lock, so at most this many of a network's are on the import threads at once; the
+    # others wait in the event loop, without a thread or a session, at most
+    # ingest_admission_seconds, then 503 ingest_busy. Networks never wait for each other. None
+    # (the default, the behaviour before) admits every upload at once; 2 is the value staging
+    # measures and production takes after that gate.
+    "results.ingest_per_network": None,
+    "results.ingest_admission_seconds": 20,
     # The major alert results_stalled when no upload got a 2xx for this long while nodes upload
     # (orchestrator/results_watch.py, INGEST-HANG-2).
     "results.stalled_alert_minutes": 5,
@@ -238,6 +246,7 @@ class Database:
 
     def __init__(self, credentials_file: str, *, size: int = 8) -> None:
         self.credentials_file = str(credentials_file)
+        self.size = size
         self._credentials = connect_options(credentials_file)
         self._idle: list[psycopg.AsyncConnection] = []
         self._slots = asyncio.Semaphore(size)
