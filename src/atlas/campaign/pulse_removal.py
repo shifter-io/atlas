@@ -33,7 +33,11 @@ hour ended AFTER_HOUR ago), read with one query per ledger. One still alive stay
 whose query fails (after the reconnect retries) is kept up whole, `alive: <error>`, and logged
 once: no proof of idleness, no removal. This holds for every recorded droplet, a given-up one
 (GIVEN_UP, the ledger mark) too, and one whose ledger is not named for an hour stays (its hour is
-unknown).
+unknown). With no database (unreachable in production) only the hour's end counts, and a kept
+droplet's reason says so: NO_DATABASE.
+
+DEAD-RUN-SWEEP-4 (#1517): a run stuck active (pulse_alive.STUCK_AFTER) keeps no droplet; a
+droplet's entry lists its node's stuck runs as `stuck`.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ LEDGER_HOURS = 48  # the newest hour ledgers searched for a leftover's record
 # A record in one of these, or with the guard's ledger mark (its assignment failed), ended its
 # droplet's work: a young droplet it holds is a leftover too.
 GIVEN_UP = frozenset({"destroy_refused", "destroy_failed", "boot_failed", "start_failed"})
+NO_DATABASE = "alive: hour-ended rule only, no database"  # kept: no node could be read
 LOG = logging.getLogger(__name__)
 
 
@@ -189,17 +194,19 @@ async def _adopt_ledgers(root: Path, cloud, exclude: set[str]) -> None:
 
 
 async def _idle_only(watch: Watch, hour_root: Path, names: list[str], clock):
-    """The ledger's named droplets that may go (pulse_alive.split), and each other's reason:
-    `alive`, or the whole ledger `alive: <error>` when its liveness could not be read."""
+    """The ledger's named droplets that may go (pulse_alive.split), each other's reason (`alive`,
+    `NO_DATABASE` when only the hour's end could be read, or the whole ledger `alive: <error>`
+    when its liveness could not be read), and the stuck runs (pulse_alive.split)."""
     try:
-        may_go, alive = await reconnecting(clock, pulse_alive.split, watch, hour_root, names)
+        found = await reconnecting(clock, pulse_alive.split, watch, hour_root, names)
     except Exception as error:  # boundary: no proof of idleness, nothing of it goes
         kind = type(error).__name__
         LOG.warning("pulse ledger %s kept up: liveness not read (%s)", hour_root.name, kind)
-        return [], dict.fromkeys(names, f"alive: {kind}")
+        return [], dict.fromkeys(names, f"alive: {kind}"), {}
+    may_go, alive, stuck = found
     if alive:
         LOG.info("pulse ledger %s: still alive, left up: %s", hour_root.name, ", ".join(alive))
-    return may_go, dict.fromkeys(alive, "alive")
+    return may_go, dict.fromkeys(alive, "alive" if watch.db is not None else NO_DATABASE), stuck
 
 
 async def remove_leftovers(root: Path, old: list, cloud, clock, watch: Watch) -> list[dict]:
@@ -217,16 +224,18 @@ async def remove_leftovers(root: Path, old: list, cloud, clock, watch: Watch) ->
         if droplet.id in ledgers:
             hour_root, name, _ = ledgers[droplet.id]
             by_root.setdefault(hour_root, {})[name] = droplet.id
-    reasons = {}
+    reasons, stuck = {}, {}
     for hour_root, names in sorted(by_root.items()):
-        may_go, kept = await _idle_only(watch, hour_root, sorted(names), clock)
+        may_go, kept, runs = await _idle_only(watch, hour_root, sorted(names), clock)
         removed = await retire_many(hour_root, may_go, cloud, clock)
         for name, reason in (kept | removed).items():
             reasons[names[name]] = reason
+        stuck |= {names[name]: list(of) for name, of in runs.items()}
     return [
         {"name": d.name, "id": d.id, "created_at": d.created_at.isoformat()}
         | {"removed": d.id in reasons and not reasons[d.id]}
         | {"reason": reasons[d.id] if d.id in reasons else "in no hour ledger"}
+        | ({"stuck": stuck[d.id]} if d.id in stuck else {})
         for d in sorted(old, key=lambda d: d.name)
     ]
 
