@@ -1,6 +1,9 @@
 # PUBLIC-CI-1: the tests on GitHub's own runners, for every ready pull request (a fork's too),
-# nightly on main and on dispatches. Never our CI servers: a pull request from a fork runs here
-# only (ci.yml's tier1 and api.yml's api use the CI servers for the maintainers' own branches).
+# on dispatches, and as full testing after the merge (FAST-MAIN-1: called by full-testing.yml on
+# every push to main and nightly, where its check runs are `public / public-checks`,
+# `public / public-python (1/6)` to `(6/6)`, `public / public-go` and `public / public`). Never
+# our CI servers: a pull request from a fork runs here only (ci.yml's tier1 and api.yml's api use
+# the CI servers for the maintainers' own branches).
 # Not a required check: for the maintainers' pull requests tier1 and api test more; this run is
 # the result an outside contributor sees, and its nightly run on main keeps it working.
 #
@@ -14,15 +17,15 @@
 # CI-time budgets stay in tier1 (they need the whole run, and are tuned for the CI servers).
 # On a pull request, public-python and public-go test only when the change can touch their
 # area, as tier1 and api decide it (scripts/ci/affected.py areas, CI-SPLIT-1); otherwise they
-# end green after their first steps. The nightly run and dispatches test everything.
+# end green after their first steps. Full testing and dispatches test everything.
 # The pins are ci.yml's and api.yml's (tests/test_ci_public.py keeps them equal).
 name: public
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  schedule:
-    - cron: '45 2 * * *'
+  # Full testing (full-testing.yml): pushes to main and the nightly run.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -89,6 +92,11 @@ jobs:
           uv run --no-editable ruff check src tests scripts
           uv run --no-editable ruff format --check src tests scripts
           uv build --out-dir "$RUNNER_TEMP/dist"
+      - name: Suspects of a failed full-testing round (the commits of its push)
+        if: failure() && github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci/suspects.sh "$BEFORE"
 
   python:
     name: public-python (${{ matrix.shard }}/6)
@@ -158,6 +166,11 @@ jobs:
           if grep -qE 'Set (PG_TEST_ADMIN_FILE|GITLEAKS)' "$log"; then
             echo "database or secret scan tests were skipped"; exit 1
           fi
+      - name: Suspects of a failed full-testing round (the commits of its push)
+        if: failure() && github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci/suspects.sh "$BEFORE"
 
   go:
     name: public-go
@@ -221,6 +234,12 @@ jobs:
       - name: go test (database), without the performance tests
         if: env.SKIP != 'true'
         run: go test -count=1 -p "$(nproc)" -skip "$GO_PERF_TESTS" ./...
+      - name: Suspects of a failed full-testing round (the commits of its push)
+        working-directory: .
+        if: failure() && github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci/suspects.sh "$BEFORE"
 
   public:
     name: public

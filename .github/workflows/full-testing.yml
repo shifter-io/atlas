@@ -1,0 +1,38 @@
+# FAST-MAIN-1: full testing, after the merge (Maestro's docs/ci-split.md, Rules 3 and 4). Every
+# push to main, the nightly run and owner dispatches run tier1 (ci.yml), api (api.yml) and the
+# public jobs (public.yml), all on the same main commit, as reusable workflows: GitHub names their
+# check runs `<job here> / <job there>`, such as `ci / tier1` or `public / public-python (1/6)`.
+# Those names are the post-merge list: a listed job that fails on a main commit gets the pull
+# request that made it reverted (on a failure each job names the commits of its push as
+# `suspects:`), and the newest commit where all of them passed becomes `last-known-good`, the
+# branch releases and production deploys come from. Never a required check, never on the merge
+# queue (its only CI run is build.yml's `build`).
+#
+# One round at a time on the newest main: one concurrency group for the whole workflow, never
+# cancelled once running; a newer push replaces a round still waiting (shown as cancelled, which
+# is no failure). The CI servers' job-started hook allows pushes to main (the merge queue's and
+# the owner's), schedules on main and owner dispatches.
+name: full-testing
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # api's race run and Go module check run on this one too (their steps check the event).
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: full-testing-atlas
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  api:
+    uses: ./.github/workflows/api.yml
+  public:
+    uses: ./.github/workflows/public.yml

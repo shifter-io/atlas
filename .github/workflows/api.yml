@@ -1,6 +1,9 @@
-# The API's Tier 1 (api/), on every ready pull request, every merge-queue test,
-# nightly and on owner dispatches: gofmt, go vet and the Go tests, database tests
-# included. main only ever gets what the queue tested, so pushes to main run nothing.
+# The API's Tier 1 (api/), on every ready pull request, every merge-queue test and on
+# owner dispatches, and as full testing after the merge (FAST-MAIN-1: called by
+# full-testing.yml on every push to main and nightly, where its check runs are
+# `api / api-changes` and `api / api`): gofmt, go vet and the Go tests, database tests
+# included. Until the required checks move to build.yml's `build`, pull requests and the
+# queue still run it too.
 # `api` is a required check of the merge queue (CI-GATE-1), so it reports on every
 # pull request and queue test: a first job, `api-changes`, on GitHub's runner (seconds,
 # no CI server), compares a pull request's head with its base branch and decides whether
@@ -52,9 +55,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
-  schedule:
-    # The race run and the Go dependency audit (not merge gates).
-    - cron: '30 1 * * *'
+  # Full testing (full-testing.yml): pushes to main and the nightly run, which also runs the
+  # race run and the Go dependency audit (not merge gates).
+  workflow_call:
   workflow_dispatch:
 
 # Its own group: ci.yml's `ci-` group would cancel tier1 in the same repository.
@@ -383,6 +386,12 @@ jobs:
         # vulnerability scan runs in the tests step, on every run.
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: go mod tidy && git diff --exit-code go.mod go.sum
+      - name: Suspects of a failed full-testing round (the commits of its push)
+        if: failure() && github.event_name == 'push'
+        working-directory: .
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci/suspects.sh "$BEFORE"
       - name: Stop PostgreSQL
         if: always() && env.PG_BIN != ''
         working-directory: .

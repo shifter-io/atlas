@@ -31,7 +31,8 @@ PUBLIC = _load("public.yml")
 
 def test_it_runs_for_every_pull_request_on_githubs_runners_only():
     on = PUBLIC[True]  # PyYAML reads the `on:` key as True.
-    assert set(on) == {"pull_request", "schedule", "workflow_dispatch"}
+    # Pushes to main and the nightly run call it from full-testing.yml (FAST-MAIN-1).
+    assert set(on) == {"pull_request", "workflow_call", "workflow_dispatch"}
     assert "paths" not in on["pull_request"]
     assert PUBLIC["permissions"] == {"contents": "read"}
     for job in PUBLIC["jobs"].values():

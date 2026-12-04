@@ -249,6 +249,8 @@ def test_coverage_runs_tier1s_floor_on_the_report(repo, monkeypatch):
 
     def fake(script, cwd, env):
         seen.append(script)
+        # tier1's step compares with COV_BASE (FAST-MAIN-1): the change's own base here.
+        assert env["COV_BASE"] == env["BASE"] == "main"
         Path(env["EV"], "coverage.xml").write_text("coverage", encoding="utf-8")
         return 0, ""
 

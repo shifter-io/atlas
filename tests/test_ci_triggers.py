@@ -27,9 +27,20 @@ RUNNER = f'({OWN}) && \'["self-hosted", "ci-32cpu"]\' || \'"ubuntu-latest"\''
 NIGHTLY = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
 SHA = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 # The only events a workflow with a CI-server job may have: the maintainers' own (a pull request
-# behind the guard above, the queue, a schedule or push on the default branch, a dispatch). Every
+# behind the guard above, the queue, a schedule or push on the default branch, a dispatch), and a
+# call from another workflow (full-testing.yml), which runs under its caller's event. Every
 # other event an outsider can start (an issue, a comment, a review, a fork, a release, a label).
-SELF_HOSTED_TRIGGERS = {"pull_request", "merge_group", "schedule", "workflow_dispatch", "push"}
+SELF_HOSTED_TRIGGERS = {
+    "pull_request",
+    "merge_group",
+    "schedule",
+    "workflow_dispatch",
+    "push",
+    "workflow_call",
+}
+# A workflow another one can call may run under a pull request event: its CI-server jobs are
+# guarded.
+GUARDED_TRIGGERS = {"pull_request", "workflow_call"}
 
 
 def _load(path: Path) -> dict:
@@ -47,6 +58,11 @@ def _triggers(flow: dict) -> set[str]:
 
 
 def _self_hosted(job: dict) -> bool:
+    """A job on the CI server, or a call of this repository's workflow that has one."""
+    called = job.get("uses", "")
+    if called.startswith("./.github/workflows/"):
+        flow = _load(WORKFLOWS.parent.parent / called)
+        return any(_self_hosted(inner) for inner in flow["jobs"].values())
     return "self-hosted" in str(job.get("runs-on"))
 
 
@@ -105,7 +121,8 @@ def test_every_self_hosted_job_of_a_pull_request_workflow_is_guarded_and_fails_c
     guarded = []
     for name, flow in _flows():
         for job_id, job in flow["jobs"].items():
-            if not _self_hosted(job) or "pull_request" not in _triggers(flow):
+            on_server = "self-hosted" in str(job.get("runs-on"))
+            if not on_server or not _triggers(flow) & GUARDED_TRIGGERS:
                 continue
             guarded.append(f"{name}:{job_id}")
             # GitHub's runner for anyone else, the CI server only when OWN holds.
@@ -116,7 +133,7 @@ def test_every_self_hosted_job_of_a_pull_request_workflow_is_guarded_and_fails_c
             # Never skipped: it fails the check.
             assert subprocess.run(["bash", "-c", guard["run"]], capture_output=True).returncode == 1
             assert "if" not in job or "pull_request.head" not in job["if"], "a skipped check passes"
-    assert guarded == ["api.yml:api", "ci.yml:tier1"]
+    assert guarded == ["api.yml:api", "build.yml:build", "ci.yml:tier1"]
 
 
 def test_the_nightly_ci_server_job_runs_only_on_its_schedule_and_dispatches():
@@ -140,7 +157,7 @@ def test_a_workflow_with_a_ci_server_job_has_only_the_maintainers_triggers():
         if any(_self_hosted(job) for job in flow["jobs"].values()):
             servers.append(name)
         assert not _outside_triggers(flow), f"{name}: {sorted(_outside_triggers(flow))}"
-    assert servers == ["api.yml", "ci.yml", "maestro-nightly.yml"]
+    assert servers == ["api.yml", "build.yml", "ci.yml", "full-testing.yml", "maestro-nightly.yml"]
 
 
 @pytest.mark.parametrize(

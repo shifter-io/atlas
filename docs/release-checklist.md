@@ -5,6 +5,16 @@ every test and still break the website: a redirect loop on one URL form that onl
 requests is enough to take every page down. The check below requests every URL the website
 uses, in the exact forms it uses, before and after each deploy.
 
+## Which commit
+
+Releases and production deploys come from the `last-known-good` branch, never from the newest
+`main`: it is the newest `main` commit where every full-testing job (`full-testing.yml`: lint,
+every test, the coverage gates) passed, and Maestro moves it forward only. Pull requests gate
+only on a build check, so a newer `main` commit may not have passed full testing yet. An
+urgent change whose pull request body carries an `Expedite: <reason>` line may be deployed from
+its own `main` commit before `last-known-good` reaches it, with the architect's approval (the
+owner's for anything public); a full-testing failure on it is fixed forward, never reverted.
+
 ## The site check
 
 `scripts/site-check.sh` requests every URL in `scripts/site-check.urls` (each network from

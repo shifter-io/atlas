@@ -1,6 +1,9 @@
 # The framework's Tier 1 (CAMP-1 PLAN §17), on every ready pull request, every
-# merge-queue test and on owner dispatches. main only ever gets what the queue
-# tested, so pushes to main run nothing. The merge queue and dispatches run every test;
+# merge-queue test and on owner dispatches, and as full testing after the merge
+# (FAST-MAIN-1: called by full-testing.yml on every push to main and nightly, where its
+# check run is `ci / tier1`). Until the required checks move to build.yml's `build`,
+# pull requests and the queue still run it too. The merge queue, dispatches and full
+# testing run every test;
 # a pull request runs the test files its change can affect (CI-SPLIT-1,
 # scripts/ci/affected.py: every test unless the change is only in test files or in
 # modules few tests import), with the build, lint and coverage checks over the whole
@@ -29,6 +32,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -94,8 +98,16 @@ jobs:
           fi
           case "$code" in true|false) ;; *) echo "no test decision for this change"; exit 1 ;; esac
           [ "$code" = true ] || echo "tier1 tests: none (docs only)" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The changed-line coverage gates: a pull request's or queue entry's change; after
+          # the merge (full testing, dispatches), every line since last-known-good, the newest
+          # main commit that passed full testing, or since the parent while it does not exist.
+          cov=$BASE
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group) ;;
+            *) cov=$(git rev-parse -q --verify 'origin/last-known-good^{commit}' || echo HEAD~1) ;;
+          esac
           mkdir -p "$RUNNER_TEMP/ev"
-          printf 'BASE=%s\nCODE=%s\nEV=%s\n' "$BASE" "$code" "$RUNNER_TEMP/ev" | tee -a "$GITHUB_ENV"
+          printf 'BASE=%s\nCOV_BASE=%s\nCODE=%s\nEV=%s\n' "$BASE" "$cov" "$code" "$RUNNER_TEMP/ev" | tee -a "$GITHUB_ENV"
 
       - name: Privacy (no local paths, emails, private keys, tokens or real IPs added)
         # Matched: local paths (/Users, /home/<name>/), e-mail addresses, private keys, tokens,
@@ -409,7 +421,7 @@ jobs:
       - name: Changed lines covered (at least 85%)
         if: env.CODE == 'true'
         run: |
-          uvx --from diff-cover==10.6.0 diff-cover "$EV/coverage.xml" --compare-branch="$BASE" \
+          uvx --from diff-cover==10.6.0 diff-cover "$EV/coverage.xml" --compare-branch="$COV_BASE" \
             --fail-under=85 --json-report "$EV/diff-cover.json"
 
       - name: Critical campaign files (at least 90% of changed lines)
@@ -435,6 +447,12 @@ jobs:
           uv run --no-editable python scripts/ci/coverage_gate.py "$EV/coverage.json" .
           src/atlas/campaign/scope.py
           'src/atlas/campaign/do_api.py:DigitalOcean.request,DigitalOcean.create,DigitalOcean.get,DigitalOcean.list_tag,DigitalOcean.assign_project,DigitalOcean.project_droplet_ids'
+
+      - name: Suspects of a failed full-testing round (the commits of its push)
+        if: failure() && github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: scripts/ci/suspects.sh "$BEFORE"
 
       - name: Stop PostgreSQL
         if: always() && env.PG_BIN != ''
