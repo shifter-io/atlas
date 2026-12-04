@@ -386,6 +386,15 @@ def test_history_of_a_workflows_own_runs(tmp_path):
     assert "--name api-timing" in calls
 
 
+def test_history_fails_when_gh_fails(tmp_path):
+    store, env = fake_gh(tmp_path)
+
+    result = run("timing_history.py", env=env)
+
+    assert result.returncode != 0
+    assert "gh run list failed" in result.stderr
+
+
 WORKFLOWS = CI.parent.parent / ".github" / "workflows"
 
 
@@ -450,12 +459,3 @@ def test_full_testing_calls_the_timed_workflows():
     jobs = yaml.safe_load((WORKFLOWS / "full-testing.yml").read_text())["jobs"]
     called = {job.get("uses") for job in jobs.values()}
     assert {"./.github/workflows/ci.yml", "./.github/workflows/api.yml"} <= called
-
-
-def test_history_fails_when_gh_fails(tmp_path):
-    store, env = fake_gh(tmp_path)
-
-    result = run("timing_history.py", env=env)
-
-    assert result.returncode != 0
-    assert "gh run list failed" in result.stderr
