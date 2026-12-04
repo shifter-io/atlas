@@ -31,7 +31,9 @@ dead-run sweep's own rule (pulse_alive.idle: no run of its hour active, and sile
 hour ended AFTER_HOUR ago), read with one query per ledger. One still alive stays up, reported
 `alive`, and is checked again by the next leftover sweep or the HH:02 dead-run sweep. A ledger
 whose query fails (after the reconnect retries) is kept up whole, `alive: <error>`, and logged
-once: no proof of idleness, no removal.
+once: no proof of idleness, no removal. This holds for every recorded droplet, a given-up one
+(GIVEN_UP, the ledger mark) too, and one whose ledger is not named for an hour stays (its hour is
+unknown).
 """
 
 from __future__ import annotations

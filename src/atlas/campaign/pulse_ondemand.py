@@ -90,8 +90,8 @@ from . import current_wheel, pulse_fleet, pulse_late, pulse_replace, pulse_stall
 from .contracts import PULSE_TAG, with_legacy
 from .current_wheel import CurrentWheel
 from .pulse_alerts import alert, hour_alerts, hour_failed
-from .pulse_fleet import FleetConfig, FleetError, node_name
 from .pulse_alive import Watch, booted_at
+from .pulse_fleet import FleetConfig, FleetError, node_name
 from .pulse_removal import finished, remove_all, remove_leftovers, still_alive
 from .pulse_wait import NOTHING, WAIT_POLL_SECONDS, Deadlines, merge, remove_done, wait_and_remove
 

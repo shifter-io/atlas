@@ -89,6 +89,13 @@ class Sweep:
         return Watch(self.pulse, self.db, self.now, self.booted, self.started)
 
 
+def _report(run: str, removed=(), refused=(), left=(), **extra) -> dict:
+    """What a sweep did to one run: the droplets removed and refused (names), those not
+    verified gone (ids for a daily run, names for a pulse hour), and why it stopped, if so."""
+    lists = {"removed": removed, "refused": refused, "left": left}
+    return {"run": run} | {key: sorted(value) for key, value in lists.items()} | extra
+
+
 def _known_clean(root: Path) -> bool:
     """The run's own end (`daily.json`) or its last sweep found none of its workers up (nor
     left any up as alive)."""
