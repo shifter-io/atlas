@@ -192,6 +192,15 @@ def no_chrome_stable_fetch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_upload_spread(monkeypatch):
+    """No node upload waits its random hour-boundary spread (node_upload.spread_delay, up to
+    20 s) unless the test sets it: a test run near an hour boundary takes no longer."""
+    from atlas import node_upload
+
+    monkeypatch.setattr(node_upload, "SPREAD_SECONDS", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def store_in_threads(monkeypatch):
     """The parallel store's connections are threads of the test's own process (P = 1) unless a
     test asks for processes (storage_parallel's tests do): a test's monkeypatched storage
