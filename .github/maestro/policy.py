@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The `maestro-policy` CI check: PR size, privacy and AI attribution. Standard library and git only.
+"""The `maestro-policy` CI check: PR size, privacy, AI attribution and the Expedite line. Standard library and git only.
 
-  maestro-policy --base <ref> --head <ref> [--pr-body-file FILE] [--issues-repo OWNER/REPO]
+  maestro-policy --base <ref> --head <ref> [--pr-body-file FILE] [--issues-repo OWNER/REPO] [--head-branch NAME]
 
 Size counts changed lines (added + deleted) of production files between the merge base and head. Tests, docs,
 lockfiles and fuzz harnesses don't count; nor do unit-test module folders (`*_tests/` below `src/`). Files the
@@ -13,8 +13,12 @@ Warning above 400, failure above 800 unless the PR body has a `Size-exception:` 
 grants this count: its number, written `<N> lines` (e.g. `Size-exception: owner Question 54, 1,036 lines`), is this
 counter's added plus deleted lines, and the PR fails above it. A line with no such number fails too.
 Privacy scans added lines for absolute home paths, private keys and tokens.
+An `Expedite: <reason>` line in the PR body (an urgent change, RULES.md Quality) needs a reason.
 Attribution scans commit messages and the PR body. With --issues-repo (the project's task issues live in another repo;
-an empty value turns it off) the PR body's first line must be `Closes OWNER/REPO#<n>`. Exit 1 on any failure.
+an empty value turns it off) the PR body's first line must be `Closes OWNER/REPO#<n>`, or, for maestro-postmerge's
+revert of a PR that closed no issue, `Reverts <full sha>: ` of a commit on the base, on the same-repo head branch
+(--head-branch) `revert-<n>-...` that `gh pr revert` makes (a name convention, not proof the diff is that revert);
+never on the first line alone. Exit 1 on any failure.
 """
 import argparse
 import fnmatch
@@ -25,6 +29,8 @@ import sys
 
 WARN, HARD = 400, 800
 EXCEPTION = re.compile(r"^Size-exception:(.*)$", re.M)
+EXPEDITE = re.compile(r"^Expedite:(.*)$", re.M)  # an urgent change (RULES.md Quality); maestro-postmerge reads it
+REVERTS, REVERT_BRANCH = re.compile(r"Reverts ([0-9a-f]{40}): "), re.compile(r"revert-\d+-")  # maestro-postmerge's
 GRANTED = re.compile(r"\b(\d{1,3}(?:,\d{3})+|\d+)\s+lines?\b")
 NOT_PRODUCTION = ("*.md", "*.rst", "*.txt", "docs/*", "*/docs/*", "test/*", "tests/*", "*/test/*", "*/tests/*",
                   "test_*", "*/test_*", "*_test.*", "*.test.*", "*.spec.*", "tests.rs", "*/tests.rs", "*_tests.rs",
@@ -147,15 +153,20 @@ def attribution(text):
     return any(rx.search(text) for rx in ATTRIBUTION)
 
 
-def closes_line(body, issues):
-    """An error when the body's first non-empty line is not `Closes <issues>#<n>` (or Fixes / Resolves), else None."""
+def closes_line(body, issues, branch="", on_base=lambda sha: False):
+    """An error when the body's first non-empty line is not `Closes <issues>#<n>` (or Fixes / Resolves), else None.
+    A revert by maestro-postmerge of a PR that closed no issue passes too: `Reverts <full sha>: ` of a commit `on_base`
+    finds, on its `revert-<n>-...` branch."""
     first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
     if re.match(r"(?:closes|fixes|resolves)\s+%s#\d+\b" % re.escape(issues), first, re.I):
+        return None
+    reverts = REVERTS.match(first)
+    if reverts and REVERT_BRANCH.match(branch or "") and on_base(reverts.group(1)):
         return None
     return "closes: the PR body must start with `Closes %s#<issue>` (a bare #<n> closes nothing here)" % issues
 
 
-def check(base, head, body, issues=None):
+def check(base, head, body, issues=None, branch=""):
     merge_base = git("merge-base", base, head).strip()
     errors, notes = [], []
     numstat = git("diff", "--numstat", "--no-renames", merge_base, head)
@@ -172,8 +183,14 @@ def check(base, head, body, issues=None):
         errors.append("attribution: a commit message carries AI attribution")
     if attribution(body):
         errors.append("attribution: the PR body carries AI attribution")
-    if issues and closes_line(body, issues):
-        errors.append(closes_line(body, issues))
+    for reason in [r.strip() for r in EXPEDITE.findall(body)]:
+        notes += ["expedite: " + reason] if reason else []
+        errors += [] if reason else ["expedite: the `Expedite:` line needs a reason (`Expedite: <why it can't wait>`)"]
+    def on_base(sha):
+        ancestor = ["git", "merge-base", "--is-ancestor", sha, merge_base]
+        return subprocess.run(ancestor, capture_output=True).returncode == 0
+    closes = closes_line(body, issues, branch, on_base) if issues else None
+    errors += [closes] if closes else []
     return errors, notes
 
 
@@ -183,9 +200,10 @@ def main(argv=None):
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--pr-body-file")
     ap.add_argument("--issues-repo", default="")
+    ap.add_argument("--head-branch", default="", help="the PR's head branch when it is in this repo (not a fork)")
     a = ap.parse_args(argv)
     body = open(a.pr_body_file).read() if a.pr_body_file else ""
-    errors, notes = check(a.base, a.head, body, a.issues_repo.strip())
+    errors, notes = check(a.base, a.head, body, a.issues_repo.strip(), a.head_branch.strip())
     report = "\n".join(notes + ["FAIL " + e for e in errors] + ["ok" if not errors else ""]).strip()
     print(report)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
