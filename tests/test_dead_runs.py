@@ -17,7 +17,7 @@ from daily_cases import Borrowed
 from orchestrator_cases import prepare, query, set_setting
 from pulse_fleet_cases import DEV, make_root, world
 
-from atlas.campaign import launch, pulse_fleet
+from atlas.campaign import launch, pulse_alive, pulse_fleet
 from atlas.campaign.contracts import (
     PULSE_TAG,
     WORKER_TAG,
@@ -390,7 +390,7 @@ async def test_a_node_never_registered_goes_when_created_long_ago_one_not_known_
     node_is(database, "lon1", runs="done")
     (report,) = await swept(tmp_path, fake, RESET + 75 * MIN, None, db)
     assert len(deleted(fake)) == 3 and unknown[0] in deleted(fake) and "alive" not in report
-    assert dead_runs._keys(tmp_path / "nowhere", nodes, list(nodes)) == {}  # no fleet: none known
+    assert pulse_alive.keys(tmp_path / "nowhere", nodes, list(nodes)) == {}  # no fleet: none known
     stray = tmp_path / "pulse" / "hours" / "notTanhour"
     pulse_fleet.save_nodes(stray, pulse_fleet.load_nodes(tmp_path / "hours" / "x"))
     (stray / RUN_LOCK).touch()

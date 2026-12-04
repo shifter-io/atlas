@@ -29,7 +29,10 @@ a younger one an earlier hour's ledger records (that hour's job ended by STORE_B
 killed it before its removal: on 2026-11-25 seven such droplets held the 21:00 hour at the cap),
 or one whose record gave it up in any ledger (its assignment, removal, boot or start failed;
 pulse_removal.finished, PULSE-TEARDOWN-1): a reset or one stuck droplet never blocks the next
-hour. The leftovers still up count only toward the account's room (daily.pulses.check_cap).
+hour. A recorded leftover goes only once idle (DEAD-RUN-SWEEP-3, pulse_alive: no run of its hour
+active, silent 10 minutes counted from the manager's boot too, or its hour ended 15 minutes
+ago); one still alive stays up, `alive` in the alert's data, never alerted alone. The leftovers
+still up count only toward the account's room (daily.pulses.check_cap).
 The hour holds its ledger's `RUN_LOCK` (daily.runner) while it runs, so after a reset the
 orchestrator's dead-run sweep removes its droplets at once (daily.dead_runs, DEAD-RUN-SWEEP-1).
 
@@ -87,8 +90,9 @@ from . import current_wheel, pulse_fleet, pulse_late, pulse_replace, pulse_stall
 from .contracts import PULSE_TAG, with_legacy
 from .current_wheel import CurrentWheel
 from .pulse_alerts import alert, hour_alerts, hour_failed
+from .pulse_alive import Watch, booted_at
 from .pulse_fleet import FleetConfig, FleetError, node_name
-from .pulse_removal import finished, remove_all, remove_leftovers
+from .pulse_removal import finished, remove_all, remove_leftovers, still_alive
 from .pulse_wait import NOTHING, WAIT_POLL_SECONDS, Deadlines, merge, remove_done, wait_and_remove
 
 # A droplet's hard stop: created from HH:57, gone by HH+1:22 (the wait ends REMOVE_LEAD before),
@@ -111,13 +115,15 @@ class HourInputs:
 
 @dataclass(frozen=True)
 class Services:
-    """The hour's cloud, SSH remote, node-token issuer, clock and orchestrator database."""
+    """The hour's cloud, SSH remote, node-token issuer, clock and orchestrator database, and the
+    manager's boot time (None when unknown; the leftover sweep's liveness rule, pulse_alive)."""
 
     cloud: object
     remote: object
     issuer: object
     clock: object
     db: object
+    booted: datetime | None = None
 
 
 def hour_config(
@@ -311,21 +317,25 @@ async def sweep_leftovers(
 ) -> tuple[int, int]:
     """The droplets under the pulse tag that may still be working for `hour` (younger than
     LEFTOVER_AGE, and not pulse_removal.finished), which the cap counts, and the leftovers still
-    up after the others were removed, with one grouped alert."""
+    up after the idle others were removed (DEAD-RUN-SWEEP-3: one still alive stays, never
+    alerted), with one grouped alert for the rest."""
     up = {d.id: d for tag in with_legacy([PULSE_TAG]) for d in await s.cloud.list_tag(tag)}
     ended = finished(root, f"{hour:%Y%m%dT%H}")
     old = [d for d in up.values() if now - d.created_at > LEFTOVER_AGE or d.id in ended]
     if not old:
         return len(up), 0
-    swept = await remove_leftovers(root, old, s.cloud, s.clock)
+    watch = Watch(root, s.db, now, s.booted)  # this process has no orchestrator start
+    swept = await remove_leftovers(root, old, s.cloud, s.clock, watch)
     gone = sum(1 for item in swept if item["removed"])
-    message = (
-        f"pulse hour {hour:%Y-%m-%d %H}:00 UTC: {len(old)} pulse droplets older than "
-        f"{LEFTOVER_AGE.seconds // 60} minutes or left by an earlier hour were still up; "
-        f"{gone} removed"
-    )
-    data = {"nodes": swept}
-    await reconnecting(s.clock, alert, s.db, hour, "pulse_leftover", message, data)
+    alive = sum(1 for item in swept if still_alive(item))
+    if alive < len(old):
+        message = (
+            f"pulse hour {hour:%Y-%m-%d %H}:00 UTC: {len(old) - alive} pulse droplets older than "
+            f"{LEFTOVER_AGE.seconds // 60} minutes or left by an earlier hour were still up; "
+            f"{gone} removed"
+        )
+        data = {"nodes": swept}
+        await reconnecting(s.clock, alert, s.db, hour, "pulse_leftover", message, data)
     return len(up) - len(old), len(old) - gone
 
 
@@ -415,4 +425,4 @@ def services(root: Path) -> Services:
     cloud = DigitalOcean(file_token(MANAGER_ROOT / ".secrets" / "do-token"))
     remote = OpenSSHRemote(root / raw["identity"], root / ".runtime", 0)
     db = Database(str(root / raw["database_file"]))
-    return Services(cloud, remote, issue_token, Clock(), db)
+    return Services(cloud, remote, issue_token, Clock(), db, booted_at())

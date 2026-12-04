@@ -23,6 +23,17 @@ unsure create of the ending hour would pass the adoption's proof with the next h
 the same name (created after its request, the only one, not yet recorded) and remove it. A
 `requested` create is listed as left over; a lost answer's droplet, if any, goes with the next
 hour's leftover sweep.
+
+DEAD-RUN-SWEEP-3 (#1516): an earlier hour's recorded droplet is not proof of a dead one: after a
+reset its node may still heartbeat and run that hour's runs without the hour's process. So
+`remove_leftovers` hands a recorded droplet to the guarded removal only when it is idle by the
+dead-run sweep's own rule (pulse_alive.idle: no run of its hour active, and silent SILENT or its
+hour ended AFTER_HOUR ago), read with one query per ledger. One still alive stays up, reported
+`alive`, and is checked again by the next leftover sweep or the HH:02 dead-run sweep. A ledger
+whose query fails (after the reconnect retries) is kept up whole, `alive: <error>`, and logged
+once: no proof of idleness, no removal. This holds for every recorded droplet, a given-up one
+(GIVEN_UP, the ledger mark) too, and one whose ledger is not named for an hour stays (its hour is
+unknown).
 """
 
 from __future__ import annotations
@@ -32,8 +43,10 @@ import logging
 from pathlib import Path
 
 from ..onboarding.files import lock
-from . import pulse_adopt, pulse_fleet
+from ..orchestrator.db import reconnecting
+from . import pulse_adopt, pulse_alive, pulse_fleet
 from .contracts import PULSE_PROJECT_NAME
+from .pulse_alive import Watch
 
 REMOVE_CONCURRENCY = 16  # guarded removals at once (each a few API calls, about 12.5 s)
 LEDGER_HOURS = 48  # the newest hour ledgers searched for a leftover's record
@@ -175,10 +188,25 @@ async def _adopt_ledgers(root: Path, cloud, exclude: set[str]) -> None:
             LOG.warning("pulse ledger %s not adopted: %s", hour_root.name, type(error).__name__)
 
 
-async def remove_leftovers(root: Path, old: list, cloud, clock) -> list[dict]:
+async def _idle_only(watch: Watch, hour_root: Path, names: list[str], clock):
+    """The ledger's named droplets that may go (pulse_alive.split), and each other's reason:
+    `alive`, or the whole ledger `alive: <error>` when its liveness could not be read."""
+    try:
+        may_go, alive = await reconnecting(clock, pulse_alive.split, watch, hour_root, names)
+    except Exception as error:  # boundary: no proof of idleness, nothing of it goes
+        kind = type(error).__name__
+        LOG.warning("pulse ledger %s kept up: liveness not read (%s)", hour_root.name, kind)
+        return [], dict.fromkeys(names, f"alive: {kind}")
+    if alive:
+        LOG.info("pulse ledger %s: still alive, left up: %s", hour_root.name, ", ".join(alive))
+    return may_go, dict.fromkeys(alive, "alive")
+
+
+async def remove_leftovers(root: Path, old: list, cloud, clock, watch: Watch) -> list[dict]:
     """Remove the leftover droplets `old` through the hour ledgers of the pulse root that record
-    them (the guarded path, in parallel); one entry per droplet: removed, or why not. A
-    droplet no ledger records may be an unsure create's: the ledgers adopt theirs first."""
+    them (the guarded path, in parallel), only those idle by `watch` (pulse_alive); one entry
+    per droplet: removed, or why not (`alive`: still working, left up). A droplet no ledger
+    records may be an unsure create's: the ledgers adopt theirs first."""
     ledgers = _ledgers(root)
     always_on = _always_on(root)
     if always_on is not None and any(droplet.id not in ledgers for droplet in old):
@@ -191,7 +219,9 @@ async def remove_leftovers(root: Path, old: list, cloud, clock) -> list[dict]:
             by_root.setdefault(hour_root, {})[name] = droplet.id
     reasons = {}
     for hour_root, names in sorted(by_root.items()):
-        for name, reason in (await retire_many(hour_root, names, cloud, clock)).items():
+        may_go, kept = await _idle_only(watch, hour_root, sorted(names), clock)
+        removed = await retire_many(hour_root, may_go, cloud, clock)
+        for name, reason in (kept | removed).items():
             reasons[names[name]] = reason
     return [
         {"name": d.name, "id": d.id, "created_at": d.created_at.isoformat()}
@@ -199,3 +229,8 @@ async def remove_leftovers(root: Path, old: list, cloud, clock) -> list[dict]:
         | {"reason": reasons[d.id] if d.id in reasons else "in no hour ledger"}
         for d in sorted(old, key=lambda d: d.name)
     ]
+
+
+def still_alive(item: dict) -> bool:
+    """A remove_leftovers entry left up because its droplet may still be working."""
+    return (item["reason"] or "").startswith("alive")
