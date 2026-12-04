@@ -68,6 +68,8 @@ concurrency:
 
 permissions:
   contents: read
+  # suspects.sh reads earlier full-testing runs (FAST-MAIN-1).
+  actions: read
 
 env:
   GO_VERSION: 1.27.4
@@ -391,6 +393,7 @@ jobs:
         working-directory: .
         env:
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/ci/suspects.sh "$BEFORE"
       - name: Stop PostgreSQL
         if: always() && env.PG_BIN != ''

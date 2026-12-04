@@ -34,7 +34,8 @@ def test_it_runs_for_every_pull_request_on_githubs_runners_only():
     # Pushes to main and the nightly run call it from full-testing.yml (FAST-MAIN-1).
     assert set(on) == {"pull_request", "workflow_call", "workflow_dispatch"}
     assert "paths" not in on["pull_request"]
-    assert PUBLIC["permissions"] == {"contents": "read"}
+    # actions: read for the suspects of a failed full-testing round (FAST-MAIN-1).
+    assert PUBLIC["permissions"] == {"contents": "read", "actions": "read"}
     for job in PUBLIC["jobs"].values():
         assert job["runs-on"] == "ubuntu-latest"
         for step in job["steps"]:

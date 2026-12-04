@@ -7,8 +7,11 @@ test jobs names the commits of its push as suspects when it fails (Maestro's doc
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -19,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SUSPECTS = ROOT / "scripts" / "ci" / "suspects.sh"
 CALLED = ("ci.yml", "api.yml", "public.yml")
+RUNS = SUSPECTS.parent / "suspects_runs.py"
+_spec = importlib.util.spec_from_file_location("suspects_runs", RUNS)
+suspects_runs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(suspects_runs)
 
 
 def _load(name: str) -> dict:
@@ -75,11 +82,35 @@ def test_every_full_testing_test_job_names_its_suspects_on_a_failed_push():
         step = next(s for s in steps if "scripts/ci/suspects.sh" in s.get("run", ""))
         assert step["if"] == "failure() && github.event_name == 'push'", (name, job)
         assert step["env"]["BEFORE"] == "${{ github.event.before }}"
+        # The earlier rounds come from the Actions API, with the job's own token.
+        assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+        assert _load(name)["permissions"]["actions"] == "read"
         assert step.get("working-directory", ".") == "."
 
 
-def _suspects(repo: Path, before: str, head: str) -> str:
-    env = {**os.environ, "GITHUB_SHA": head}
+def _fake_curl(tmp_path: Path, runs: dict | None) -> Path:
+    """A `curl` that writes runs as the Actions API's answer to its -o file, or fails (None)."""
+    bin_dir = Path(tempfile.mkdtemp(dir=tmp_path))
+    curl = bin_dir / "curl"
+    if runs is None:
+        curl.write_text("#!/bin/sh\nexit 22\n")
+    else:
+        answer = bin_dir / "runs.json"
+        answer.write_text(json.dumps(runs))
+        loop = f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "{answer}" "$2"; shift; done'
+        curl.write_text(f"#!/bin/sh\n{loop}\n")
+    curl.chmod(0o755)
+    return bin_dir
+
+
+def _suspects(repo: Path, before: str, head: str, runs: dict | None = None) -> str:
+    env = {
+        **os.environ,
+        "PATH": f"{_fake_curl(repo.parent, runs)}:{os.environ['PATH']}",
+        "GITHUB_SHA": head,
+        "GITHUB_REPOSITORY": "o/atlas",
+        "GITHUB_RUN_ID": "7",
+    }
     result = subprocess.run(
         ["bash", str(SUSPECTS), before], cwd=repo, env=env, capture_output=True, text=True
     )
@@ -98,16 +129,59 @@ def _history(tmp_path: Path, count: int) -> tuple[Path, list[str]]:
     return repo, [s.strip() for s in shas]
 
 
+def _run(run_id: int, head: str, conclusion: str = "success") -> dict:
+    return {"id": run_id, "head_sha": head, "status": "completed", "conclusion": conclusion}
+
+
 def test_suspects_are_the_commits_of_the_push_earliest_first(tmp_path):
     repo, (base, first, second) = _history(tmp_path, 3)
     assert _suspects(repo, base, second) == f"::error::suspects: {first} {second}"
     assert _suspects(repo, first, second) == f"::error::suspects: {second}"
 
 
+def test_suspects_include_the_commits_of_a_cancelled_waiting_round(tmp_path):
+    repo, (c0, c1, c2, c3, c4) = _history(tmp_path, 5)
+    # Run 5 tested c1. Run 6 (push of c2) waited and was replaced by this run (7), which tests
+    # c4 after a push from c3: c2, c3 and c4 are all untested until now.
+    runs = {
+        "workflow_runs": [
+            _run(9, "f" * 40),  # newer than this run: ignored
+            _run(6, c2, "cancelled"),
+            _run(5, c1, "failure"),
+            _run(4, c0),
+        ]
+    }
+    assert _suspects(repo, c3, c4, runs) == f"::error::suspects: {c2} {c3} {c4}"
+    # A run whose head is not an ancestor (a branch, history rewritten) is passed over.
+    runs["workflow_runs"].insert(1, _run(6, "e" * 40))
+    assert _suspects(repo, c3, c4, runs) == f"::error::suspects: {c2} {c3} {c4}"
+
+
+def test_suspects_fall_back_to_the_push_when_no_earlier_round_is_known(tmp_path):
+    repo, (c0, c1, c2) = _history(tmp_path, 3)
+    assert _suspects(repo, c1, c2, {"workflow_runs": []}) == f"::error::suspects: {c2}"
+    assert _suspects(repo, c0, c2, None) == f"::error::suspects: {c1} {c2}"
+
+
 def test_suspects_without_a_usable_before_name_the_tested_commit(tmp_path):
     repo, (_, head) = _history(tmp_path, 2)
     for before in ("", "0" * 40, "f" * 40):
         assert _suspects(repo, before, head) == f"::error::suspects: {head}", before
+
+
+def test_earlier_rounds_are_completed_not_cancelled_and_older_newest_first():
+    runs = {
+        "workflow_runs": [
+            _run(3, "a"),
+            _run(8, "b"),
+            _run(5, "c", "cancelled"),
+            {"id": 6, "head_sha": "d", "status": "in_progress", "conclusion": None},
+            _run(4, "e", "failure"),
+            _run(7, "self"),
+        ]
+    }
+    assert suspects_runs.heads(runs, 7) == ["e", "a"]
+    assert suspects_runs.heads({}, 7) == []
 
 
 def _coverage_base(tmp_path: Path, event: str, last_known_good: bool) -> str:

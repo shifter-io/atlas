@@ -28,6 +28,8 @@ concurrency:
 
 permissions:
   contents: read
+  # suspects.sh reads earlier full-testing runs (FAST-MAIN-1).
+  actions: read
 
 jobs:
   ci:
