@@ -25,7 +25,9 @@ finally:
 # to 0110 of these folders must give back exactly these bytes, and the page without the four
 # marker lines must be the page as it was. A folder added since (not in MOVED) is a part of its own
 # lines, cut into a line of the old page: the page without it and the line break before it is the
-# old page too.
+# old page too. A deliberate change of the page outside its parts updates PAGE_BEFORE in the same
+# pull request: FAST-MAIN-3 rewrote section 7's tier1 sentence and moved its "How a change reaches
+# main" paragraph, which described the CI before fast main, into index-ci/.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -36,7 +38,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "5f3ae50275878e32d234c926e99e7d8ae2491da1c4a09b559d3c47810273bc44"
+PAGE_BEFORE = "4d98dc10ab8cab46aa8030f2dd5de5894c8bb5c3ad7877e307ab1ed01e7635f9"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )
