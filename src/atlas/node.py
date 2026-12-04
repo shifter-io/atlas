@@ -190,6 +190,8 @@ class Active:
     requests: int = 0
     # A pulse run's planned start (node_pace.StartPacer), never with another; else start_at.
     start: datetime | None = None
+    # Until when (epoch seconds) the next progress post is retried: the run's first only.
+    progress_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -465,15 +467,28 @@ class NodeAgent:
                 await asyncio.wait_for(stop.wait(), min(remaining, 1.0))
 
     async def _progress(self, active: Active, counters: dict[str, int]) -> None:
+        """Post the counters. The run's first post is retried while it fails transiently
+        (node_upload.retried, until active.progress_until); a later one that fails so is skipped:
+        the next one reports the counters."""
         active.requests = counters.get("requests", 0)
         batch_id = active.assignment["batch_id"]
+        body = {"batch_id": batch_id, "counters": counters}
+        until, active.progress_until = active.progress_until, None
         try:
-            reply = await self._call(
-                "POST", "/v1/progress", json={"batch_id": batch_id, "counters": counters}
+            reply = await node_upload.retried(
+                lambda: self._call("POST", "/v1/progress", json=body),
+                until,
+                active.stop,
+                self.upload_backoff,
             )
         except Rejected:
             # The orchestrator no longer knows this run as ours: stop it.
             reply = {"stop": True}
+        except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+            if until is not None or not node_upload.transient(exc):
+                raise
+            log.warning("batch %s: progress post skipped (%s)", batch_id, type(exc).__name__)
+            return
         if reply.get("stop") and not active.stop.is_set():
             log.info("orchestrator stopped batch %s", batch_id)
             active.killed = True
@@ -508,6 +523,7 @@ class NodeAgent:
                 start_at.isoformat(),
             )
             # The first progress post marks the run (and the batch) started.
+            active.progress_until = node_upload.progress_until(extra.get("deadline"))
             await self._progress(active, {"requests": 0})
             summary, directory = await self._attempt(active, config, extra)
             first = None
@@ -619,8 +635,10 @@ class NodeAgent:
     async def upload(self, batch_id: int, directory: Path) -> dict[str, Any]:
         """POST the run directory as tar.gz. A failed try is retried until the run's hour ends
         (node_upload, INGEST-HANG-2) after a capped backoff or the orchestrator's longer
-        Retry-After; a refused one (Rejected) is final."""
+        Retry-After; a refused one (Rejected) is final. A run finished near an hour boundary
+        waits a random moment first (Window.spread, UPLOAD-PEAK-1)."""
         window = node_upload.Window.of(self.active.get(batch_id), self.upload_backoff)
+        await window.spread()
         with tempfile.TemporaryDirectory(prefix="atlas-node-") as temporary:
             archive = await asyncio.to_thread(pack, directory, Path(temporary) / "run.tar.gz")
             while True:

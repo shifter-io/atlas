@@ -17,6 +17,14 @@ While the node retries, each try that reaches the orchestrator keeps the run `up
 (nodework.begin_upload), which the reaper fails only after 3 x batch.stale_seconds without one.
 
 The node's shutdown ends the wait: one last try, then the upload gives up (UploadGaveUp).
+
+UPLOAD-PEAK-1: at the start of an hour every node posts its runs' first progress and uploads the
+last hour's runs at once. On 4 Dec 2026 the orchestrator's listen queue was full for a moment and
+80 runs failed on one connect timeout of their first progress post. Now that post is retried
+while it fails transiently (no connection, or 500, 502, 503 or 504), with the same backoff and
+Retry-After, for PROGRESS_SECONDS and never past the run's own deadline (retried). A run that
+finished within SPREAD_NEAR of an hour boundary waits a random 0 to SPREAD_SECONDS before its
+first upload try (Window.spread), inside its retry window.
 """
 
 from __future__ import annotations
@@ -25,6 +33,8 @@ import asyncio
 import contextlib
 import logging
 import random
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -41,6 +51,10 @@ RETRY_AFTER_MAX = 300.0  # seconds: the longest Retry-After an upload waits
 MIN_WINDOW = timedelta(minutes=10)  # the shortest retry window, from the first try
 READ_SECONDS = 60.0  # an upload try (not a census's) with no reply byte for this long is retried
 HOUR = timedelta(hours=1)
+PROGRESS_SECONDS = 120.0  # how long a run's first progress post is retried, from its first try
+TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})  # answers a progress post retries
+SPREAD_SECONDS = 20.0  # the longest wait before the first upload try near an hour boundary
+SPREAD_NEAR = timedelta(minutes=3)  # how near an hour boundary a run's finish is spread
 
 
 class UploadGaveUp(RuntimeError):
@@ -73,6 +87,55 @@ def backoff(base: float, attempt: int, wait: float = 0.0) -> float:
     return max(delay, wait)
 
 
+def transient(exc: BaseException) -> bool:
+    """Whether a failed request may pass on its own: no connection (a connect timeout, a reset
+    or a refusal) or the orchestrator answering 500, 502, 503 or 504."""
+    if isinstance(exc, aiohttp.ClientResponseError):
+        return exc.status in TRANSIENT_STATUSES
+    return isinstance(exc, aiohttp.ClientConnectionError | OSError | TimeoutError)
+
+
+def progress_until(deadline: float | None) -> float:
+    """Until when (epoch seconds) a run's first progress post is retried: PROGRESS_SECONDS from
+    now, never past the run's own `deadline` (RunOptions.deadline; None: no deadline)."""
+    until = time.time() + PROGRESS_SECONDS
+    return until if deadline is None else min(until, deadline)
+
+
+async def retried(
+    post: Callable[[], Awaitable[dict[str, Any]]],
+    until: float | None,
+    stop: asyncio.Event,
+    base: float,
+) -> dict[str, Any]:
+    """`post()`, tried again after a transient failure (transient) until `until` (epoch seconds;
+    None: one try) or until `stop` is set, after backoff(base) or the longer Retry-After. The
+    last failure, or any other, is raised."""
+    attempt = 0
+    while True:
+        try:
+            return await post()
+        except (aiohttp.ClientError, OSError, TimeoutError) as exc:
+            remaining = (until or 0.0) - time.time()
+            if until is None or remaining <= 0 or stop.is_set() or not transient(exc):
+                raise
+            delay = min(backoff(base, attempt, retry_after(exc)), remaining)
+            attempt += 1
+            log.warning("request failed (%s); retry in %.0fs", type(exc).__name__, delay)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), delay)
+
+
+def spread_delay(now: datetime) -> float:
+    """The wait before a run's first upload try: a random 0 to SPREAD_SECONDS when `now` is
+    within SPREAD_NEAR of a UTC hour boundary (every node uploads then), else 0."""
+    now = now.astimezone(UTC)
+    past = now - now.replace(minute=0, second=0, microsecond=0)
+    if past > SPREAD_NEAR and HOUR - past > SPREAD_NEAR:
+        return 0.0
+    return random.uniform(0.0, SPREAD_SECONDS)
+
+
 def timeout(kind: str | None) -> aiohttp.ClientTimeout | None:
     """An upload try's timeout: READ_SECONDS without a reply byte; None for a census (the
     session's)."""
@@ -102,6 +165,13 @@ class Window:
         limit = timeout(assignment.get("kind"))
         options = {"timeout": limit} if limit is not None else {}
         return cls(window_end(start, now), active.stop, base, options)
+
+    async def spread(self) -> None:
+        """Before the first try: spread_delay, inside the window; the node's stop ends it."""
+        delay = spread_delay(datetime.now(UTC))
+        if delay > 0:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), delay)
 
     async def wait(self, batch_id: int, error: BaseException) -> None:
         """The wait after a failed try; UploadGaveUp when the window is over or the node is
