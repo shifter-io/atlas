@@ -59,26 +59,33 @@ async def test_a_reset_while_reading_the_body_logs_one_line_and_no_traceback(cap
     assert hung.take() == 1 and hung.count == 0
 
 
-def test_other_errors_keep_their_traceback_and_a_wrapped_reset_counts():
+def raised_handling_a_reset(outer):
+    """`outer` as raised in an except block for a reset: chained by context, as aiohttp does."""
+    try:
+        try:
+            raise ConnectionResetError("Connection lost")
+        except ConnectionResetError:
+            raise outer  # noqa: B904
+    except Exception as exc:
+        return exc
+
+
+def test_other_errors_keep_their_traceback_and_only_connection_errors_count():
     hung = hangups.install()
     try:
         raise ValueError("boom")
     except ValueError:
         other = logging.LogRecord("aiohttp.server", logging.ERROR, "", 0, "x", None, sys.exc_info())
     assert hung.filter(other) and other.levelno == logging.ERROR and other.exc_info
+    assert hangups.hung_up(ClientConnectionResetError("Cannot write to closing transport"))
+    assert not hangups.hung_up(None)
+    # Another error raised from a reset is a handler's own: it keeps its traceback.
     wrapped = RuntimeError("upload failed")
-    wrapped.__cause__ = ClientConnectionResetError("Cannot write to closing transport")
-    assert hangups.hung_up(wrapped) and not hangups.hung_up(None)
+    wrapped.__cause__ = ConnectionResetError("Connection lost")
+    assert not hangups.hung_up(wrapped)
     # aiohttp's own error after a reset mid-answer counts; a bug while handling one does not.
-    for outer in (ConnectionError("Response is sent already"), KeyError("bug")):
-        try:
-            try:
-                raise ConnectionResetError("Connection lost")
-            except ConnectionResetError:
-                raise outer  # noqa: B904 (chained by context, as aiohttp does)
-        except Exception as exc:
-            caught = exc
-        assert hangups.hung_up(caught) is isinstance(outer, ConnectionError)
+    assert hangups.hung_up(raised_handling_a_reset(ConnectionError("Response is sent already")))
+    assert not hangups.hung_up(raised_handling_a_reset(KeyError("bug")))
     # A second app replaces the filter rather than stacking another.
     again = hangups.install()
     for name in hangups.LOGGERS:
