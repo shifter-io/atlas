@@ -247,7 +247,7 @@ def _shard_data(path: Path, venv: str, lines: list[int]) -> None:
     """A shard's coverage data: lines of atlas/x.py as measured in `venv` on a CI server."""
     path.parent.mkdir(parents=True)
     data = coverage.CoverageData(basename=str(path))
-    arcs = [(-1, lines[0]), *zip(lines, lines[1:]), (lines[-1], -1)]
+    arcs = [(-1, lines[0]), *zip(lines, lines[1:], strict=False), (lines[-1], -1)]
     data.add_arcs({f"{venv}/lib/python3.12/site-packages/atlas/x.py": arcs})
     data.write()
 
