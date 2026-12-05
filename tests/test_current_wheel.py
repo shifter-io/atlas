@@ -180,8 +180,9 @@ def function(name: str) -> str:
     return re.search(rf"^{name}\(\) {{\n.*?^}}\n", SCRIPT.read_text(), re.M | re.S).group(0)
 
 
-def worker_wheel(tmp_path: Path) -> subprocess.CompletedProcess:
-    """server-setup.sh's worker_wheel step for real, with a stub uv that writes a wheel."""
+def worker_wheel(tmp_path: Path, checked: Path | None = None) -> subprocess.CompletedProcess:
+    """server-setup.sh's worker_wheel step for real, with a stub uv that writes a wheel;
+    `checked` is the wheel the deploy built and checked before its sync (WHEEL)."""
     src = tmp_path / "src"
     src.mkdir(exist_ok=True)
     if not (src / ".git").exists():
@@ -205,7 +206,9 @@ def worker_wheel(tmp_path: Path) -> subprocess.CompletedProcess:
         + "\n".join(helpers)
         + "\n"
         + function("put")
+        + function("build_wheel")
         + function("worker_wheel")
+        + f"WHEEL={checked or ''} "
         + f"DRY=false ROOT={tmp_path} ENV=production COMMIT={COMMIT} SRC={src}"
         + f" WORK={tmp_path / 'work'} PYTHON_VERSION=3.12\nworker_wheel\n"
     )
@@ -213,7 +216,22 @@ def worker_wheel(tmp_path: Path) -> subprocess.CompletedProcess:
     return subprocess.run(["bash", "-c", setup], capture_output=True, text=True, env=env)
 
 
+def test_the_server_setup_ships_the_wheel_it_checked(tmp_path):
+    """DEPLOY-CHECK-2: the wheel built and checked before the sync goes to the droplets as it
+    is; worker_wheel builds no second one."""
+    checked = tmp_path / "work" / "wheel" / "dist" / "atlas-2.0-py3-none-any.whl"
+    checked.parent.mkdir(parents=True)
+    checked.write_bytes(b"checked wheel\n")
+    out = worker_wheel(tmp_path, checked)
+    assert out.returncode == 0, out.stderr
+    found = load(tmp_path / "production" / "wheels")
+    assert found.commit == COMMIT and found.wheel.read_bytes() == b"checked wheel\n"
+    assert found.wheel.name == checked.name
+    assert (tmp_path / "bin" / "calls").read_text().split() == ["export"]
+
+
 def test_the_server_setup_builds_the_commit_wheel_once(tmp_path):
+    """With no checked wheel (WHEEL empty), worker_wheel builds its own, as before."""
     first = worker_wheel(tmp_path)
     assert first.returncode == 0, first.stderr
     found = load(tmp_path / "production" / "wheels")
