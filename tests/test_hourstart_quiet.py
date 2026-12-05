@@ -1,5 +1,6 @@
-"""HOURSTART-QUIET-1: a client's hang-up is one log line with no traceback (orchestrator/hangups.py),
-counted once a minute, and the thread pools carry OS names (orchestrator/threadnames.py)."""
+"""HOURSTART-QUIET-1: a client's hang-up is one log line with no traceback
+(orchestrator/hangups.py), counted once a minute, and the thread pools carry OS names
+(orchestrator/threadnames.py)."""
 
 import asyncio
 import logging

@@ -7,13 +7,13 @@ from orchestrator_cases import NOW, bearer, prepare, product_id, query, set_sett
 from atlas.orchestrator import batches, nodework
 from atlas.orchestrator.db import DEFAULTS
 from atlas.orchestrator.job_table import QUIET_JOBS
+from atlas.orchestrator.nodes import issue_token
 from atlas.orchestrator.scheduler import (
     QUIET_FROM_MINUTE,
     QUIET_STAGGER_S,
     QUIET_UNTIL_MINUTE,
     quiet_until,
 )
-from atlas.orchestrator.nodes import issue_token
 from atlas.storage import connect
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -291,8 +291,9 @@ async def test_a_reap_deferred_past_the_quiet_window_fails_no_run_the_window_kep
     batch_id = query(database, "SELECT batch_id FROM test_batches")[0][0]
     quiet_from = datetime(2026, 10, 1, 12, QUIET_FROM_MINUTE, tzinfo=UTC)
     for node in (a, b):
-        await nodework.assignments(db, {"node_id": node["node_id"]}, NOW + timedelta(seconds=30))
-        await nodework.progress(db, {"node_id": node["node_id"]}, batch_id, {"requests": 1}, quiet_from)
+        node = {"node_id": node["node_id"]}
+        await nodework.assignments(db, node, NOW + timedelta(seconds=30))
+        await nodework.progress(db, node, batch_id, {"requests": 1}, quiet_from)
     await nodework.begin_upload(db, {"node_id": a["node_id"]}, batch_id, quiet_from)
     reap_at = quiet_until(quiet_from, QUIET_JOBS.index("reap"))
     assert reap_at == quiet_from + deferred
