@@ -484,14 +484,22 @@ async def _upload_settings(db: Database) -> tuple[Any, ...]:
         per_network = await setting(conn, "results.ingest_per_network")
         wait = float(await setting(conn, "results.ingest_admission_seconds"))
     if wait >= ADMISSION_MAX:
-        wait = float(DEFAULTS["results.ingest_admission_seconds"])
-        log.error(
-            "results.ingest_admission_seconds refused: it must stay below %ss, under the node's "
-            "60-s read timeout; %ss used",
-            ADMISSION_MAX,
-            wait,
-        )
+        wait = _refused_wait(wait)
     return limits, bounds, spool_dir, (None if per_network is None else int(per_network), wait)
+
+
+@functools.cache
+def _refused_wait(value: float) -> float:
+    """The default admission wait in place of `value`, logged once per value."""
+    used = float(DEFAULTS["results.ingest_admission_seconds"])
+    log.error(
+        "results.ingest_admission_seconds %ss refused: it must stay below %ss, under the node's "
+        "60-s read timeout; %ss used",
+        value,
+        ADMISSION_MAX,
+        used,
+    )
+    return used
 
 
 def _expects_continue(request: web.Request) -> bool:

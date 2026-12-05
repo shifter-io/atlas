@@ -158,12 +158,14 @@ async def test_an_answer_without_100_continue_closes_the_connection(
     assert sent == []
 
 
-async def test_an_admission_wait_at_or_over_55_seconds_is_refused(db, caplog):
+async def test_an_admission_wait_at_or_over_55_seconds_is_refused_and_logged_once(db, caplog):
+    api._refused_wait.cache_clear()
     await set_setting(db, "results.ingest_admission_seconds", 60)
     with caplog.at_level(logging.ERROR):
-        *_, admit = await api._upload_settings(db)
-    assert admit == (None, 20.0)
-    assert "results.ingest_admission_seconds refused" in caplog.text
+        for _ in range(2):
+            *_, admit = await api._upload_settings(db)
+            assert admit == (None, 20.0)
+    assert caplog.text.count("results.ingest_admission_seconds 60.0s refused") == 1
     await set_setting(db, "results.ingest_admission_seconds", 54)
     *_, admit = await api._upload_settings(db)
     assert admit == (None, 54.0)
