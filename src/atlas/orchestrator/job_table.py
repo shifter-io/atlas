@@ -16,6 +16,20 @@ from .db import Database
 from .node_hearing import Hearing
 from .scheduler import Scheduler
 
+# Kept out of the hour-start window (scheduler.py, HOURSTART-QUIET-1), firing at its end in this
+# order: raw_upload and reap first, whose delay matters most. "memory" is app.py's gauge job.
+# Never here: calculate, the upload path, heartbeats, offline, pulse_evaluate, results_watch.
+QUIET_JOBS = (
+    "raw_upload",
+    "reap",
+    "dead_runs",
+    "coverage",
+    "memory",
+    "archive",
+    "overlap_limits",
+    "overlap_reference",
+)
+
 
 def register_jobs(
     scheduler: Scheduler, db: Database, credentials_file: str, methodology: Path | None = None

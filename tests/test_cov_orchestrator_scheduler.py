@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from atlas.orchestrator.scheduler import Scheduler, Task
+from atlas.orchestrator.scheduler import Scheduler, Task, quiet_until
 
 AT = datetime(2026, 10, 1, 12, 0, 30, tzinfo=UTC)
 
@@ -150,3 +150,73 @@ async def test_a_task_added_at_start_fires_as_soon_as_the_clock_starts():
     await scheduler.stop()
     assert scheduler.tasks["sweep"].next_at.minute == 2
     assert ("INSERT INTO job_runs", ("later",)) not in pool.statements
+
+
+def at(hour, minute, second=0, day=5):
+    return datetime(2026, 12, day, hour, minute, second, tzinfo=UTC)
+
+
+def test_the_quiet_window_runs_from_58_to_10_and_staggers_its_end():
+    """HOURSTART-QUIET-1: a quiet job due in HH:58:00-HH:10:00 fires at HH:10:00 plus 20 s per
+    place in the quiet order; outside the window, or not quiet, it fires as due."""
+    assert quiet_until(at(23, 58), 0) == at(0, 10, 0, day=6)
+    assert quiet_until(at(23, 59, 59), 1) == at(0, 10, 20, day=6)
+    assert quiet_until(at(0, 9, 59), 2) == at(0, 10, 40)
+    assert quiet_until(at(0, 0), 0) == at(0, 10)
+    assert quiet_until(at(0, 10), 0) is None
+    assert quiet_until(at(23, 57, 59), 0) is None
+    assert quiet_until(at(23, 59), None) is None
+
+
+async def test_a_quiet_job_due_at_59_fires_at_10_and_others_as_due(caplog):
+    scheduler = Scheduler(Pool())
+    calls = []
+
+    def job(name):
+        async def run():
+            calls.append(name)
+
+        return run
+
+    for name, every in (("raw_upload", 300), ("reap", 60), ("offline", 15)):
+        scheduler.add(name, job(name), every_s=every)
+    scheduler.quiet("raw_upload", "reap")
+    assert [scheduler.tasks[n].quiet for n in ("raw_upload", "reap", "offline")] == [0, 1, None]
+
+    async def tick(now):
+        for task in scheduler.tasks.values():
+            task.next_at = task.next_at or now
+        scheduler._tick(now)
+        await asyncio.gather(*scheduler._fired)
+
+    with caplog.at_level(logging.INFO, logger="atlas.orchestrator.scheduler"):
+        await tick(at(23, 59))
+        await tick(at(23, 59, 30))
+    # Only the job that is not quiet ran; the quiet ones wait for the window's end, 20 s apart,
+    # each logged once with the time it fires.
+    assert calls == ["offline", "offline"]
+    raw_upload, reap = scheduler.tasks["raw_upload"], scheduler.tasks["reap"]
+    assert (raw_upload.next_at, reap.next_at) == (at(0, 10, 0, day=6), at(0, 10, 20, day=6))
+    deferred = [r.getMessage() for r in caplog.records if "deferred" in r.getMessage()]
+    assert deferred == [
+        "job raw_upload deferred to 2026-12-06 00:10:00+00:00 (hour-start quiet window)",
+        "job reap deferred to 2026-12-06 00:10:20+00:00 (hour-start quiet window)",
+    ]
+    calls.clear()
+    await tick(at(0, 10, 0, day=6))
+    assert "raw_upload" in calls and "reap" not in calls
+    assert raw_upload.next_at == at(0, 15, 0, day=6)  # back on its own schedule
+    await tick(at(0, 10, 20, day=6))
+    assert calls.count("reap") == 1 and calls.count("raw_upload") == 1
+    assert reap.next_at == at(0, 11, 20, day=6)
+
+
+async def test_run_now_ignores_the_quiet_window():
+    scheduler = Scheduler(Pool())
+
+    async def job():
+        return {"ran": True}
+
+    scheduler.add("reap", job, every_s=60)
+    scheduler.quiet("reap")
+    assert await scheduler.run_now("reap") == {"ran": True}

@@ -22,6 +22,7 @@ from atlas.orchestrator.api import (
     INGEST_CREDENTIALS_KEY,
 )
 from atlas.orchestrator.app import SCHEDULER_KEY, Listeners, build_app, serve
+from atlas.orchestrator.job_table import QUIET_JOBS
 
 pytest_plugins = ["test_storage"]
 
@@ -168,6 +169,17 @@ async def test_the_app_starts_its_scheduler_and_closes_the_pool_it_made(database
     # Cleanup stopped the clock and closed the pool's idle connection.
     assert scheduler._runner is None
     assert conn.closed
+
+
+def test_the_quiet_jobs_are_kept_out_of_the_hour_start_in_their_order(credentials):
+    """HOURSTART-QUIET-1: the background jobs are quiet, raw_upload and reap first; the upload
+    path's own jobs and the calculation never are."""
+    tasks = build_app(credentials, with_scheduler=False)[SCHEDULER_KEY].tasks
+    quiet = sorted((t for t in tasks.values() if t.quiet is not None), key=lambda t: t.quiet)
+    assert [t.name for t in quiet] == list(QUIET_JOBS)
+    assert QUIET_JOBS[:2] == ("raw_upload", "reap")
+    for name in ("calculate", "offline", "pulse_evaluate", "results_watch", "census_plan"):
+        assert tasks[name].quiet is None
 
 
 def test_the_orchestrator_command_needs_a_database_file(monkeypatch, capsys):
