@@ -70,7 +70,7 @@ def _imports_datetime(module) -> bool:
         # A Shifted one too: a test shifting again under the option moves it to its own clock.
         if found is not dt.datetime and not isinstance(found, _AnyDatetime):
             return False
-        name, path = module.__name__, getattr(module, "__file__", None)
+        name, path = module.__name__, vars(module).get("__file__")
     except Exception:  # an odd module in sys.modules: not one to shift
         return False
     ours = name == "atlas" or name.startswith("atlas.")
