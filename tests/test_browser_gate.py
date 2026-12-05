@@ -101,6 +101,7 @@ async def two_tries(tmp_path, network: str, held) -> tuple[Gateway, Fleet, Brows
     return gateway, fleet, host
 
 
+@pytest.mark.usefixtures("run_has_time")
 async def test_a_budgeted_network_keeps_its_tries_within_its_browser_reserve(tmp_path, heavy_page):
     gateway, fleet, host = await two_tries(tmp_path, CHEAP, heavy_page)
     assert budget.browser_connections("proxy-cheap") == budget.BROWSER_RESERVE == 8
@@ -114,6 +115,7 @@ async def test_a_budgeted_network_keeps_its_tries_within_its_browser_reserve(tmp
     assert (stats["waits"], stats["closed_idle"]) == (2 * (TUNNELS - 8), 2 * (TUNNELS - 8))
 
 
+@pytest.mark.usefixtures("run_has_time")
 async def test_a_network_without_a_budget_runs_as_before(tmp_path, heavy_page):
     gateway, fleet, host = await two_tries(tmp_path, SHIFTER, heavy_page)
     assert budget.browser_connections("shifter") is None and SHIFTER not in host.gates

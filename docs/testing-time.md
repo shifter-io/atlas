@@ -29,13 +29,19 @@ is.** Wall-clock time and real sleeps decide nothing.
 5. **Wall-clock moments are fixtures.** A test that uses `datetime.now()` must pass at
    any time of day, in the last minutes of an hour too. Browser runs end 2 minutes
    before their slot ends, so tests that start one now set
-   `run_module.DEADLINE_MARGIN_S = -600`.
+   `run_module.DEADLINE_MARGIN_S = -600` (the `run_has_time` fixture in
+   `tests/conftest.py`).
 6. **Measure work, not elapsed time.** A budget for how much work something does uses
    processor time (`processorTime` in `datasetfile_runa_test.go`), counts, sizes or
    allocations, not `time.Since`.
 7. **Do not depend on how concurrent work interleaves.** Two clients sharing one
    rotating fake gateway each see exits that depend on the order of their requests;
    give each its own (`test_census_and_pulse_end_to_end`).
+
+To check a test against rule 5's moments, run it with `pytest --wall-clock-at=boundary`
+(`tests/wall_clock_at.py`, off by default): every test then starts 0.1 s before a full hour,
+in the last 0.1 s of a 5-minute bucket and of a slot, and inside a slot's last 2 minutes. A
+test that only passes away from those moments fails there at once, not a few times a day in CI.
 
 ## Real measurements
 

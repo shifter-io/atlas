@@ -33,6 +33,9 @@ test process (tests/dropper.py), so a test's teardown never waits for a drop; ea
 for the rest in the teardown of `wait_for_drops`, after its other session fixtures, so a failed
 drop fails the run.
 
+Wall clock: `--wall-clock-at=boundary` starts every test just before a full hour
+(tests/wall_clock_at.py, docs/testing-time.md); without it nothing changes.
+
 No coverage: a test marked `no_cover` runs without a tracer. pytest-cov's marker alone only
 stops its own coverage, and in an xdist worker that hands tracing back to the coverage it
 started before it, so the test stayed traced (and slower) there. Only for a test whose every
@@ -52,6 +55,7 @@ from pathlib import Path
 
 import helpers
 import pytest
+from wall_clock_at import pytest_addoption, wall_clock_at  # noqa: F401  (opt-in, its docstring)
 
 from atlas.browser import asset_cache
 from atlas.providers.credentials import read_credentials
@@ -155,6 +159,15 @@ def sigterm_restored():
     yield
     if handler is not None:  # None: not set from Python
         signal.signal(signal.SIGTERM, handler)
+
+
+@pytest.fixture
+def run_has_time(monkeypatch):
+    """A browser run's deadline 10 minutes after its slot ends, so a run started now has time
+    even in a slot's last 2 minutes (docs/testing-time.md, rule 5)."""
+    from atlas.browser import run as run_module
+
+    monkeypatch.setattr(run_module, "DEADLINE_MARGIN_S", -600)
 
 
 @pytest.fixture(autouse=True)

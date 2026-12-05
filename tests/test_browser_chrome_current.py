@@ -167,6 +167,7 @@ async def test_the_loop_refreshes_until_stopped_and_survives_a_failed_pass(monke
     assert "Chrome version check failed (RuntimeError)" in caplog.text
 
 
+@pytest.mark.usefixtures("run_has_time")  # the google_search run has time to run its tries
 async def test_a_host_behind_reports_its_amazon_run_failed_and_runs_the_rest(
     tmp_path, monkeypatch, caplog
 ):
