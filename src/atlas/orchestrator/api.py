@@ -30,14 +30,14 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-from aiohttp import web
+from aiohttp import HttpVersion11, hdrs, web
 
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
 from . import admission, node_reports, nodework, pulse_enrich, results_watch
 from .archive import ArchiveError, check_rows, unpack
-from .db import Database, setting
+from .db import DEFAULTS, Database, setting
 from .events import raise_alert
 from .nodes import token_hash
 
@@ -49,6 +49,8 @@ CREDENTIALS_KEY: web.AppKey[str] = web.AppKey("credentials_file", str)
 # run-time one (CREDENTIALS_KEY) when unset. A missing day's partitions are made with the latter.
 INGEST_CREDENTIALS_KEY: web.AppKey[str] = web.AppKey("ingest_credentials_file", str)
 NODE_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("node", dict)
+# UPLOAD-PEAK-3: set once this request was answered 100 Continue (its body may come).
+CONTINUED_KEY: web.RequestKey[bool] = web.RequestKey("continued", bool)
 # The browser listener's TLS context: a request whose connection uses it came in on that port.
 BROWSER_TLS_KEY: web.AppKey[ssl.SSLContext] = web.AppKey("browser_tls", ssl.SSLContext)
 # The admin listener's port: set, /admin is served there alone and nothing else is.
@@ -68,6 +70,10 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 # or the memory their bodies take (/tmp is memory on the manager), without bound. Every 503
 # ingest_busy carries a jittered Retry-After (admission.retry_after, UPLOAD-PEAK-2).
 UPLOAD_LOCK_WAIT = "30s"
+# UPLOAD-PEAK-3: an upload that asked first (Expect: 100-continue) waits for its slot before
+# 100 Continue, and the node gives up a try that gets no reply byte for 60 s
+# (node_upload.READ_SECONDS): results.ingest_admission_seconds must stay below this.
+ADMISSION_MAX = 55.0
 _uploads = [0]  # census and pulse uploads this process is receiving or importing now
 
 
@@ -377,12 +383,24 @@ async def results(request: web.Request) -> web.Response:
     try:
         response = await _results(request)
         status = response.status
+        _unsent(request, response)
         return response
     except web.HTTPException as exc:
         status = exc.status
+        if _unsent(request, exc) and status == 503:  # refused before its body (UPLOAD-PEAK-3)
+            watch.refused_early(request.content.total_bytes)  # 0 unless the node sent it anyway
         raise
     finally:
         watch.ended(status)
+
+
+def _unsent(request: web.Request, response: web.StreamResponse) -> bool:
+    """True for an answer to an upload that waits for 100 Continue and never got it: its body
+    was never sent, so the connection closes after the answer instead of waiting for one."""
+    if not _expects_continue(request) or request.get(CONTINUED_KEY):
+        return False
+    response.force_close()
+    return True
 
 
 async def _results(request: web.Request) -> web.Response:
@@ -394,6 +412,7 @@ async def _results(request: web.Request) -> web.Response:
     if run["kind"] == BROWSER_KIND:  # K-BP7: archived per run, so no generic raw spool
         from .browser_ingest import ingest_bundle
 
+        await _continue(request)
         return await ingest_bundle(request, run, node)
     sent = _sent_sha256(request, required=False)
     answered = _answered(run)
@@ -413,35 +432,28 @@ async def _results(request: web.Request) -> web.Response:
 async def _upload(
     request: web.Request, run: dict[str, Any], batch_id: int, sent: str | None
 ) -> web.Response:
-    """Receive, check, import and spool one census or pulse upload, then finish its run."""
-    db, node = request.app[DB_KEY], request[NODE_KEY]
-    async with db.connection() as conn:
-        limits = (
-            int(await setting(conn, "results.max_upload_bytes")),
-            float(await setting(conn, "results.upload_timeout_seconds")),
-        )
-        bounds = (
-            int(await setting(conn, "results.max_extracted_bytes")),
-            int(await setting(conn, "results.max_artifact_rows")),
-        )
-        spool_dir = await setting(conn, "raw.spool_dir")
-        per_network = await setting(conn, "results.ingest_per_network")
-        admit = (
-            None if per_network is None else int(per_network),
-            float(await setting(conn, "results.ingest_admission_seconds")),
-        )
+    """Receive, check, import and spool one census or pulse upload, then finish its run. An
+    upload that asked first (Expect: 100-continue) is admitted before its body and holds its
+    slot through the import; one that did not is admitted only for the import, as before."""
+    db, node, network = request.app[DB_KEY], request[NODE_KEY], request[NODE_KEY]["provider"]
+    limits, bounds, spool_dir, (limit, wait) = await _upload_settings(db)
+    early, off = _expects_continue(request), (None, wait, None)
+    held = (limit, wait, wait if early else None)  # early: refused at once past the wait
     with tempfile.TemporaryDirectory(prefix="atlas-upload-") as temporary:
         archive, directory = Path(temporary, "run.tar.gz"), Path(temporary, "run")
-        _check_sha256(sent, await _receive(request, archive, *limits))
-        summary = await _summary(request, run, archive, directory, bounds)
-        pulse = run["kind"] == "pulse"
-        if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
-            enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
-            await pulse_enrich.enrich(db, enricher, batch_id, directory, summary)
-        async with _admitted(request, node["provider"], admit):
-            imported = await _ingest(
-                request, batch_id, directory, ip_rows=not pulse, counters=pulse
-            )
+        async with _admitted(request, network, held if early else off, batch_id):
+            await _continue(request)
+            _check_sha256(sent, await _receive(request, archive, *limits))
+            summary = await _summary(request, run, archive, directory, bounds)
+            pulse = run["kind"] == "pulse"
+            if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
+                enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
+                await pulse_enrich.enrich(db, enricher, batch_id, directory, summary)
+            async with _admitted(request, network, off if early else held, batch_id):
+                imported = await _ingest(
+                    request, batch_id, directory, ip_rows=not pulse, counters=pulse
+                )
+        request.app[ADMISSION_KEY].stored(batch_id)
         if spool_dir:  # the raw file this update used (ARCHIVE-1: 30 days here, then Spaces)
             await _spool(db, spool_dir, run, summary, archive)
     status = await nodework.finish_run(db, node, batch_id, summary, imported["run_key"])
@@ -454,6 +466,56 @@ async def _upload(
             "imported": imported["imported"],
         }
     )
+
+
+async def _upload_settings(db: Database) -> tuple[Any, ...]:
+    """The upload's limits (bytes, seconds), bounds (extracted bytes, rows), spool directory and
+    admission (per-network limit or None, wait seconds)."""
+    async with db.connection() as conn:
+        limits = (
+            int(await setting(conn, "results.max_upload_bytes")),
+            float(await setting(conn, "results.upload_timeout_seconds")),
+        )
+        bounds = (
+            int(await setting(conn, "results.max_extracted_bytes")),
+            int(await setting(conn, "results.max_artifact_rows")),
+        )
+        spool_dir = await setting(conn, "raw.spool_dir")
+        per_network = await setting(conn, "results.ingest_per_network")
+        wait = float(await setting(conn, "results.ingest_admission_seconds"))
+    if wait >= ADMISSION_MAX:
+        wait = float(DEFAULTS["results.ingest_admission_seconds"])
+        log.error(
+            "results.ingest_admission_seconds refused: it must stay below %ss, under the node's "
+            "60-s read timeout; %ss used",
+            ADMISSION_MAX,
+            wait,
+        )
+    return limits, bounds, spool_dir, (None if per_network is None else int(per_network), wait)
+
+
+def _expects_continue(request: web.Request) -> bool:
+    """Whether the sender waits for 100 Continue before its body (UPLOAD-PEAK-3)."""
+    expect = request.headers.get(hdrs.EXPECT, "")
+    return request.version == HttpVersion11 and expect.lower() == "100-continue"
+
+
+async def _defer_continue(request: web.Request) -> None:
+    """/v1/results' Expect handler. aiohttp runs it before the middlewares, so the node and its
+    network are not known yet: it sends nothing, takes no thread and no database session, and
+    _results answers 100 Continue once the upload is admitted (_continue), or refuses it before
+    any body byte. An Expect other than 100-continue is 417, as in aiohttp's own handler."""
+    expect = request.headers.get(hdrs.EXPECT, "")
+    if request.version == HttpVersion11 and expect.lower() != "100-continue":
+        raise web.HTTPExpectationFailed(text=f"Unknown Expect: {expect}")
+
+
+async def _continue(request: web.Request) -> None:
+    """100 Continue to a sender that waits for it: its body may come now."""
+    if _expects_continue(request) and not request.get(CONTINUED_KEY):
+        await request.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        request.writer.output_size = 0  # the response proper has not started
+        request[CONTINUED_KEY] = True
 
 
 def _answered(run: dict[str, Any]) -> web.Response | None:
@@ -502,27 +564,38 @@ def _check_summary(summary: Any, node: dict[str, Any], run: dict[str, Any]) -> N
         raise ArchiveError("results are for another target")
 
 
-def _ingest_busy() -> web.HTTPException:
-    return _busy(admission.retry_after(), "ingest_busy", web.HTTPServiceUnavailable)
+def _ingest_busy(retry_after: int | None = None) -> web.HTTPException:
+    """503 ingest_busy, with `retry_after` or else a jittered admission.retry_after()."""
+    seconds = admission.retry_after() if retry_after is None else retry_after
+    return _busy(seconds, "ingest_busy", web.HTTPServiceUnavailable)
 
 
 @contextlib.asynccontextmanager
 async def _admitted(
-    request: web.Request, network: str, admit: tuple[int | None, float]
+    request: web.Request,
+    network: str,
+    admit: tuple[int | None, float, float | None],
+    batch_id: int,
 ) -> AsyncIterator[None]:
-    """The block as one of at most admit[0] imports of `network` in this process, after at
-    most admit[1] seconds of waiting in the event loop; past that 503 ingest_busy. admit[0]
+    """The block holding one of at most admit[0] slots of `network` in this process, after at
+    most admit[1] seconds of waiting in the event loop, or none when the expected wait is over
+    admit[2] (None: it waits); else 503 ingest_busy with the admission's Retry-After. admit[0]
     None: no limit (results.ingest_per_network unset)."""
-    limit, wait = admit
+    limit, wait, bound = admit
     if limit is None:
         yield
         return
     try:
-        async with request.app[ADMISSION_KEY].slot(network, limit, wait):
+        async with request.app[ADMISSION_KEY].slot(network, limit, wait, batch_id, bound=bound):
             yield
-    except admission.Busy:
-        log.warning("upload of %s waited %ss for an import slot; retry", network, wait)
-        raise _ingest_busy() from None
+    except admission.Busy as busy:
+        log.warning(
+            "upload of %s batch %s got no import slot; retry in %ss",
+            network,
+            batch_id,
+            busy.retry_after,
+        )
+        raise _ingest_busy(busy.retry_after) from None
 
 
 async def _ingest(
@@ -600,6 +673,6 @@ def add_routes(app: web.Application) -> None:
     app.router.add_post("/v1/register", register)
     app.router.add_get("/v1/work", work)
     app.router.add_post("/v1/progress", progress)
-    app.router.add_post("/v1/results", results)
+    app.router.add_post("/v1/results", results, expect_handler=_defer_continue)
     app.router.add_post("/v1/failed", failed)
     app.router.add_post("/v1/heartbeat", heartbeat)

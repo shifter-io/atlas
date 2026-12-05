@@ -25,6 +25,11 @@ while it fails transiently (no connection, or 500, 502, 503 or 504), with the sa
 Retry-After, for PROGRESS_SECONDS and never past the run's own deadline (retried). A run that
 finished within SPREAD_NEAR of an hour boundary waits a random 0 to SPREAD_SECONDS before its
 first upload try (Window.spread), inside its retry window.
+
+UPLOAD-PEAK-3: every upload try asks first (Expect: 100-continue, EXPECT): the orchestrator
+sends 100 Continue once the upload has an import slot of its network, or answers 503 ingest_busy
+with a Retry-After before the body is sent, so a refused upload costs no upload. The 503 is
+retried exactly as before.
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ PROGRESS_SECONDS = 120.0  # how long a run's first progress post is retried, fro
 TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})  # answers a progress post retries
 SPREAD_SECONDS = 20.0  # the longest wait before the first upload try near an hour boundary
 SPREAD_NEAR = timedelta(minutes=3)  # how near an hour boundary a run's finish is spread
+EXPECT = {"expect100": True}  # each upload try: the body is sent only after 100 Continue
 
 
 class UploadGaveUp(RuntimeError):
@@ -151,7 +157,7 @@ class Window:
     end: datetime
     stop: asyncio.Event
     base: float
-    options: dict[str, Any] = field(default_factory=dict)  # each try's request options
+    options: dict[str, Any] = field(default_factory=lambda: dict(EXPECT))  # request options
     attempt: int = 0  # the failed tries so far
 
     @classmethod
@@ -163,7 +169,7 @@ class Window:
         assignment = active.assignment
         start = active.start or datetime.fromisoformat(assignment["start_at"])
         limit = timeout(assignment.get("kind"))
-        options = {"timeout": limit} if limit is not None else {}
+        options = EXPECT | ({"timeout": limit} if limit is not None else {})
         return cls(window_end(start, now), active.stop, base, options)
 
     async def spread(self) -> None:

@@ -191,8 +191,10 @@ def test_a_census_upload_keeps_the_session_s_reply_timeout():
     limit = node_upload.timeout("pulse")
     assert limit is not None and limit.sock_read == node_upload.READ_SECONDS == 60
     window = node_upload.Window.of(Active({"kind": "census", "start_at": "2026-11-26T19:00Z"}), 2)
-    assert window.options == {}
-    assert node_upload.Window.of(None, 2).options == {}
+    assert window.options == {"expect100": True}  # the body only after 100 Continue
+    assert node_upload.Window.of(None, 2).options == {"expect100": True}
+    pulse = node_upload.Window.of(Active({"kind": "pulse", "start_at": "2026-11-26T19:00Z"}), 2)
+    assert pulse.options == {"expect100": True, "timeout": limit}
 
 
 async def test_a_blocked_orchestrator_loses_no_run_and_alerts_while_blocked(
