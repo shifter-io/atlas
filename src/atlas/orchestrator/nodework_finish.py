@@ -34,7 +34,7 @@ COUNTERS = (
     "bytes_down",
 )
 
-# The run's end in one statement. The self-join reads the row as it was before this update:
+# The run's end in one statement. The self-join (`was`) reads the row as it was before this update:
 # `reaped` is whether a browser run the reaper abandoned (browser_hosts.REASONS) ends now, so
 # an ordinary finish runs no other statement for it (ALERT-ABANDONED-1).
 FINISH_SQL = (
@@ -42,10 +42,10 @@ FINISH_SQL = (
     "last_progress_at=%(now)s,started_at=coalesce(br.started_at,%(started)s),"
     "stop_reason=%(stop_reason)s,error=%(error)s,"
     + ",".join(f"{key}=%({key})s" for key in COUNTERS)
-    + " FROM batch_runs old JOIN test_batches b USING(batch_id) "
-    "WHERE br.batch_id=%(batch)s AND br.node_id=%(node)s AND old.batch_id=br.batch_id "
-    "AND old.product_id=br.product_id AND br.status IN ('running','uploading') "
-    f"RETURNING br.status,br.product_id,(b.kind='{BROWSER_KIND}' AND old.error IN "
+    + " FROM batch_runs was JOIN test_batches b USING(batch_id) "
+    "WHERE br.batch_id=%(batch)s AND br.node_id=%(node)s AND was.batch_id=br.batch_id "
+    "AND was.product_id=br.product_id AND br.status IN ('running','uploading') "
+    f"RETURNING br.status,br.product_id,(b.kind='{BROWSER_KIND}' AND was.error IN "
     f"({','.join(repr(reason) for reason in REASONS)})) AS reaped"
 )
 

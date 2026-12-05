@@ -33,6 +33,8 @@ D = (DAY - EPOCH) // PERIOD
 MINUTE = timedelta(minutes=1)
 ALERTS = "SELECT dedupe_key,message,occurrences,acknowledged_at IS NULL FROM alerts WHERE kind=%s"
 RUNS = "SELECT data->'runs' FROM alerts WHERE kind=%s"
+REOPEN = "UPDATE batch_runs SET status='uploading',error='stale' WHERE batch_id=%s RETURNING 1"
+NOTE = "SELECT data->>'note' FROM alerts WHERE kind=%s"
 
 
 @pytest.fixture
@@ -165,6 +167,15 @@ async def test_a_browser_run_without_progress_is_abandoned_after_stall_minutes(
     assert reply == {"stop": False}
     assert run(database, batch) == ("failed", "stale", t + 33 * MINUTE)
     assert (await browser_plan(db, entries[1].start - 2 * MINUTE, settings))["created"] == 1
+    # Its late upload (browser_ingest._reopen) ending failed keeps the alert; done closes it.
+    for status in ("failed", "completed"):
+        query(database, REOPEN, (batch,))
+        summary = {"status": status, "completed": 100, "successes": 12}
+        await nodework.finish_run(db, node, batch, summary, None, t + 40 * MINUTE)
+        assert query(database, ALERTS, (ABANDONED_ALERT,))[0][3] is (status == "failed")
+    assert query(database, NOTE, (ABANDONED_ALERT,)) == [
+        (f"run {batch} finished after being reaped",)
+    ]
 
 
 async def test_a_browser_run_past_its_deadline_is_abandoned(database, db, tmp_path):
