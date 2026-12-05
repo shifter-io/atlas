@@ -318,14 +318,19 @@ jobs:
           fi
 
           # This shard's test files (the "What this run tests" step); never none, which would
-          # run every test.
+          # run every test. pytest still collects tests/ and leaves out every other test file
+          # (--ignore): given the files as arguments, each worker took 5 times as long to collect.
           mapfile -t selected < "$EV/tests.txt"
           [ "${#selected[@]}" -gt 0 ] && [ -n "${selected[0]}" ] || { echo "no test files in shard $SHARD"; exit 1; }
+          ignored=()
+          for file in tests/test_*.py; do
+            grep -qxF "$file" "$EV/tests.txt" || ignored+=("--ignore=$file")
+          done
 
           # Is any test marked serial? Collected alongside the tests (exit 5: none), so an empty
           # serial set costs nothing; any other status runs the set, which then reports it.
           ( rc=0; nice -n 19 uv run --no-editable pytest -p no:cacheprovider -p no:xdist --collect-only -q \
-              -m serial "${selected[@]}" > "$EV/serial-collect.log" 2>&1 || rc=$?; echo "$rc" > "$EV/serial-collect" ) &
+              -m serial "${ignored[@]}" > "$EV/serial-collect.log" 2>&1 || rc=$?; echo "$rc" > "$EV/serial-collect" ) &
           collecting=$!
 
           # Without a cached one, pytest's assertion-rewrite cache (tests/__pycache__), written
@@ -356,14 +361,14 @@ jobs:
           start=$(date +%s.%N)
           CI_TIMELINE=1 uv run --no-editable pytest -p no:cacheprovider -rs -n auto --dist worksteal -m "not serial" \
             --cov=atlas --cov-branch --cov-report= --junitxml="$EV/junit.xml" --durations=25 \
-            "${selected[@]}" | tee "$EV/pytest.log" || tests=$?
+            "${ignored[@]}" | tee "$EV/pytest.log" || tests=$?
           span pytest "$start"
           serial=0
           wait "$collecting"
           if [ "$(cat "$EV/serial-collect")" != 5 ]; then
             # After a clean collection (exit 0), only the files that hold serial tests: importing
             # every test module again took most of the set's time (CI-TIME-2). Otherwise, or
-            # when no file is read from it, the whole selection, which then reports the problem.
+            # when no file is read from it, the shard's files, which then report the problem.
             serial_files=()
             if [ "$(cat "$EV/serial-collect")" = 0 ]; then
               mapfile -t serial_files < <(sed -nE 's/^(tests\/[^:]+\.py)(::.*|: [0-9]+)$/\1/p' \
@@ -513,9 +518,10 @@ jobs:
             [ -s "$file" ] || { echo "tier1 coverage: shard $shard's data missing"; exit 1; }
             data+=("$file")
           done
-          # The CI servers measured the installed package in their virtualenvs: report it as
-          # this checkout's src/atlas/ (coverage's [paths]), the files diff-cover compares.
-          printf '[paths]\nsource =\n    %s/src/atlas/\n    **/site-packages/atlas/\n' "$PWD" > "$RUNNER_TEMP/combine.rc"
+          # The CI servers measured their own checkout's src/atlas/ (pytest's pythonpath), or
+          # an installed copy: report both as this checkout's (coverage's [paths]), the files
+          # diff-cover compares.
+          printf '[paths]\nsource =\n    %s/src/atlas/\n    **/src/atlas/\n    **/site-packages/atlas/\n' "$PWD" > "$RUNNER_TEMP/combine.rc"
           uv run --no-editable coverage combine --rcfile="$RUNNER_TEMP/combine.rc" "${data[@]}"
           # diff-cover reads the XML, coverage_gate.py the JSON.
           uv run --no-editable coverage xml -q -o "$EV/coverage.xml"

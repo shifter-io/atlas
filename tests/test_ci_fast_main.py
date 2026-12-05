@@ -243,13 +243,20 @@ def test_tier1_runs_in_two_shards_and_one_coverage_job_after_both():
         assert any(s.get("name", "").startswith(name) for s in combined["steps"]), name
 
 
-def _shard_data(path: Path, venv: str, lines: list[int]) -> None:
-    """A shard's coverage data: lines of atlas/x.py as measured in `venv` on a CI server."""
+def _shard_data(path: Path, measured: str, lines: list[int]) -> None:
+    """A shard's coverage data: lines of the file `measured` on a CI server."""
     path.parent.mkdir(parents=True)
     data = coverage.CoverageData(basename=str(path))
     arcs = [(-1, lines[0]), *zip(lines, lines[1:], strict=False), (lines[-1], -1)]
-    data.add_arcs({f"{venv}/lib/python3.12/site-packages/atlas/x.py": arcs})
+    data.add_arcs({measured: arcs})
     data.write()
+
+
+# Where a CI server measured atlas/x.py: its checkout (pytest's pythonpath) or a virtualenv.
+MEASURED = {
+    1: "/opt/runner/_work/atlas/atlas/src/atlas/x.py",
+    2: "/srv/cache/venv/lib/python3.12/site-packages/atlas/x.py",
+}
 
 
 def _combine(tmp_path: Path, shards: dict[int, list[int]]) -> subprocess.CompletedProcess[str]:
@@ -258,7 +265,7 @@ def _combine(tmp_path: Path, shards: dict[int, list[int]]) -> subprocess.Complet
     (checkout / "src" / "atlas" / "x.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
     for shard, lines in shards.items():
         data = tmp_path / "shards" / f"tier1-coverage-{shard}" / ".coverage"
-        _shard_data(data, f"/srv{shard}/venv", lines)
+        _shard_data(data, MEASURED[shard], lines)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     # `uv run --no-editable coverage ...` as this test's Python's coverage.
@@ -282,7 +289,7 @@ def test_tier1_coverage_combines_both_shards_as_this_checkout_s_files(tmp_path):
     done = _combine(tmp_path, {1: [1, 2], 2: [4]})
     assert done.returncode == 0, done.stdout + done.stderr
     files = json.loads((tmp_path / "ev" / "coverage.json").read_text())["files"]
-    # Two servers' virtualenvs, one file of the checkout, both shards' lines.
+    # Two servers' paths, one file of this checkout, both shards' lines.
     assert list(files) == ["src/atlas/x.py"]
     assert files["src/atlas/x.py"]["executed_lines"] == [1, 2, 4]
     assert 'filename="src/atlas/x.py"' in (tmp_path / "ev" / "coverage.xml").read_text()

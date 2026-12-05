@@ -353,19 +353,35 @@ def test_tier1_fails_when_its_scope_fails_and_runs_the_list_in_both_pytest_runs(
     env["PATH"] = f"{good / 'bin'}{os.pathsep}{env['PATH']}"
     assert subprocess.run([*BASH, run], cwd=good, env=env, capture_output=True).returncode != 0
     tests = _step("ci.yml", "tier1", "Checks in the background, tests in parallel")["run"]
-    # The parallel run, the serial set and its collection: always the shard's files.
-    assert tests.count('"${selected[@]}"') == 3
+    # The parallel run and the serial collection leave out the other shards' files; the
+    # serial set runs the files that hold serial tests, or else the shard's.
+    assert tests.count('"${ignored[@]}"') == 2
+    assert 'serial_files=("${selected[@]}")' in tests
     assert 'mapfile -t selected < "$EV/tests.txt"' in tests
 
 
-def test_tier1_never_runs_an_empty_shard_as_every_test(tmp_path):
+def _shard_args(tmp_path: Path, listed: str) -> subprocess.CompletedProcess[str]:
+    """The tests step's shard selection on a checkout of tests a to c, then its --ignore list."""
     block = _step("ci.yml", "tier1", "Checks in the background, tests in parallel")["run"]
     start = block.index("mapfile -t selected")
-    check = block[start : block.index("\n", block.index("\n", start) + 1)]
-    for listed, status in (("", 1), ("\n", 1), ("tests/test_a.py\n", 0)):
-        (tmp_path / "tests.txt").write_text(listed)
-        env = {**os.environ, "EV": str(tmp_path), "SHARD": "2"}
-        assert subprocess.run([*BASH, check], env=env, capture_output=True).returncode == status
+    check = block[start : block.index("\ndone\n", start) + len("\ndone\n")]
+    _tree(tmp_path, {f"tests/test_{name}.py": "" for name in "abc"})
+    (tmp_path / "tests.txt").write_text(listed)
+    env = {**os.environ, "EV": str(tmp_path), "SHARD": "2"}
+    script = check + 'printf "%s\\n" "${ignored[@]}"\n'
+    return subprocess.run([*BASH, script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+def test_tier1_never_runs_an_empty_shard_as_every_test(tmp_path):
+    for i, listed in enumerate(("", "\n")):
+        done = _shard_args(tmp_path / str(i), listed)
+        assert done.returncode == 1 and "no test files in shard 2" in done.stdout
+
+
+def test_tier1_leaves_out_every_test_file_of_the_other_shard(tmp_path):
+    done = _shard_args(tmp_path, "tests/test_b.py\n")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["--ignore=tests/test_a.py", "--ignore=tests/test_c.py"]
 
 
 @pytest.mark.parametrize(
