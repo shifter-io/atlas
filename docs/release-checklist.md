@@ -81,3 +81,17 @@ change: it is the one list of the URLs to check.
    Never copy or render the unit onto the server by hand. A line that cannot wait for that step
    (as `MALLOC_ARENA_MAX=4` on 29 Nov 2026) goes in as an operator drop-in, with its start check,
    and is named in the deploy report (docs/campaign.html, "Which units a deploy installs").
+6. A deploy that stops with `the installed atlas in <venv> is not <commit>'s src/atlas; nothing
+   was switched` failed the installed-package check (`scripts/server-setup.sh`, `installed`;
+   DEPLOY-CHECK-1). It compares the venv's `atlas` package, file for file and byte for byte,
+   with what the commit's wheel ships: every file of `src/atlas`, plus each
+   `[tool.hatch.build.targets.wheel.force-include]` entry of `pyproject.toml` whose target is
+   inside the package (`configs/*` as `atlas/configs/*`, `scripts/db/overlap-combos.sql` as
+   `atlas/overlap/overlap-combos.sql`; a folder entry stands for its files). Only `__pycache__`
+   is left out. The lines above the message name each file: `differs`, `missing` (in the
+   source, not installed), `extra` (installed, not in the source) or `no source` (a
+   force-include whose source file the commit lacks). The check runs after `uv sync` has
+   installed the package, so the orchestrator may already run the new code while the API and
+   the droplet wheel stay on the old commit: roll back as in step 3 and report the lines.
+   `tests/test_installed_check.py` runs the same check on the repository's own wheel in CI, so
+   a `pyproject.toml` or file layout the deploy would refuse fails there first.
