@@ -1,5 +1,6 @@
 """Browser bundle ingest (K-BP7), concurrency and run states: uploads at once, the ingest
-semaphore, duplicates in flight, archive and database failures, late and stopped runs."""
+semaphore, duplicates in flight, archive and database failures, late and stopped runs; a late
+run that ends done closes its browser_run_abandoned alert (ALERT-ABANDONED-1)."""
 
 import asyncio
 
@@ -17,11 +18,13 @@ from browser_ingest_cases import (
     upload,
 )
 from orchestrator_cases import query
+from psycopg.types.json import Jsonb
 
 from atlas.archive import ArchiveError
 from atlas.archive.spaces import Spaces
 from atlas.browser import contracts as bc
-from atlas.orchestrator import browser_ingest
+from atlas.orchestrator import browser_ingest, nodework_finish
+from atlas.orchestrator.browser_hosts import ABANDONED_ALERT
 from atlas.storage import connect
 
 # The fixtures (db, client, scratch, world) are browser_ingest_cases'.
@@ -154,6 +157,11 @@ async def test_a_late_upload_for_a_reaped_run_is_ingested_and_closes_the_batch_d
 ):
     batch_id = browser_run(database, "alpha")
     with connect(database) as conn:  # what the reaper leaves: run failed 'stale', batch failed
+        conn.execute(  # and its host's alert of the day (browser_hosts.abandoned)
+            "INSERT INTO alerts(kind,severity,message,data,dedupe_key) VALUES "
+            "(%s,'major','abandoned',%s,%s)",
+            (ABANDONED_ALERT, Jsonb({"runs": [batch_id]}), f"{ABANDONED_ALERT}:mini-1:x"),
+        )
         conn.execute(
             "UPDATE batch_runs SET status='failed',error='stale',stop_reason='error',"
             "finished_at=now() WHERE batch_id=%s",
@@ -172,6 +180,27 @@ async def test_a_late_upload_for_a_reaped_run_is_ingested_and_closes_the_batch_d
     assert query(database, "SELECT status FROM test_batches WHERE batch_id=%s", (batch_id,)) == [
         ("done",)
     ]
+    assert query(
+        database,
+        "SELECT data->>'note',acknowledged_at IS NOT NULL FROM alerts WHERE kind=%s",
+        (ABANDONED_ALERT,),
+    ) == [(f"run {batch_id} finished after being reaped", True)]
+
+
+async def test_an_ordinary_finish_never_looks_at_the_abandoned_alerts(
+    database, client, world, scratch, monkeypatch
+):
+    calls = []
+
+    async def finished(conn, batch_id):
+        calls.append(batch_id)
+
+    monkeypatch.setattr(nodework_finish, "finished", finished)
+    batch_id = browser_run(database, "alpha")  # never reaped
+    data, run_id = await make_bundle(world["tmp"], batch_id)
+    status, body, _ = await upload(client, world["tokens"]["alpha"], batch_id, data, run_id)
+    assert status == 200 and body["status"] == "done", body
+    assert calls == []
 
 
 @pytest.mark.parametrize("state", ["killed", "skipped"])

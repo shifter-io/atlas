@@ -9,7 +9,7 @@ from typing import Any
 
 import psycopg
 
-from ..browser.contracts import CHROME_OUTDATED
+from ..browser.contracts import BROWSER_KIND, CHROME_OUTDATED
 from .batches import (
     _moment,
     census_down,
@@ -18,7 +18,7 @@ from .batches import (
     close_batch,
     run_finished,
 )
-from .browser_hosts import chrome_outdated
+from .browser_hosts import REASONS, chrome_outdated, finished
 from .db import Database
 from .sqlrows import _now, _row
 
@@ -32,6 +32,21 @@ COUNTERS = (
     "proxy_errors",
     "bytes_up",
     "bytes_down",
+)
+
+# The run's end in one statement. The self-join reads the row as it was before this update:
+# `reaped` is whether a browser run the reaper abandoned (browser_hosts.REASONS) ends now, so
+# an ordinary finish runs no other statement for it (ALERT-ABANDONED-1).
+FINISH_SQL = (
+    "UPDATE batch_runs br SET status=%(status)s,run_key=%(run_key)s,finished_at=%(now)s,"
+    "last_progress_at=%(now)s,started_at=coalesce(br.started_at,%(started)s),"
+    "stop_reason=%(stop_reason)s,error=%(error)s,"
+    + ",".join(f"{key}=%({key})s" for key in COUNTERS)
+    + " FROM batch_runs old JOIN test_batches b USING(batch_id) "
+    "WHERE br.batch_id=%(batch)s AND br.node_id=%(node)s AND old.batch_id=br.batch_id "
+    "AND old.product_id=br.product_id AND br.status IN ('running','uploading') "
+    f"RETURNING br.status,br.product_id,(b.kind='{BROWSER_KIND}' AND old.error IN "
+    f"({','.join(repr(reason) for reason in REASONS)})) AS reaped"
 )
 
 
@@ -57,6 +72,7 @@ async def finish_run(
 
     Its tape events carry the run's own times (TAPE-TIME-1): census_finished its reported
     finish (never after `now`), a census outage's down and recovered the outage's start and end.
+    A browser run done after the reaper abandoned it closes its alert (browser_hosts.finished).
     """
     now = _now(now)
     ended = min(_moment(summary.get("finished_at")) or now, now)
@@ -73,12 +89,7 @@ async def finish_run(
         await _row(conn, "SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
         updated = await _row(
             conn,
-            "UPDATE batch_runs SET status=%(status)s,run_key=%(run_key)s,finished_at=%(now)s,"
-            "last_progress_at=%(now)s,started_at=coalesce(started_at,%(started)s),"
-            "stop_reason=%(stop_reason)s,error=%(error)s,"
-            + ",".join(f"{key}=%({key})s" for key in COUNTERS)
-            + " WHERE batch_id=%(batch)s AND node_id=%(node)s "
-            "AND status IN ('running','uploading') RETURNING status,product_id",
+            FINISH_SQL,
             values
             | {
                 "status": "done" if completed else "failed",
@@ -100,6 +111,8 @@ async def finish_run(
         await census_down(conn, batch_id, product_id, summary)
         await close_batch(conn, batch_id, now)
         await census_retry(conn, batch_id, product_id, now)
+        if updated["reaped"] and updated["status"] == "done":
+            await finished(conn, batch_id)  # a run abandoned earlier closes its alert
         return updated["status"]
 
 

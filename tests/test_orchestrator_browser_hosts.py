@@ -1,6 +1,7 @@
 """A browser host's run limit and stuck runs (orchestrator/browser_hosts.py, BROWSER-HOST-LIMIT-1):
 the queue planner never opens past browsers_per_host, last_progress_at moves only with the
-counters, and the reaper abandons a browser run without progress or past its deadline."""
+counters, and the reaper abandons a browser run without progress or past its deadline; its alert
+pages only for an unreachable node and closes once its runs finish (ALERT-ABANDONED-1)."""
 
 from dataclasses import replace
 from datetime import timedelta
@@ -13,7 +14,13 @@ from test_browser_settings import write
 from atlas.browser.settings import load_settings
 from atlas.orchestrator import browser, nodework
 from atlas.orchestrator.browser import browser_plan
-from atlas.orchestrator.browser_hosts import ABANDONED_ALERT, OUTDATED_ALERT, OVER_ALERT
+from atlas.orchestrator.browser_hosts import (
+    ABANDONED_ALERT,
+    OUTDATED_ALERT,
+    OVER_ALERT,
+    abandoned,
+    finished,
+)
 from atlas.orchestrator.browser_queue import EPOCH, queues
 from atlas.orchestrator.db import Database
 from atlas.orchestrator.nodes import issue_token
@@ -25,6 +32,7 @@ LEAD = timedelta(seconds=60)
 D = (DAY - EPOCH) // PERIOD
 MINUTE = timedelta(minutes=1)
 ALERTS = "SELECT dedupe_key,message,occurrences,acknowledged_at IS NULL FROM alerts WHERE kind=%s"
+RUNS = "SELECT data->'runs' FROM alerts WHERE kind=%s"
 
 
 @pytest.fixture
@@ -55,6 +63,14 @@ def setup(database, tmp_path, **schedule):
     path = write(tmp_path, doc)
     settings = load_settings(path)
     return settings, queues(settings)[0].entries(D, LEAD), nodes, path
+
+
+def heartbeat(database, node, at):
+    query(
+        database,
+        "UPDATE nodes SET last_heartbeat=%s WHERE node_id=%s RETURNING 1",
+        (at, node["node_id"]),
+    )
 
 
 async def started(db, database, settings, nodes, entry):
@@ -134,10 +150,14 @@ async def test_a_browser_run_without_progress_is_abandoned_after_stall_minutes(
     assert await nodework.reap(db, t + 21 * MINUTE) == {"failed": {}, "closed": 0}
     assert await nodework.reap(db, t + 32 * MINUTE) == {"failed": {"stale": 1}, "closed": 1}
     assert run(database, batch)[:2] == ("failed", "stale")
-    message = f"browser-1: browser run {batch} (ai_chatgpt) made no progress; abandoned"
+    message = (
+        f"browser-1: browser run {batch} (ai_chatgpt) made no progress, its node never sent a "
+        "heartbeat; abandoned"
+    )
     assert query(database, ALERTS, (ABANDONED_ALERT,)) == [
         (f"{ABANDONED_ALERT}:browser-1:2026-11-08", message, 1, True)
     ]
+    assert query(database, RUNS, (ABANDONED_ALERT,)) == [([batch],)]
     assert query(database, "SELECT count(*) FROM alerts") == [(1,)]  # no run_stale beside it
     # Its node, silent only to the manager, may still finish it (BROWSER-COVERAGE-1; told to
     # stop past its deadline: test_browser_stale_finish.py); the host's place is free.
@@ -154,6 +174,7 @@ async def test_a_browser_run_past_its_deadline_is_abandoned(database, db, tmp_pa
     t = entries[0].start
     for minute in (100, 119):  # progress, yet slow: only the deadline ends it
         await nodework.progress(db, node, batch, {"requests": minute}, t + minute * MINUTE)
+    heartbeat(database, node, t + 121 * MINUTE)  # alive: a run past its deadline alerts anyway
     assert await nodework.reap(db, t + 119 * MINUTE) == {"failed": {}, "closed": 0}
     assert await nodework.reap(db, t + 121 * MINUTE) == {"failed": {"deadline": 1}, "closed": 1}
     assert run(database, batch)[:2] == ("failed", "deadline")
@@ -197,3 +218,57 @@ async def test_a_run_refused_for_an_outdated_chrome_alerts_once_a_day_per_host(
     node, batch = await started(db, database, settings, nodes, entries[2])
     await nodework.fail_run(db, node, batch, "node error (OSError)", entries[2].start)
     assert len(query(database, ALERTS, (OUTDATED_ALERT,))) == 1
+
+
+async def test_a_stale_run_whose_node_still_heartbeats_does_not_page(database, db, tmp_path):
+    settings, entries, nodes, _ = setup(database, tmp_path)
+    node, batch = await started(db, database, settings, nodes, entries[0])
+    t = entries[0].start
+    await nodework.progress(db, node, batch, {"requests": 99}, t + MINUTE)
+    heartbeat(database, node, t + 31 * MINUTE)  # within node.offline_seconds of the reap
+    assert await nodework.reap(db, t + 32 * MINUTE) == {"failed": {"stale": 1}, "closed": 1}
+    assert query(database, ALERTS, (ABANDONED_ALERT,)) == []
+    # Alive, only no progress: the reaper's minor run_stale, which the router never pages.
+    assert query(database, "SELECT kind,severity FROM alerts") == [("run_stale", "minor")]
+    # Silent for longer than node.offline_seconds: the next stale run of the host alerts.
+    node, batch = await started(db, database, settings, nodes, entries[1])
+    t = entries[1].start
+    heartbeat(database, node, t + 20 * MINUTE)
+    assert await nodework.reap(db, t + 32 * MINUTE) == {"failed": {"stale": 1}, "closed": 1}
+    assert query(database, ALERTS, (ABANDONED_ALERT,))[0][1].endswith(
+        "made no progress, its node silent 12 min; abandoned"
+    )
+
+
+async def test_an_abandoned_alert_closes_once_its_runs_finish(database, db):
+    prepare(database)
+    now = DAY.replace(hour=19, minute=36)
+    key = f"{ABANDONED_ALERT}:browser-1:{now.date().isoformat()}"
+    run = {"host": "browser-1", "node_id": 999999, "target_id": "google_search"}
+    async with db.transaction() as conn:
+        assert await abandoned(conn, 290591, run | {"error": "deadline"}, now)
+        assert await abandoned(conn, 290592, run | {"error": "stale"}, now)
+        await finished(conn, 290592)  # 33 s later its late upload arrived
+    assert query(database, ALERTS, (ABANDONED_ALERT,))[0][2:] == (2, True)  # 290591 is open
+    assert query(database, RUNS, (ABANDONED_ALERT,)) == [([290591],)]
+    async with db.transaction() as conn:
+        await finished(conn, 290591)
+        await finished(conn, 1)  # a run never abandoned: no change
+    assert query(
+        database, "SELECT data->'runs',data->>'note',acknowledged_at IS NULL FROM alerts"
+    ) == [([], "run 290591 finished after being reaped", False)]
+    # The next abandoned run of the host and day reopens it with a list of its own.
+    async with db.transaction() as conn:
+        await abandoned(conn, 290593, run | {"error": "stale"}, now)
+    assert query(database, RUNS + " AND acknowledged_at IS NULL", (ABANDONED_ALERT,)) == [
+        ([290593],)
+    ]
+    # An alert raised before ALERT-ABANDONED-1 lists no runs: its batch_id closes it.
+    query(
+        database,
+        "UPDATE alerts SET data=data-'runs' WHERE dedupe_key=%s RETURNING 1",
+        (key,),
+    )
+    async with db.transaction() as conn:
+        await finished(conn, 290593)
+    assert query(database, ALERTS, (ABANDONED_ALERT,))[0][3] is False

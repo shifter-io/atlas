@@ -262,7 +262,8 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "manager:pulse_nodes_lost:20261128T10": ("page", 15 * MIN),
         "manager:pulse_cells_lost:20261128T10": ("digest", 0),
         "manager:browser_host_over_limit:mini-2": ("page", 60 * MIN),
-        "manager:browser_run_abandoned:mini-2:20261128": ("page", 15 * MIN),
+        # Its own row (ALERT-ABANDONED-1): a late finish closes it first; one reminder a day.
+        "manager:browser_run_abandoned:mini-2:2026-11-28": ("page", 60 * MIN),
         "event:atlas-hourly-1764324000.service": ("page", 0),
         "event:atlas-pulse-1764324000.service": ("page", 0),
         "event:test machines": ("page", 0),
@@ -278,6 +279,9 @@ def test_the_policy_table(tmp_path: Path) -> None:
     for name, (action, grace) in expect.items():
         rule = router.rule_for(rules, name)
         assert (rule.action, rule.grace) == (action, grace), name
+    abandoned = router.rule_for(rules, "manager:browser_run_abandoned:mini-2:2026-11-28")
+    assert abandoned.repeat == 24 * 60 * MIN
+    assert "a run that finishes later closes this alert" in abandoned.todo
     bad = tmp_path / "policy.txt"
     bad.write_text("x* | sometimes | 0 | 6 |\n")
     with pytest.raises(ValueError, match="unknown action"):
@@ -466,8 +470,10 @@ def test_one_off_rules_repeat_after_30_days_and_the_others_after_6_hours() -> No
         "event:atlas-pulse-*",
         "event:test machines",
     }
+    daily = {"manager:browser_run_abandoned*"}  # one alert per host and UTC day (ALERT-ABANDONED-1)
     assert {r.name for r in rules if r.repeat == 720 * 3600} == one_off
-    assert all(r.repeat == 6 * 3600 for r in rules if r.name not in one_off)
+    assert {r.name for r in rules if r.repeat == 24 * 3600} == daily
+    assert all(r.repeat == 6 * 3600 for r in rules if r.name not in one_off | daily)
 
 
 def test_a_failed_hour_unit_pages_once_in_30_days(world) -> None:

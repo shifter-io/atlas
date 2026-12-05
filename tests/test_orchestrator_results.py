@@ -9,7 +9,7 @@ import pytest
 from orchestrator_cases import archive_bytes, planned_run, product_id, query
 from test_storage import measurement
 
-from atlas.orchestrator import batches, nodework
+from atlas.orchestrator import batches, nodework, nodework_finish
 from atlas.orchestrator.archive import ArchiveError, pack, unpack
 from atlas.orchestrator.db import put_setting
 from atlas.storage import connect
@@ -132,8 +132,14 @@ def census_summary(started, *, successes, stalled_at=None, finished=None):
 
 
 async def test_stalled_census_opens_an_outage_and_a_census_with_successes_closes_it(
-    database, db, client
+    database, db, client, monkeypatch
 ):
+    calls = []  # a census run is no browser run abandoned: no alert statement (ALERT-ABANDONED-1)
+
+    async def abandoned_finished(conn, batch_id):
+        calls.append(batch_id)
+
+    monkeypatch.setattr(nodework_finish, "finished", abandoned_finished)
     batch_id, _ = await planned_run(database, db, client)
     ((node_id,),) = query(database, "SELECT node_id FROM nodes")
     node = {"node_id": node_id}
@@ -143,6 +149,7 @@ async def test_stalled_census_opens_an_outage_and_a_census_with_successes_closes
     summary = census_summary(began, successes=120, stalled_at=down_at)
     finished = began + timedelta(minutes=15)
     assert await nodework.finish_run(db, node, batch_id, summary, None, finished) == "done"
+    assert calls == []
     # Replaying the upload changes nothing.
     assert await nodework.finish_run(db, node, batch_id, summary, None, finished) == "done"
     assert query(
