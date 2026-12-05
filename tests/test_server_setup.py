@@ -407,10 +407,10 @@ def stub(path: Path, body: str) -> None:
 
 
 # A fake uv that logs each call to uv.log beside it. `build` zips src/atlas (and the
-# FAKE_UV_COPY file) into a wheel under --out-dir (FAKE_UV_BUILD_FAIL=1: then exits 1); `python find` names the real Python; `sync`
-# installs src/atlas into $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python names as the
-# atlas package (it runs installed-check.py with the real Python); FAKE_UV_STALE=1 installs
-# nothing (uv's cached build).
+# FAKE_UV_COPY file) into a wheel under --out-dir (FAKE_UV_BUILD_FAIL=1: then exits 1);
+# `python find` names the real Python; `sync` installs src/atlas into
+# $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python names as the atlas package (it runs
+# installed-check.py with the real Python); FAKE_UV_STALE=1 installs nothing (uv's cached build).
 FAKE_UV = r"""
 echo "$*" >>"$(dirname "$0")/uv.log"
 case "$1 $2" in
