@@ -30,12 +30,12 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-from aiohttp import HttpVersion11, hdrs, web
+from aiohttp import web
 
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
-from . import admission, node_reports, nodework, pulse_enrich, results_watch
+from . import admission, node_reports, nodework, pulse_enrich, results_watch, upload_expect
 from .archive import ArchiveError, check_rows, unpack
 from .db import DEFAULTS, Database, setting
 from .events import raise_alert
@@ -49,8 +49,6 @@ CREDENTIALS_KEY: web.AppKey[str] = web.AppKey("credentials_file", str)
 # run-time one (CREDENTIALS_KEY) when unset. A missing day's partitions are made with the latter.
 INGEST_CREDENTIALS_KEY: web.AppKey[str] = web.AppKey("ingest_credentials_file", str)
 NODE_KEY: web.RequestKey[dict[str, Any]] = web.RequestKey("node", dict)
-# UPLOAD-PEAK-3: set once this request was answered 100 Continue (its body may come).
-CONTINUED_KEY: web.RequestKey[bool] = web.RequestKey("continued", bool)
 # The browser listener's TLS context: a request whose connection uses it came in on that port.
 BROWSER_TLS_KEY: web.AppKey[ssl.SSLContext] = web.AppKey("browser_tls", ssl.SSLContext)
 # The admin listener's port: set, /admin is served there alone and nothing else is.
@@ -383,24 +381,15 @@ async def results(request: web.Request) -> web.Response:
     try:
         response = await _results(request)
         status = response.status
-        _unsent(request, response)
+        upload_expect.unsent(request, response)
         return response
     except web.HTTPException as exc:
         status = exc.status
-        if _unsent(request, exc) and status == 503:  # refused before its body (UPLOAD-PEAK-3)
-            watch.refused_early(request.content.total_bytes)  # 0 unless the node sent it anyway
+        if upload_expect.unsent(request, exc) and status == 503:  # refused before its body
+            watch.refused_early(request.content.total_bytes)  # UPLOAD-PEAK-3: should be 0
         raise
     finally:
         watch.ended(status)
-
-
-def _unsent(request: web.Request, response: web.StreamResponse) -> bool:
-    """True for an answer to an upload that waits for 100 Continue and never got it: its body
-    was never sent, so the connection closes after the answer instead of waiting for one."""
-    if not _expects_continue(request) or request.get(CONTINUED_KEY):
-        return False
-    response.force_close()
-    return True
 
 
 async def _results(request: web.Request) -> web.Response:
@@ -412,7 +401,7 @@ async def _results(request: web.Request) -> web.Response:
     if run["kind"] == BROWSER_KIND:  # K-BP7: archived per run, so no generic raw spool
         from .browser_ingest import ingest_bundle
 
-        await _continue(request)
+        await upload_expect.send_continue(request)
         return await ingest_bundle(request, run, node)
     sent = _sent_sha256(request, required=False)
     answered = _answered(run)
@@ -437,12 +426,12 @@ async def _upload(
     slot through the import; one that did not is admitted only for the import, as before."""
     db, node, network = request.app[DB_KEY], request[NODE_KEY], request[NODE_KEY]["provider"]
     limits, bounds, spool_dir, (limit, wait) = await _upload_settings(db)
-    early, off = _expects_continue(request), (None, wait, None)
+    early, off = upload_expect.expects(request), (None, wait, None)
     held = (limit, wait, wait if early else None)  # early: refused at once past the wait
     with tempfile.TemporaryDirectory(prefix="atlas-upload-") as temporary:
         archive, directory = Path(temporary, "run.tar.gz"), Path(temporary, "run")
         async with _admitted(request, network, held if early else off, batch_id):
-            await _continue(request)
+            await upload_expect.send_continue(request)
             _check_sha256(sent, await _receive(request, archive, *limits))
             summary = await _summary(request, run, archive, directory, bounds)
             pulse = run["kind"] == "pulse"
@@ -500,30 +489,6 @@ def _refused_wait(value: float) -> float:
         used,
     )
     return used
-
-
-def _expects_continue(request: web.Request) -> bool:
-    """Whether the sender waits for 100 Continue before its body (UPLOAD-PEAK-3)."""
-    expect = request.headers.get(hdrs.EXPECT, "")
-    return request.version == HttpVersion11 and expect.lower() == "100-continue"
-
-
-async def _defer_continue(request: web.Request) -> None:
-    """/v1/results' Expect handler. aiohttp runs it before the middlewares, so the node and its
-    network are not known yet: it sends nothing, takes no thread and no database session, and
-    _results answers 100 Continue once the upload is admitted (_continue), or refuses it before
-    any body byte. An Expect other than 100-continue is 417, as in aiohttp's own handler."""
-    expect = request.headers.get(hdrs.EXPECT, "")
-    if request.version == HttpVersion11 and expect.lower() != "100-continue":
-        raise web.HTTPExpectationFailed(text=f"Unknown Expect: {expect}")
-
-
-async def _continue(request: web.Request) -> None:
-    """100 Continue to a sender that waits for it: its body may come now."""
-    if _expects_continue(request) and not request.get(CONTINUED_KEY):
-        await request.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
-        request.writer.output_size = 0  # the response proper has not started
-        request[CONTINUED_KEY] = True
 
 
 def _answered(run: dict[str, Any]) -> web.Response | None:
@@ -681,6 +646,6 @@ def add_routes(app: web.Application) -> None:
     app.router.add_post("/v1/register", register)
     app.router.add_get("/v1/work", work)
     app.router.add_post("/v1/progress", progress)
-    app.router.add_post("/v1/results", results, expect_handler=_defer_continue)
+    app.router.add_post("/v1/results", results, expect_handler=upload_expect.defer)
     app.router.add_post("/v1/failed", failed)
     app.router.add_post("/v1/heartbeat", heartbeat)

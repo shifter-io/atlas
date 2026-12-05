@@ -109,15 +109,21 @@ async def test_an_upload_with_expect_over_the_limit_is_503_before_any_body_byte(
 
 
 async def test_an_upload_with_expect_waits_for_a_slot_when_the_queue_is_short(
-    database, db, client, tmp_path, received
+    database, db, client, tmp_path, received, monkeypatch
 ):
     _, send, sent = await uploader(database, db, client, tmp_path)
     await set_setting(db, "results.ingest_per_network", 1)
+    queued, wait = asyncio.Event(), Admission._wait
+
+    async def waits(self, *args):
+        queued.set()
+        return await wait(self, *args)
+
+    monkeypatch.setattr(Admission, "_wait", waits)
     async with full(client.server.app) as found:
         upload = asyncio.create_task(send(expect100=True))
-        while not found.waiting:
-            await asyncio.sleep(0.01)
-        assert sent == [] and received == []
+        await asyncio.wait_for(queued.wait(), 30)
+        assert found.waiting == 1 and sent == [] and received == []
     reply = await asyncio.wait_for(upload, 30)
     assert reply.status == 200, await reply.text()
     assert sent and received == [1]
@@ -133,10 +139,11 @@ async def test_an_upload_without_expect_is_received_and_waits_for_the_import_as_
         reply = await send()
         assert reply.status == 503 and (await reply.json())["error"] == "ingest_busy"
         assert "close" not in reply.headers.get("Connection", "")
-    assert sent and received == [1]  # received first; the slot only around the import
+    assert sent and received == [1]  # received while the network's one slot was taken
     assert watch.refused == 0
     reply = await send()
     assert reply.status == 200, await reply.text()
+    assert received == [1, 0]  # no slot held while its body came: only around the import
 
 
 async def test_an_expect_other_than_100_continue_is_417(database, db, client, tmp_path):
@@ -147,15 +154,26 @@ async def test_an_expect_other_than_100_continue_is_417(database, db, client, tm
     assert reply.status == 417
 
 
-async def test_an_answer_without_100_continue_closes_the_connection(
-    database, db, client, tmp_path
+async def test_an_upload_with_expect_past_the_process_s_concurrency_is_refused_unsent(
+    database, db, client, tmp_path, watch
 ):
-    """A run that takes no data now is answered without asking for its body."""
     _, send, sent = await uploader(database, db, client, tmp_path)
     await set_setting(db, "results.ingest_concurrency", 0)
     reply = await send(expect100=True)
     assert reply.status == 503 and reply.headers["Connection"] == "close"
-    assert sent == []
+    assert sent == [] and (watch.refused, watch.refused_bytes) == (1, 0)
+
+
+async def test_a_stored_run_is_answered_without_its_body(database, db, client, tmp_path, watch):
+    """A retry after a lost answer: the stored run's key, the body never asked for."""
+    _, send, sent = await uploader(database, db, client, tmp_path)
+    first = await send(expect100=True)
+    assert first.status == 200, await first.text()
+    sent.clear()
+    reply = await send(expect100=True)
+    assert reply.status == 200 and reply.headers["Connection"] == "close"
+    assert (await reply.json())["run_key"] == (await first.json())["run_key"]
+    assert sent == [] and watch.refused == 0
 
 
 async def test_an_admission_wait_at_or_over_55_seconds_is_refused_and_logged_once(db, caplog):
@@ -294,6 +312,42 @@ async def test_the_mean_hold_time_moves_by_a_fifth_toward_each_new_one_and_is_lo
         await _measured(found, clock, "a", 20)
     assert found.hold("a") == pytest.approx(12.0)
     assert caplog.text.count("upload slot hold time per network (mean): a 10.0s") == 1
+
+
+async def test_a_slot_handed_to_a_waiter_cancelled_at_that_moment_goes_to_the_next():
+    found = Admission()
+    holder = found.slot("a", 1, 1)
+    await holder.__aenter__()
+    first = asyncio.create_task(_enter(found, "a"))
+    second = asyncio.create_task(_enter(found, "a"))
+    await asyncio.sleep(0)
+    assert found.waiting == 2
+    await holder.__aexit__(None, None, None)  # the slot goes to the first waiter ...
+    first.cancel()  # ... cancelled before it could run
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    assert await asyncio.wait_for(second, 5) == 1
+    assert found.running("a") == 0 and found.waiting == 0
+
+
+async def _enter(found, network):
+    async with found.slot(network, 1, 5):
+        return found.running(network)
+
+
+async def test_a_failed_upload_is_no_measured_hold_and_the_log_waits_for_the_hour_start(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(admission, "LOG_MINUTES", 0)  # past the first minutes of every hour
+    clock = Clock()
+    found = Admission(clock)
+    with pytest.raises(ValueError), caplog.at_level(logging.INFO, logger=admission.__name__):
+        async with found.slot("a", 1, 1):
+            clock.now += 5
+            raise ValueError("refused")
+    assert found.hold("a") == admission.HOLD_START
+    await _measured(found, clock, "a", 10)
+    assert found.hold("a") == 10 and "hold time" not in caplog.text
 
 
 async def test_without_a_measured_hold_time_an_upload_with_expect_waits_as_before(monkeypatch):

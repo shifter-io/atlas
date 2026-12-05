@@ -105,11 +105,12 @@ class Admission:
             await self._wait(network, limit, wait, waiter, batch_id)
         else:
             self._running[network] = self.running(network) + 1
-        taken = self._clock()
+        taken, held = self._clock(), None
         try:
             yield
+            held = self._clock() - taken  # only a block that ended well is a measured hold
         finally:
-            self._release(network, limit, self._clock() - taken)
+            self._release(network, limit, held)
 
     def stored(self, batch_id: int) -> None:
         """A batch's run was imported: its first refusal is forgotten FORGET seconds from now."""
