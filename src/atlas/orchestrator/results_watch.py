@@ -14,16 +14,23 @@ The alert (one row, `results_stalled`, bumped each minute the stall lasts, so th
 post it once) is acknowledged by the job's first tick after an upload is answered 2xx again. The
 state is the process's own: after a restart the first 2xx acknowledges an alert an earlier
 process left open.
+
+UPLOAD-PEAK-3: it also counts the uploads refused before their body (Expect: 100-continue,
+503 ingest_busy) and the body bytes received for them, which should stay 0; the job logs both
+totals each minute they grew.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any
 
 from .db import Database, setting
 from .events import raise_alert
+
+log = logging.getLogger(__name__)
 
 KIND = "results_stalled"
 RETRIED = (408, 429)  # with every 5xx: the statuses a node retries (node.NodeAgent._call)
@@ -39,6 +46,13 @@ class ResultsWatch:
     open: int = 0  # uploads being received or imported now
     # When the job last raised the alert; -inf: an earlier process may have left it open.
     alerted_at: float | None = float("-inf")
+    refused: int = 0  # uploads refused before their body (UPLOAD-PEAK-3)
+    refused_bytes: int = 0  # the body bytes received for those; should stay 0
+    logged: int = 0  # `refused` when the job last logged it
+
+    def refused_early(self, received: int) -> None:
+        self.refused += 1
+        self.refused_bytes += received
 
     def began(self, now: float | None = None) -> None:
         if self.waiting_at is None:
@@ -72,6 +86,13 @@ async def check(
 ) -> dict[str, Any]:
     """The job `results_watch`: raise `results_stalled` during a stall, acknowledge it after."""
     now = time.monotonic() if now is None else now
+    if watch.refused != watch.logged:
+        watch.logged = watch.refused
+        log.info(
+            "uploads refused before their body: %d, body bytes received for them: %d",
+            watch.refused,
+            watch.refused_bytes,
+        )
     async with db.connection() as conn:
         minutes = float(await setting(conn, "results.stalled_alert_minutes"))
     silent = watch.stalled(now, minutes * 60)
