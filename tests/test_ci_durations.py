@@ -169,8 +169,25 @@ def test_from_run_downloads_the_run_s_ci_timing_artifact(tmp_path):
     assert result.returncode == 0, result.stderr
     assert json.loads(out.read_text()) == {"tests/test_ci_durations.py::test_x": 4.0}
     call = (store / "calls.txt").read_text().split()
-    assert call[:5] == ["run", "download", "7", "--name", "ci-timing"]
+    assert call[:5] == ["run", "download", "7", "--pattern", "ci-timing*"]
     assert call[-2:] == ["-R", "owner/repo"]
+
+
+def test_from_run_reads_every_tier1_shard_s_artifact(tmp_path):
+    # TIER1-TIME-2: one ci-timing-<shard> artifact per shard, each test in one of them.
+    store, env = fake_gh(tmp_path)
+    this_file_junit(store / "9" / "ci-timing-1", "junit.xml", [("test_x", 4.0)])
+    this_file_junit(store / "9" / "ci-timing-1", "junit-serial.xml", [("test_s", 3.0)])
+    this_file_junit(store / "9" / "ci-timing-2", "junit.xml", [("test_y", 5.0)])
+    this_file_junit(store / "9" / "api-timing", "junit.xml", [("test_api", 9.0)])
+    out = tmp_path / "durations.json"
+
+    result = run("--from-run", 9, "--out", out, env=env)
+
+    assert result.returncode == 0, result.stderr
+    test = "tests/test_ci_durations.py::"
+    expected = {f"{test}test_s": 3.0, f"{test}test_x": 4.0, f"{test}test_y": 5.0}
+    assert json.loads(out.read_text()) == expected
 
 
 def test_errors_write_nothing(tmp_path):
@@ -183,7 +200,7 @@ def test_errors_write_nothing(tmp_path):
     empty = run(tmp_path / "empty", "--out", out)
     bad = run(tmp_path / "bad.xml", "--out", out)
 
-    assert missing.returncode == 1 and "run 8: no ci-timing artifact" in missing.stderr
+    assert missing.returncode == 1 and "run 8: no ci-timing* artifact" in missing.stderr
     assert empty.returncode == 1 and "no junit*.xml" in empty.stderr
     assert bad.returncode == 1 and "not junit XML" in bad.stderr
     assert not out.exists()

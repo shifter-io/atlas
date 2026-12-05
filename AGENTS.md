@@ -47,16 +47,19 @@ Careful paths: `src/atlas/calculated/`, `src/atlas/detect.py`, `src/atlas/traffi
   its tests build; under 3 minutes), on the pull request and in the merge queue. Lint, every
   test and the coverage gates run as full testing (`.github/workflows/full-testing.yml`) on
   every push to `main`, one round at a time on the newest `main`, and nightly: it calls
-  `ci.yml`, `api.yml` and `public.yml` below, whose check runs are then named `ci / tier1`,
-  `api / api`, `public / public-python (1/6)` and so on. A failed round reverts the merged pull
+  `ci.yml`, `api.yml` and `public.yml` below, whose check runs are then named
+  `ci / tier1 (1/2)`, `ci / tier1 (2/2)`, `ci / tier1 coverage`, `api / api`,
+  `public / public-python (1/6)` and so on. A failed round reverts the merged pull
   request (the job names its push's commits as `suspects:`), and the newest commit that passed
   all of it becomes the `last-known-good` branch. Since FAST-MAIN-2 these three run on no
   pull request and in no queue test.
 - Framework: `.github/workflows/ci.yml` (`tier1`), in full testing:
   privacy, commit-message, commit-identity and secret checks for every change, then
   for framework code `uv sync --locked`, ruff, the source limits, pytest with a
-  PostgreSQL (database tests must not skip) and changed-line coverage of at least 85%
-  (in full testing: of every line changed since `last-known-good`).
+  PostgreSQL (database tests must not skip) in two shards of the test files
+  (`scripts/ci/shard.py`, TIER1-TIME-2), and in `tier1 coverage` changed-line coverage of
+  both shards together of at least 85% (in full testing: of every line changed since
+  `last-known-good`).
 - API: `.github/workflows/api.yml` (`api`), in full testing:
   `gofmt`, `go vet` and `go test`
   with the database tests against a throwaway PostgreSQL 17 and the framework schema
@@ -165,11 +168,11 @@ they may take: the CI paragraph in `README.md`.
    `maestro-wait pr --repo <this repository> --pr <pr> --head <sha>`
    reports `merged`, `checks-failed`, `conflict` or `left-queue`.
 
-In full testing, `tier1` and `api`'s build and tests each run as one job on their own fresh 32-CPU CI
-server (`ci-32cpu`), all their work in parallel there. Both write their slowest tests and
-their test step's time to the job summary and the `ci-timing` / `api-timing` artifact;
-they warn when a test takes over 60 s or the step over 90 s, and fail when a test takes
-90 s or more or the step over 240 s. Trends across runs:
+In full testing, `tier1`'s two shards (TIER1-TIME-2) and `api` each run as one job on their
+own fresh 32-CPU CI server (`ci-32cpu`), all their work in parallel there. Each writes its
+slowest tests and its test step's time to the job summary and its `ci-timing-<shard>` /
+`api-timing` artifact; they warn when a test takes over 60 s or the step over 90 s, and fail
+when a test takes 90 s or more or the step over 240 s. Trends across runs:
 `python3 scripts/ci/timing_history.py [--workflow api]` (full testing's rounds after each
 merge; `--event schedule` the nightly ones, `--source own --event merge_group` the queue runs
 before FAST-MAIN-2).

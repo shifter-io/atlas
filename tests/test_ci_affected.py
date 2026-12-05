@@ -155,9 +155,12 @@ def test_anything_tests_can_read_that_is_not_a_reachable_module_runs_everything(
     assert _scope(tmp_path, "src/atlas/a.py", changed) == affected.ALL
 
 
-def test_the_whole_file_coverage_gate_waits_for_the_queue_only_on_a_narrowed_run():
-    gate = _step("ci.yml", "tier1", "Delete and project paths fully covered (lines and branches)")
-    assert gate["if"] == "env.CODE == 'true' && env.PY_NARROW != 'true'"
+def test_the_whole_file_coverage_gate_runs_in_every_full_testing_round():
+    gate = _step(
+        "ci.yml", "coverage", "Delete and project paths fully covered (lines and branches)"
+    )
+    # Never on a pull request (none reaches full testing), whose scope may be narrowed.
+    assert gate["if"] == "github.event_name != 'pull_request'"
     # Why that is safe: a change to a file it measures tests everything, so runs the gate too.
     targets = re.findall(r"src/atlas/[\w/]+\.py", gate["run"])
     assert targets
@@ -293,9 +296,12 @@ def test_tier1_tests_a_pull_request_only_when_its_change_can_touch_them(tmp_path
 
 
 def _stubbed(tmp_path: Path, output: str, status: int = 0) -> Path:
-    """A checkout whose affected.py prints output and exits with status; `uv run` runs python3."""
+    """A checkout whose affected.py prints output and exits with status, with the real
+    shard.py and three test files; `uv run` runs python3."""
     stub = f"import sys\nsys.stdout.write({output!r})\nsys.exit({status})\n"
-    _tree(tmp_path, {"scripts/ci/affected.py": stub, "api/.keep": ""})
+    tests = {f"tests/test_{name}.py": "" for name in "abc"}
+    _tree(tmp_path, {"scripts/ci/affected.py": stub, "api/.keep": "", **tests})
+    shutil.copy(SCRIPT.parent / "shard.py", tmp_path / "scripts" / "ci" / "shard.py")
     uv = tmp_path / "bin" / "uv"
     uv.parent.mkdir()
     uv.write_text('#!/bin/sh\nshift 3\nexec python3 "$@"\n')
@@ -313,25 +319,69 @@ def _stubbed(tmp_path: Path, output: str, status: int = 0) -> Path:
 )
 def test_tier1_runs_a_listed_scope_and_every_test_otherwise(tmp_path, output, narrow):
     root = _stubbed(tmp_path, output)
-    env = _env(tmp_path, BASE="base", GITHUB_EVENT_NAME="pull_request", EV=str(tmp_path))
-    env["PATH"] = f"{root / 'bin'}{os.pathsep}{env['PATH']}"
     run = _step("ci.yml", "tier1", "What this run tests")["run"]
-    subprocess.run([*BASH, run], cwd=root, env=env, check=True, capture_output=True)
-    assert ("PY_NARROW=true" in Path(env["GITHUB_ENV"]).read_text()) is narrow
-    assert "tier1 tests:" in Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+    shards = []
+    for shard in ("1", "2"):
+        env = _env(
+            tmp_path / shard, BASE="base", GITHUB_EVENT_NAME="pull_request", EV=str(tmp_path)
+        )
+        env.update(SHARD=shard, SHARDS="2", PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}")
+        subprocess.run([*BASH, run], cwd=root, env=env, check=True, capture_output=True)
+        assert ("PY_NARROW=true" in Path(env["GITHUB_ENV"]).read_text()) is narrow
+        assert "tier1 tests:" in Path(env["GITHUB_STEP_SUMMARY"]).read_text()
+        shards.append((tmp_path / "tests.txt").read_text().split())
+    if narrow:
+        # Each shard runs the listed files it holds, or, holding none, its whole share.
+        listed = {"tests/test_a.py", "tests/test_b.py"}
+        assert all(files for files in shards)
+        assert listed <= set(shards[0] + shards[1])
+    else:
+        # TIER1-TIME-2: every test file in exactly one shard.
+        assert sorted(shards[0] + shards[1]) == [f"tests/test_{name}.py" for name in "abc"]
 
 
 def test_tier1_fails_when_its_scope_fails_and_runs_the_list_in_both_pytest_runs(tmp_path):
     root = _stubbed(tmp_path, "tests/test_a.py\n", status=1)
     env = _env(tmp_path, BASE="base", GITHUB_EVENT_NAME="pull_request", EV=str(tmp_path))
-    env["PATH"] = f"{root / 'bin'}{os.pathsep}{env['PATH']}"
+    env.update(SHARD="1", SHARDS="2", PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}")
     run = _step("ci.yml", "tier1", "What this run tests")["run"]
     assert subprocess.run([*BASH, run], cwd=root, env=env, capture_output=True).returncode != 0
     assert "PY_NARROW" not in Path(env["GITHUB_ENV"]).read_text()
+    # A failed shard script fails the step too, never an empty list (every test).
+    good = _stubbed(tmp_path / "good", "ALL\n")
+    (good / "scripts" / "ci" / "shard.py").write_text("import sys\nsys.exit(2)\n")
+    env["PATH"] = f"{good / 'bin'}{os.pathsep}{env['PATH']}"
+    assert subprocess.run([*BASH, run], cwd=good, env=env, capture_output=True).returncode != 0
     tests = _step("ci.yml", "tier1", "Checks in the background, tests in parallel")["run"]
-    # The parallel run, the serial set and its collection; only a narrowed scope selects.
-    assert tests.count('"${selected[@]}"') == 3
-    assert 'if [ "${PY_NARROW:-}" = true ]; then mapfile -t selected < "$EV/tests.txt"; fi' in tests
+    # The parallel run and the serial collection leave out the other shards' files; the
+    # serial set runs the files that hold serial tests, or else the shard's.
+    assert tests.count('"${ignored[@]}"') == 2
+    assert 'serial_files=("${selected[@]}")' in tests
+    assert 'mapfile -t selected < "$EV/tests.txt"' in tests
+
+
+def _shard_args(tmp_path: Path, listed: str) -> subprocess.CompletedProcess[str]:
+    """The tests step's shard selection on a checkout of tests a to c, then its --ignore list."""
+    block = _step("ci.yml", "tier1", "Checks in the background, tests in parallel")["run"]
+    start = block.index("mapfile -t selected")
+    check = block[start : block.index("\ndone\n", start) + len("\ndone\n")]
+    _tree(tmp_path, {f"tests/test_{name}.py": "" for name in "abc"})
+    (tmp_path / "tests.txt").write_text(listed)
+    env = {**os.environ, "EV": str(tmp_path), "SHARD": "2"}
+    script = check + 'printf "%s\\n" "${ignored[@]}"\n'
+    return subprocess.run([*BASH, script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+def test_tier1_never_runs_an_empty_shard_as_every_test(tmp_path):
+    for i, listed in enumerate(("", "\n")):
+        done = _shard_args(tmp_path / str(i), listed)
+        assert done.returncode == 1 and "no test files in shard 2" in done.stdout
+
+
+def test_tier1_leaves_out_every_test_file_of_the_other_shard(tmp_path):
+    done = _shard_args(tmp_path, "tests/test_b.py\n")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["--ignore=tests/test_a.py", "--ignore=tests/test_c.py"]
 
 
 @pytest.mark.parametrize(

@@ -3,21 +3,24 @@
 
 Usage: timing_history.py [--workflow ci|api] [--source full-testing|own] [--runs 30]
                          [--branch BRANCH] [--event EVENT] [--repo OWNER/REPO]
-Lists the latest completed runs with `gh run list`, downloads each run's timing artifact
-(`ci-timing` from ci.yml's tier1, `api-timing` from api.yml's api) with `gh run download`
-and prints one line per run: date, commit, test step seconds, suite seconds (pytest, or the
-slowest Go package), test count and the slowest test. Then the tests that appear most often
+Lists the latest completed runs with `gh run list`, downloads each run's timing artifacts
+(`ci-timing-1` and `ci-timing-2` from ci.yml's two tier1 shards, `ci-timing` from the single
+tier1 job before TIER1-TIME-2, `api-timing` from api.yml's api) with `gh run download` and
+prints one line per run: date, commit, test step seconds, suite seconds (pytest, or the
+slowest Go package), test count and the slowest test; a sharded round's line holds its slower
+shard's step and suite seconds and all its shards' tests. Then the tests that appear most often
 in the runs' 20 slowest. A run without the artifact (a round that stopped before the tests, a
 run from before CI-TIME-1) is skipped and counted. Each run costs one `gh` call.
 
 Since FAST-MAIN-2, ci.yml and api.yml run as full testing: full-testing.yml calls them on every
 push to main, nightly and on dispatch, and a called workflow's artifacts belong to the caller's
 run, so by default the runs listed are full-testing.yml's on `--branch main --event push`, the
-rounds that tested what landed (`ci-timing` comes from its `ci / tier1` job, `api-timing` from
-`api / api`; `--event schedule` shows the nightly rounds). A round where that job was skipped or
-failed before its upload has no artifact. `--source own` lists ci.yml's or api.yml's own runs,
-on any branch and event unless given: a dispatch of that workflow alone, and the pull request
-and merge queue runs from before FAST-MAIN-2 (`--event merge_group` shows what landed then).
+rounds that tested what landed (`ci-timing-<shard>` comes from its `ci / tier1 (<shard>/2)`
+jobs, `api-timing` from `api / api`; `--event schedule` shows the nightly rounds). A round
+where that job was skipped or failed before its upload has no artifact. `--source own` lists
+ci.yml's or api.yml's own runs, on any branch and event unless given: a dispatch of that
+workflow alone, and the pull request and merge queue runs from before FAST-MAIN-2
+(`--event merge_group` shows what landed then).
 """
 
 import argparse
@@ -28,8 +31,10 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-ARTIFACTS = {"ci": "ci-timing", "api": "api-timing"}
+# Name patterns: tier1 keeps one artifact per shard (TIER1-TIME-2), `ci-timing` before.
+ARTIFACTS = {"ci": "ci-timing*", "api": "api-timing*"}
 MOST_OFTEN = 10
+SLOWEST = 20
 # The workflow whose runs hold the artifacts: full testing calls ci.yml and api.yml (FAST-MAIN-2).
 FULL_TESTING = "full-testing.yml"
 
@@ -67,18 +72,32 @@ def download(run, args, folder):
         "run",
         "download",
         str(run["databaseId"]),
-        "--name",
+        "--pattern",
         ARTIFACTS[args.workflow],
         "--dir",
         str(target),
     ]
     if args.repo:
         command += ["-R", args.repo]
-    if gh(*command).returncode != 0 or not (target / "timing.json").is_file():
+    # With --pattern each artifact lands in a folder of its own name.
+    found = sorted(target.glob("*/timing.json")) if gh(*command).returncode == 0 else []
+    if not found:
         return None
-    data = json.loads((target / "timing.json").read_text())
+    data = merged([json.loads(path.read_text()) for path in found])
     data.setdefault("date", run.get("createdAt", ""))
     data["sha"] = data.get("sha") or run.get("headSha", "")
+    return data
+
+
+def merged(shards):
+    """One round's record from its shards' records: the slower shard's step and suite time,
+    every shard's tests, the slowest of them all."""
+    data = dict(shards[0])
+    data["step_seconds"] = max(shard["step_seconds"] for shard in shards)
+    data["suite_seconds"] = max(shard["suite_seconds"] for shard in shards)
+    data["test_count"] = sum(shard["test_count"] for shard in shards)
+    slowest = [test for shard in shards for test in shard.get("slowest", [])]
+    data["slowest"] = sorted(slowest, key=lambda test: -test["seconds"])[:SLOWEST]
     return data
 
 
