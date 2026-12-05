@@ -280,11 +280,12 @@ async def _reaped_run(
     conn: psycopg.AsyncConnection, batch_id: int, run: dict, now: datetime
 ) -> None:
     """census_finished and a minor alert for a run the reaper failed; a browser run abandoned
-    as stuck alerts by its host (browser_hosts.abandoned)."""
+    as stuck alerts by its host instead (browser_hosts.abandoned), except a stale one whose node
+    still heartbeats."""
     await run_finished(conn, batch_id, run["product_id"], now)
     if run["kind"] == BROWSER_KIND and run["error"] in REASONS:
-        await abandoned(conn, batch_id, run, now)
-        return
+        if await abandoned(conn, batch_id, run, now):
+            return
     await raise_alert(
         conn,
         "run_" + run["error"],

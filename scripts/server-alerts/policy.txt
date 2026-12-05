@@ -39,6 +39,9 @@ manager:job_failed:raw_upload* | page | 180 | 6 | Read the raw_upload job's erro
 manager:job_failed:calculate* | page | 100 | 6 | A calculation failed and its automatic retry did not succeed within 100 min (the hourly job retries at once; the first build of a UTC day takes up to 90 min): read the calculate job's error in the manager journal.
 manager:job_failed:* | page | 15 | 6 | Read the job's error in the manager journal (the Canada server runbook).
 manager:browser_host_over_limit* | page | 60 | 6 | A browser host stayed over its limit for an hour: check the mini's queue and the host's slots.
+# A browser run the reaper abandoned (ALERT-ABANDONED-1): its node may still finish and upload it, which
+# closes the alert by itself; the alert is one per host and UTC day, so a reminder once a day.
+manager:browser_run_abandoned* | page | 60 | 24 | The alert's text names the host, the browser run (batch) and its target: check the node's last heartbeat and the run's status in the manager; a run that finishes later closes this alert by itself, one that never does was lost (its target waits for its next turn).
 manager:* | page | 15 | 6 | Open the manager's alerts list and follow the alert's text.
 # A network failing about 100% of its tests for more than 30 minutes.
 network-down:* | page | 30 | 6 | Check the provider's status page and our account; the pulses go on.
