@@ -407,7 +407,7 @@ def stub(path: Path, body: str) -> None:
 
 
 # A fake uv that logs each call to uv.log beside it. `build` zips src/atlas (and the
-# FAKE_UV_COPY file) into a wheel under --out-dir; `python find` names the real Python; `sync`
+# FAKE_UV_COPY file) into a wheel under --out-dir (FAKE_UV_BUILD_FAIL=1: then exits 1); `python find` names the real Python; `sync`
 # installs src/atlas into $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python names as the
 # atlas package (it runs installed-check.py with the real Python); FAKE_UV_STALE=1 installs
 # nothing (uv's cached build).
@@ -417,7 +417,7 @@ case "$1 $2" in
 "python find") echo "@PYTHON@"; exit 0 ;;
 build*)
     for a; do [ -n "$o" ] && d=$a && o=; [ "$a" = --out-dir ] && o=1; done
-    exec "@PYTHON@" -I - "$d" "$FAKE_UV_COPY" <<'PY'
+    "@PYTHON@" -I - "$d" "$FAKE_UV_COPY" <<'PY' || exit
 import pathlib, sys, zipfile
 out, copy = sys.argv[1:]
 with zipfile.ZipFile(f"{out}/atlas-0.0.1-py3-none-any.whl", "w") as whl:
@@ -428,7 +428,8 @@ with zipfile.ZipFile(f"{out}/atlas-0.0.1-py3-none-any.whl", "w") as whl:
         whl.write(copy.split("=")[0], "atlas/" + copy.split("=")[1])
     whl.writestr("atlas-0.0.1.dist-info/RECORD", "")
 PY
-    ;;
+    [ -z "$FAKE_UV_BUILD_FAIL" ] || exit 1  # the wheel is written, the build still fails
+    exit 0 ;;
 sync*) ;;
 *) echo "uv 0.13.8"; exit 0 ;;
 esac
@@ -546,6 +547,16 @@ def test_a_built_wheel_that_differs_stops_before_the_sync(tmp_path):
     assert "sync" not in uv_calls(tmp_path)
     assert not list(venv.iterdir())  # untouched
     assert "the installed atlas" not in out.stderr and "api/go.mod" not in out.stderr
+
+
+def test_a_failed_build_stops_before_the_sync(tmp_path):
+    """uv build fails after writing a wheel: the run stops (the build runs inside $(...), where
+    set -e is off) and never syncs."""
+    out = first_install(tmp_path, FAKE_UV_BUILD_FAIL="1")
+    assert out.returncode == 1
+    assert "uv build failed for " in out.stderr
+    assert uv_calls(tmp_path)[-1] == "build"
+    assert "sync" not in uv_calls(tmp_path)
 
 
 def test_a_built_wheel_with_a_changed_byte_stops_before_the_sync(tmp_path):

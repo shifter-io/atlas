@@ -210,7 +210,9 @@ checker() {
 # SOURCE_DATE_EPOCH, so the same bytes) and prints its path.
 build_wheel() {
 	local whl
-	(cd "$SRC" && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build -q --wheel --python "$PYTHON_VERSION" --out-dir "$1") >&2
+	# `|| die`: $(build_wheel ...) runs without set -e, so a failed build must stop here itself.
+	(cd "$SRC" && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build -q --wheel --python "$PYTHON_VERSION" --out-dir "$1") >&2 ||
+		die "uv build failed for $COMMIT"
 	whl=$(find "$1" -name 'atlas-*-py3-none-any.whl')
 	[ -n "$whl" ] && [ "$(printf '%s\n' "$whl" | wc -l)" -eq 1 ] || die "uv build made no single atlas wheel"
 	echo "$whl"
