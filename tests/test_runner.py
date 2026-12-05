@@ -16,7 +16,6 @@ from runner_cases import config
 from atlas import JsonSink, RunOptions, run
 from atlas.models import Outcome
 
-
 # A 5-minute bucket's first second: a run started here stays in one bucket (one IP row) however
 # long it takes, up to 5 minutes; time.time() could start it just before a bucket boundary.
 BUCKET_START = 1_800_000_000.0
