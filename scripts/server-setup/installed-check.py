@@ -63,21 +63,26 @@ def expected(checkout: Path) -> dict[str, Path]:
     return {**files_under(checkout / "src" / PACKAGE), **force_includes(checkout)}
 
 
+def difference(checkout: Path, rel: str, source: Path | None, copy: Path | None) -> str | None:
+    """The line for one package path (`source` from the checkout, `copy` installed), or None
+    when both hold the same bytes."""
+    if source is not None and not source.is_file():
+        return f"no source {source.relative_to(checkout).as_posix()} for {rel}"
+    if copy is None:
+        return f"missing {rel}"
+    if source is None:
+        return f"extra {rel}"
+    if source.read_bytes() != copy.read_bytes():
+        return f"differs {rel}"
+    return None
+
+
 def differences(checkout: Path, installed: Path) -> list[str]:
     """One line per file that differs, is missing from the installed package or is extra in it,
     and per force-include whose source the checkout lacks (named by the source's path)."""
     want, have = expected(checkout), files_under(installed)
-    lines = []
-    for rel in sorted(want.keys() | have.keys()):
-        if rel in want and not want[rel].is_file():
-            lines.append(f"no source {want[rel].relative_to(checkout).as_posix()} for {rel}")
-        elif rel not in have:
-            lines.append(f"missing {rel}")
-        elif rel not in want:
-            lines.append(f"extra {rel}")
-        elif want[rel].read_bytes() != have[rel].read_bytes():
-            lines.append(f"differs {rel}")
-    return lines
+    found = (difference(checkout, rel, want.get(rel), have.get(rel)) for rel in sorted(want | have))
+    return [line for line in found if line is not None]
 
 
 def main(argv: list[str]) -> int:
