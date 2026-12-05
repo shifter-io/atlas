@@ -17,11 +17,15 @@ from atlas import JsonSink, RunOptions, run
 from atlas.models import Outcome
 
 
+# A 5-minute bucket's first second: a run started here stays in one bucket (one IP row) however
+# long it takes, up to 5 minutes; time.time() could start it just before a bucket boundary.
+BUCKET_START = 1_800_000_000.0
+
+
 async def test_summary_artifacts_and_exact_ip_counts(tmp_path):
     sink = JsonSink(tmp_path)
-    result = await run(
-        config(requests=10000, concurrency=31), sink, RunOptions(transport_factory=FakeTransport)
-    )
+    options = RunOptions(transport_factory=FakeTransport, wall_clock=lambda: BUCKET_START)
+    result = await run(config(requests=10000, concurrency=31), sink, options)
     assert result.status == "completed"
     assert result.completed == result.started == result.successes == 10000
     assert result.unique_ips == 1
