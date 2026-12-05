@@ -4,6 +4,8 @@ The repository's own wheel is built once, as the deploy's `uv sync` builds it, a
 package is unpacked: the check must accept it as it is, and name each changed byte, in a
 force-included file as in a normal source file. A pyproject or file layout the deploy would
 refuse (the 5 Dec 2026 deploy, after #1506 force-included overlap-combos.sql) fails here first.
+Like the deploy's checkout, it assumes a clean tree: a git-ignored file under src/atlas (the
+wheel leaves it out) shows as `missing`.
 """
 
 import os
@@ -113,6 +115,15 @@ def test_a_folder_entry_stands_for_its_files_and_outside_targets_are_ignored(tmp
     (pkg / "conf" / "two.toml").unlink()
     out = check(repo, pkg)
     assert (out.returncode, out.stderr) == (1, "missing conf/two.toml\n")
+
+
+def test_a_folder_put_at_the_package_top(tmp_path):
+    repo = small_checkout(tmp_path, '"configs/x" = "atlas"\n')
+    pkg = Path(shutil.copytree(repo / "src" / "atlas", tmp_path / "pkg"))
+    out = check(repo, pkg)
+    assert (out.returncode, out.stderr) == (1, "missing one.toml\nmissing two.toml\n")
+    shutil.copytree(repo / "configs" / "x", pkg, dirs_exist_ok=True)
+    assert check(repo, pkg).returncode == 0
 
 
 def test_a_force_include_without_its_source_is_named(tmp_path):

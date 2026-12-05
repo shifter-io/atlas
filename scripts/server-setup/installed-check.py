@@ -46,12 +46,13 @@ def force_includes(checkout: Path) -> dict[str, Path]:
     found = {}
     for source, target in entries.items():
         parts = Path(target).parts
-        if len(parts) < 2 or parts[0] != PACKAGE:
+        if not parts or parts[0] != PACKAGE:
             continue  # not inside the package: the check never sees it
-        inside = Path(*parts[1:]).as_posix()
+        inside = "/".join(parts[1:])  # "" for a folder put at the package's top
         path = checkout / source
         if path.is_dir():
-            found.update({f"{inside}/{rel}": p for rel, p in files_under(path).items()})
+            prefix = f"{inside}/" if inside else ""
+            found.update({prefix + rel: p for rel, p in files_under(path).items()})
         else:
             found[inside] = path  # a missing source is reported by `differences`
     return found
