@@ -5,6 +5,14 @@ from datetime import UTC, datetime, time, timedelta
 from orchestrator_cases import NOW, bearer, prepare, product_id, query, set_setting
 
 from atlas.orchestrator import batches, nodework
+from atlas.orchestrator.db import DEFAULTS
+from atlas.orchestrator.job_table import QUIET_JOBS
+from atlas.orchestrator.scheduler import (
+    QUIET_FROM_MINUTE,
+    QUIET_STAGGER_S,
+    QUIET_UNTIL_MINUTE,
+    quiet_until,
+)
 from atlas.orchestrator.nodes import issue_token
 from atlas.storage import connect
 
@@ -264,3 +272,36 @@ async def test_work_progress_and_kill(database, db, client):
     # Results of a killed run are discarded.
     late = await client.post(f"/v1/results?batch_id={batch_id}", data=b"x", headers=headers)
     assert await late.json() == {"ok": True, "ingested": False, "status": "killed"}
+
+
+async def test_a_reap_deferred_past_the_quiet_window_fails_no_run_the_window_kept_waiting(
+    database, db
+):
+    """HOURSTART-QUIET-1: with the production defaults (batch.stale_seconds, UPLOAD_STALE), a run
+    uploading, or running, since the window began (HH:58:00) is not failed by the reap deferred
+    to its end (HH:10:00 + reap's stagger): the window is shorter than either cutoff."""
+    stale = DEFAULTS["batch.stale_seconds"]
+    window = timedelta(minutes=60 - QUIET_FROM_MINUTE + QUIET_UNTIL_MINUTE)
+    deferred = window + timedelta(seconds=QUIET_JOBS.index("reap") * QUIET_STAGGER_S)
+    assert deferred < timedelta(seconds=stale) < timedelta(seconds=nodework.UPLOAD_STALE * stale)
+    prepare(database, ("DE",), DE=time(12))
+    a = issue_token(database, provider="alpha", product="res", region="fra1")
+    b = issue_token(database, provider="beta", product="res", region="fra1")
+    await batches.census_plan(db, NOW)
+    batch_id = query(database, "SELECT batch_id FROM test_batches")[0][0]
+    quiet_from = datetime(2026, 10, 1, 12, QUIET_FROM_MINUTE, tzinfo=UTC)
+    for node in (a, b):
+        await nodework.assignments(db, {"node_id": node["node_id"]}, NOW + timedelta(seconds=30))
+        await nodework.progress(db, {"node_id": node["node_id"]}, batch_id, {"requests": 1}, quiet_from)
+    await nodework.begin_upload(db, {"node_id": a["node_id"]}, batch_id, quiet_from)
+    reap_at = quiet_until(quiet_from, QUIET_JOBS.index("reap"))
+    assert reap_at == quiet_from + deferred
+    assert await nodework.reap(db, reap_at) == {"failed": {}, "closed": 0}
+    statuses = "SELECT node_id,status,error FROM batch_runs ORDER BY node_id"
+    assert query(database, statuses) == [
+        (a["node_id"], "uploading", None),
+        (b["node_id"], "running", None),
+    ]
+    # The cutoffs are unchanged: the silent running run fails once it is stale, later.
+    late = await nodework.reap(db, quiet_from + timedelta(seconds=stale + 1))
+    assert late == {"failed": {"stale": 1}, "closed": 0}

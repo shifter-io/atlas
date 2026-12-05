@@ -14,6 +14,12 @@ and a task added with `at_start` fires at once, then on its schedule (dead_runs:
 
 A job may return {"skipped": "<reason>"} to record a fire that decided there was nothing to do
 (the debounced calculate, a planner switched off) as 'skipped' instead of 'ok'.
+
+The hour-start quiet window (HOURSTART-QUIET-1): from HH:58:00 to HH:10:00 the hour's uploads
+arrive, and a background job marked quiet (Scheduler.quiet, job_table.QUIET_JOBS) is not fired
+then. Its fire moves to the window's end, staggered by its place in the quiet order, QUIET_STAGGER_S
+apart (the first at HH:10:00), so the end is no burst of its own; it is logged once and never lost.
+The admin's "run now" ignores the window.
 """
 
 from __future__ import annotations
@@ -32,6 +38,10 @@ from .events import raise_alert
 
 log = logging.getLogger(__name__)
 
+# The hour-start quiet window, minutes of the hour: from HH:58:00 up to HH:10:00.
+QUIET_FROM_MINUTE, QUIET_UNTIL_MINUTE = 58, 10
+QUIET_STAGGER_S = 20  # between two deferred quiet jobs at the window's end
+
 Job = Callable[[], Awaitable[dict[str, Any] | None]]
 
 
@@ -49,6 +59,7 @@ class Task:
     # A run still going this long is reported stuck (job_stuck) at the next skipped fire.
     stuck_after_s: float | None = None
     at_start: bool = False  # also fire as soon as the clock starts
+    quiet: int | None = None  # place in the quiet order: kept out of the hour-start window
     next_at: datetime | None = None
     running: bool = False
     began: float = 0.0  # perf_counter of the running run's start
@@ -214,18 +225,27 @@ class Scheduler:
         for task in self.tasks.values():
             task.next_at = now if task.at_start else task.schedule(now)
         while True:
-            now = datetime.now(UTC)
-            for task in [t for t in self.tasks.values() if t.next_at and t.next_at <= now]:
-                task.next_at = task.schedule(now)
-                # Fired without awaiting: a long calculation must not delay the planners.
-                fired = asyncio.create_task(self._fire(task))
-                self._fired.add(fired)
-                fired.add_done_callback(self._fired.discard)
-            upcoming = [t.next_at for t in self.tasks.values() if t.next_at]
-            sleep_for = 1.0
-            if upcoming:
-                sleep_for = max((min(upcoming) - now).total_seconds(), 0.05)
-            await asyncio.sleep(min(sleep_for, 30.0))
+            await asyncio.sleep(self._tick(datetime.now(UTC)))
+
+    def _tick(self, now: datetime) -> float:
+        """Fire the jobs due at `now` (a quiet one in the window moves to its end); the seconds
+        until the next fire, at most 30."""
+        for task in [t for t in self.tasks.values() if t.next_at and t.next_at <= now]:
+            deferred = quiet_until(now, task.quiet)
+            if deferred is not None:
+                task.next_at = deferred
+                log.info("job %s deferred to %s (hour-start quiet window)", task.name, deferred)
+                continue
+            task.next_at = task.schedule(now)
+            # Fired without awaiting: a long calculation must not delay the planners.
+            fired = asyncio.create_task(self._fire(task))
+            self._fired.add(fired)
+            fired.add_done_callback(self._fired.discard)
+        upcoming = [t.next_at for t in self.tasks.values() if t.next_at]
+        sleep_for = 1.0
+        if upcoming:
+            sleep_for = max((min(upcoming) - now).total_seconds(), 0.05)
+        return min(sleep_for, 30.0)
 
     async def fail_leftovers(self) -> int:
         """At start-up: the runs a stopped orchestrator left 'running' are failed (their jobs run no
@@ -256,6 +276,11 @@ class Scheduler:
             task.cancel()
         await asyncio.gather(*fired, return_exceptions=True)
 
+    def quiet(self, *names: str) -> None:
+        """Keep these jobs out of the hour-start window; at its end they fire in this order."""
+        for slot, name in enumerate(names):
+            self.tasks[name].quiet = slot
+
     def sizes(self) -> dict[str, int]:
         """The scheduler's structures, for the memory gauge (memory.py)."""
         running = sum(task.running for task in self.tasks.values())
@@ -267,6 +292,17 @@ class Scheduler:
             {"job": t.name, "next_at": t.next_at, "running": t.running, "last": t.last}
             for t in sorted(self.tasks.values(), key=lambda t: t.name)
         ]
+
+
+def quiet_until(now: datetime, slot: int | None) -> datetime | None:
+    """When a quiet job (place `slot` in the quiet order) due at `now` fires instead: the window's
+    end plus its stagger; None outside the window or for a job that is not quiet."""
+    if slot is None or QUIET_UNTIL_MINUTE <= now.minute < QUIET_FROM_MINUTE:
+        return None
+    end = now.replace(minute=QUIET_UNTIL_MINUTE, second=0, microsecond=0)
+    if now.minute >= QUIET_FROM_MINUTE:
+        end += timedelta(hours=1)
+    return end + timedelta(seconds=slot * QUIET_STAGGER_S)
 
 
 def _ms(began: float) -> int:

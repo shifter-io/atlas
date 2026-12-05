@@ -18,6 +18,9 @@ asyncio's default executor, as before. Every port listens with a queue of ATLAS_
 connections (unset: 128, aiohttp's default, as before; staging measures 1024); the kernel's
 net.core.somaxconn caps it, and both are logged at start. Both are read at start from the
 environment, so turning them on is a systemd drop-in and a restart, never a unit re-render.
+
+HOURSTART-QUIET-1: a client's hang-up is one log line (hangups.py), not a traceback, and the
+default and import executors' threads carry OS names, `aio-N` and `ingest-N` (threadnames.py).
 """
 
 from __future__ import annotations
@@ -27,7 +30,6 @@ import logging
 import os
 import signal
 import ssl
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,7 +39,7 @@ from aiohttp import web
 from ..enrichment import SharedEnricher
 from ..node_tls import CRL_BEGIN
 from ..providers.dbconnect import connect_options
-from . import pulse_enrich
+from . import hangups, pulse_enrich
 from .admin import routes as admin
 from .admission import Admission
 from .api import (
@@ -53,9 +55,11 @@ from .api import (
 )
 from .api import sizes as upload_sizes
 from .db import Database
+from .job_table import QUIET_JOBS
 from .jobs import register_jobs
 from .memory import GAUGE_KEY, MemoryGauge
 from .scheduler import Scheduler
+from .threadnames import ingest_executor, name_default_executor
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +100,9 @@ def build_app(
     )
     app[SCHEDULER_KEY] = scheduler
     app[GAUGE_KEY] = _gauge(database, scheduler, enricher)
+    scheduler.quiet(*QUIET_JOBS)
     add_routes(app)
+    hangups.setup(app)
     admin.setup(
         app,
         dev=dev,
@@ -154,7 +160,7 @@ def use_ingest_threads(app: web.Application, threads: int) -> None:
     """The uploads' imports run on `threads` threads of their own (replacing any executor set
     before, which has started none yet)."""
     previous = app.get(INGEST_EXECUTOR_KEY)
-    app[INGEST_EXECUTOR_KEY] = ThreadPoolExecutor(threads, thread_name_prefix="atlas-ingest")
+    app[INGEST_EXECUTOR_KEY] = ingest_executor(threads)
     if previous is not None:
         previous.shutdown(wait=False)
 
@@ -274,7 +280,9 @@ async def start_sites(
 async def until_signal(
     app: web.Application, sites: list[Site], backlog: int = LISTEN_BACKLOG
 ) -> None:
-    """Serve until SIGINT or SIGTERM, then stop the sites and run the app's cleanup."""
+    """Serve until SIGINT or SIGTERM, then stop the sites and run the app's cleanup. The loop's
+    default executor is set first, before anything ran on it (threadnames.py)."""
+    name_default_executor()
     stop, loop = asyncio.Event(), asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
