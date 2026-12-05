@@ -229,12 +229,14 @@ async def test_a_first_refusal_is_forgotten_two_hours_after_its_batch_is_stored(
     found.stored(99)  # never refused: nothing to forget
     clock.now += admission.FORGET + 1
     async with found.slot("a", 1, 1):
-        with pytest.raises(Busy):  # this refusal prunes batch 7's
-            async with found.slot("a", 1, 0.01, 5):
-                pass
         order, tasks = await _admitted_order(found, "a", [(8, "8"), (7, "7")])
     await asyncio.wait_for(asyncio.gather(*tasks), 5)
-    assert order == ["8", "7"]  # 7 is a first try again
+    assert order == ["8", "7"]  # 7 is a first try again, before any refusal prunes it
+    async with found.slot("a", 1, 1):
+        with pytest.raises(Busy):  # a refusal prunes what was forgotten
+            async with found.slot("a", 1, 0.01, 5):
+                pass
+    assert set(found._refused) == {5}
 
 
 async def _measured(found, clock, network, seconds):

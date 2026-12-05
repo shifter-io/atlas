@@ -657,19 +657,23 @@ class NodeAgent:
         await window.spread()
         with tempfile.TemporaryDirectory(prefix="atlas-node-") as temporary:
             archive = await asyncio.to_thread(pack, directory, Path(temporary) / "run.tar.gz")
+            headers = {"Content-Type": "application/gzip"}
+            headers["Content-Length"] = str((await asyncio.to_thread(archive.stat)).st_size)
             while True:
-                # Streamed from disk (aiohttp reads the file in its executor); reopened per try.
+                # Streamed from disk, reopened per try; the wait for 100 Continue at most
+                # READ_SECONDS (node_upload.body, UPLOAD-PEAK-3).
                 stream = await asyncio.to_thread(archive.open, "rb")
                 try:
-                    reply = await self._call(
-                        "POST",
-                        "/v1/results",
-                        params={"batch_id": str(batch_id)},
-                        data=stream,
-                        headers={"Content-Type": "application/gzip"},
-                        seconds=None,  # a census is imported before the reply
-                        **window.options,
-                    )
+                    async with asyncio.timeout(node_upload.READ_SECONDS) as guard:
+                        reply = await self._call(
+                            "POST",
+                            "/v1/results",
+                            params={"batch_id": str(batch_id)},
+                            data=node_upload.body(stream, guard),
+                            headers=headers,
+                            seconds=None,  # a census is imported before the reply
+                            **window.options,
+                        )
                 except (aiohttp.ClientError, OSError, TimeoutError) as exc:
                     error: BaseException = exc
                 else:

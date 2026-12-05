@@ -29,7 +29,9 @@ first upload try (Window.spread), inside its retry window.
 UPLOAD-PEAK-3: every upload try asks first (Expect: 100-continue, EXPECT): the orchestrator
 sends 100 Continue once the upload has an import slot of its network, or answers 503 ingest_busy
 with a Retry-After before the body is sent, so a refused upload costs no upload. The 503 is
-retried exactly as before.
+retried exactly as before. aiohttp's read timeout starts only once the body is written, so the
+wait before it is bounded here: a try that gets neither 100 Continue nor an answer within
+READ_SECONDS is given up and retried (body, the try's guard switched off at the first byte).
 """
 
 from __future__ import annotations
@@ -39,10 +41,10 @@ import contextlib
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import aiohttp
 
@@ -61,6 +63,7 @@ TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})  # answers a progress post 
 SPREAD_SECONDS = 20.0  # the longest wait before the first upload try near an hour boundary
 SPREAD_NEAR = timedelta(minutes=3)  # how near an hour boundary a run's finish is spread
 EXPECT = {"expect100": True}  # each upload try: the body is sent only after 100 Continue
+CHUNK = 1 << 20  # bytes read from the upload file at a time
 
 
 class UploadGaveUp(RuntimeError):
@@ -140,6 +143,15 @@ def spread_delay(now: datetime) -> float:
     if past > SPREAD_NEAR and HOUR - past > SPREAD_NEAR:
         return 0.0
     return random.uniform(0.0, SPREAD_SECONDS)
+
+
+async def body(stream: BinaryIO, guard: asyncio.Timeout) -> AsyncIterator[bytes]:
+    """An upload try's body from its file. aiohttp asks for the first chunk only after 100
+    Continue: `guard`, the try's READ_SECONDS limit on the wait before the body, ends there and
+    aiohttp's own timeouts apply from then on, as without Expect."""
+    guard.reschedule(None)
+    while chunk := await asyncio.to_thread(stream.read, CHUNK):
+        yield chunk
 
 
 def timeout(kind: str | None) -> aiohttp.ClientTimeout | None:

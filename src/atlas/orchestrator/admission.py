@@ -120,7 +120,9 @@ class Admission:
     def _key(self, batch_id: int | None) -> tuple[int, float, int]:
         first = self._refused.get(batch_id) if batch_id is not None else None
         arrival = next(self._arrivals)
-        return (1, 0.0, arrival) if first is None else (0, first[0], arrival)
+        if first is None or first[1] <= self._clock():  # never refused, or forgotten
+            return (1, 0.0, arrival)
+        return (0, first[0], arrival)
 
     def _admit_or_refuse(
         self, network: str, limit: int, waiter: _Waiter, bound: float | None, batch_id: int | None

@@ -92,13 +92,36 @@ class Flaky:
         return web.json_response({"ok": True, "status": "done"})
 
 
+class Silent:
+    """/v1/results that answers the first `hangs` tries' Expect with nothing at all (no 100
+    Continue, no answer), then takes the upload; the bodies it received, with their declared
+    lengths."""
+
+    def __init__(self, hangs):
+        self.hangs, self.asked, self.bodies = hangs, 0, []
+        self.release = asyncio.Event()
+
+    async def expect(self, request):
+        self.asked += 1
+        if self.asked <= self.hangs:
+            with contextlib.suppress(TimeoutError):  # 30 s: past the try's READ_SECONDS
+                await asyncio.wait_for(self.release.wait(), 30)
+            raise web.HTTPServiceUnavailable(headers={"Retry-After": "30"})
+        await request.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+
+    async def __call__(self, request):
+        body = await request.read()
+        self.bodies.append((len(body), request.headers.get("Content-Length")))
+        return web.json_response({"ok": True, "status": "done"})
+
+
 async def serving(handler):
     app = web.Application()
 
     async def route(request):
         return await handler(request)
 
-    app.router.add_post("/v1/results", route)
+    app.router.add_post("/v1/results", route, expect_handler=getattr(handler, "expect", None))
     server = TestServer(app)
     await server.start_server()
     return server
@@ -131,6 +154,22 @@ async def test_a_node_uploads_after_a_hung_then_busy_orchestrator_recovers(
     assert flaky.tries == 3 + 2 * OLD_ATTEMPTS + 1
     assert not directory.exists()  # deleted once accepted
     assert time.monotonic() - began < 10  # three hangs of 30 s each were cut short
+
+
+async def test_a_try_whose_expect_is_never_answered_is_cut_at_read_seconds(
+    tmp_path, fast, monkeypatch
+):
+    """aiohttp's read timeout starts only after the body: the wait for 100 Continue is bounded
+    by the try's own READ_SECONDS, and the body goes only to the try that got it."""
+    monkeypatch.setattr(node_upload, "READ_SECONDS", 0.2)
+    silent = Silent(hangs=2)
+    began = time.monotonic()
+    reply, directory = await upload_through(silent, tmp_path, pulse())
+    assert reply == {"ok": True, "status": "done"} and not directory.exists()
+    assert silent.asked == 3 and len(silent.bodies) == 1
+    ((size, declared),) = silent.bodies
+    assert size > 0 and declared == str(size)  # a Content-Length, as before, not chunked
+    assert time.monotonic() - began < 10  # two silences of 30 s each were cut short
 
 
 async def test_the_retries_end_with_the_run_s_window(tmp_path, fast, monkeypatch):
