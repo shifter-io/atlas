@@ -90,8 +90,13 @@ change: it is the one list of the URLs to check.
    `atlas/overlap/overlap-combos.sql`; a folder entry stands for its files). Only `__pycache__`
    is left out. The lines above the message name each file: `differs`, `missing` (in the
    source, not installed), `extra` (installed, not in the source) or `no source` (a
-   force-include whose source file the commit lacks). The check runs after `uv sync` has
-   installed the package, so the orchestrator may already run the new code while the API and
-   the droplet wheel stay on the old commit: roll back as in step 3 and report the lines.
+   force-include whose source file the commit lacks). The wheel is checked before anything is
+   installed (DEPLOY-CHECK-2): before `uv sync`, the deploy builds the commit's wheel and runs the
+   same check on its `atlas/` folder; a stop with `the built atlas wheel of <commit> is not its
+   src/atlas; nothing was installed` left the venv, the API and the droplet wheel on the old
+   commit, so there is nothing to roll back: report the lines. The droplets get that same
+   checked wheel. The check after `uv sync` stays; if only it fails, the orchestrator may already
+   run the new code while the API and the droplet wheel stay on the old commit: roll back as in
+   step 3 and report the lines.
    `tests/test_installed_check.py` runs the same check on the repository's own wheel in CI, so
    a `pyproject.toml` or file layout the deploy would refuse fails there first.

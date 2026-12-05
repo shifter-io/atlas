@@ -7,7 +7,9 @@ answers come from the fake curl (FAKE_BAD names a path that answers 502), and th
 fails the health check of the commit FAKE_DOWN names.
 """
 
+import json
 import re
+import zipfile
 from pathlib import Path
 
 import test_server_setup as setup
@@ -124,6 +126,21 @@ def test_switch_stops_the_old_colour_without_touching_caddy(tmp_path):
     assert f"{commit} self-check 41 requests, 0 failed" in (api / "deploys.log").read_text()
     assert f"{commit} self-check 41 requests, 0 failed" in out.stdout
     assert not list(api.glob("hold-*"))
+
+
+def test_the_droplets_get_the_wheel_checked_before_the_sync(tmp_path):
+    """DEPLOY-CHECK-2: one build per deploy. The wheel checked before uv sync is the one
+    current.json names for the droplets."""
+    commit, bare, _ = staging(tmp_path)
+    wheels = tmp_path / "home" / "atlas" / "staging" / "wheels"
+    (wheels / "current.json").unlink()
+    out = deploy(tmp_path, commit, bare)
+    assert out.returncode == 0, out.stderr
+    assert setup.uv_calls(tmp_path).count("build") == 1
+    current = json.loads((wheels / "current.json").read_text())
+    assert current["commit"] == commit
+    with zipfile.ZipFile(wheels / current["wheel"]) as whl:
+        assert whl.read("atlas/__init__.py") == b"VERSION = 2\n"
 
 
 def test_self_check_asks_the_public_url(tmp_path):

@@ -63,6 +63,7 @@ SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)
 export PATH=$BIN:$PATH UV_CACHE_DIR=$ROOT/cache/uv UV_PYTHON_INSTALL_DIR=$ROOT/python
 export UV_PROJECT_ENVIRONMENT=$ROOT/$ENV/venv UV_PYTHON_PREFERENCE=only-managed
 COMMIT=""
+WHEEL="" # the commit's checked wheel (`wheel`), shipped to the droplets by worker_wheel
 CADDY_RELOAD=false
 PUBLIC="" # the public URL, from $PRIV/public-url (secrets)
 
@@ -182,7 +183,7 @@ code() {
 	if [ ! -d "$SRC/.git" ]; then
 		$DRY || git ls-remote -q "$REPO" refs/heads/main | grep -q . || die "no main in $REPO: push it there first (the Canada server runbook)"
 		run git clone -q "$REPO" "$SRC"
-		if $DRY; then COMMIT=${REF:-main}; return 0; fi
+		if $DRY; then COMMIT=${REF:-main}; wheel; return 0; fi
 	fi
 	if [ -z "$REF" ] || ! git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
 		run git -C "$SRC" fetch -q --no-write-fetch-head origin '+refs/heads/main:refs/remotes/origin/main'
@@ -191,9 +192,44 @@ code() {
 	git -C "$SRC" merge-base --is-ancestor "$COMMIT" origin/main || die "commit $COMMIT is not on main"
 	[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ] || run git -C "$SRC" checkout -q --detach "$COMMIT"
 	$DRY || [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$SRC" status --porcelain)" ] || die "$SRC has local changes"
+	wheel
 	# uv rebuilds the project only when pyproject.toml changes: reinstall it on every run (#1090).
 	(cd "$SRC" && run uv sync -q --locked --no-dev --no-editable --reinstall-package atlas --python "$PYTHON_VERSION")
 	installed
+}
+
+# checker prints the installed-check.py to run: the one shipped with this script comes first.
+checker() {
+	local check=$SELF_DIR/server-setup/installed-check.py
+	[ -f "$check" ] || check=$SRC/scripts/server-setup/installed-check.py
+	[ -f "$check" ] || die "no installed-check.py beside this script or in $SRC"
+	echo "$check"
+}
+
+# build_wheel builds the commit's wheel into $1 the way the droplets' wheel is built (the same
+# SOURCE_DATE_EPOCH, so the same bytes) and prints its path.
+build_wheel() {
+	local whl
+	(cd "$SRC" && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build -q --wheel --python "$PYTHON_VERSION" --out-dir "$1") >&2
+	whl=$(find "$1" -name 'atlas-*-py3-none-any.whl')
+	[ -n "$whl" ] && [ "$(printf '%s\n' "$whl" | wc -l)" -eq 1 ] || die "uv build made no single atlas wheel"
+	echo "$whl"
+}
+
+# wheel builds the commit's wheel (WHEEL; worker_wheel ships this same file to the droplets) and,
+# before uv sync touches the venv, stops unless its atlas/ holds what `installed` checks after
+# the sync (DEPLOY-CHECK-2): a refused deploy leaves the venv on the old commit, never mixed.
+wheel() {
+	local out py check
+	if $DRY; then plan "build $COMMIT's wheel and check its atlas/ matches $SRC/src/atlas and its force-includes, before uv sync"; return 0; fi
+	check=$(checker)
+	out=$WORK/wheel # inside $WORK: the EXIT trap removes it
+	rm -rf "$out" && mkdir -p "$out/dist"
+	WHEEL=$(build_wheel "$out/dist")
+	py=$(uv python find --no-python-downloads "$PYTHON_VERSION") || die "no Python $PYTHON_VERSION to check the wheel with"
+	"$py" -I -m zipfile -e "$WHEEL" "$out/unpacked" || die "could not unpack $WHEEL"
+	"$py" -I "$check" "$SRC" "$out/unpacked/atlas" ||
+		die "the built atlas wheel of $COMMIT is not its src/atlas; nothing was installed"
 }
 
 # installed stops unless the venv's atlas package holds what the commit's wheel ships, file for
@@ -201,28 +237,26 @@ code() {
 # scripts/db/overlap-combos.sql; DEPLOY-CHECK-1, server-setup/installed-check.py, which names
 # each differing, missing or extra file). The checker shipped with this script comes first.
 installed() {
-	local pkg check=$SELF_DIR/server-setup/installed-check.py
+	local pkg check
 	if $DRY; then plan "check the venv's atlas package matches $SRC/src/atlas and its force-includes"; return 0; fi
-	[ -f "$check" ] || check=$SRC/scripts/server-setup/installed-check.py
-	[ -f "$check" ] || die "no installed-check.py beside this script or in $SRC"
+	check=$(checker)
 	pkg=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I -c 'import atlas, os; print(os.path.dirname(atlas.__file__))') ||
 		die "no atlas package in $UV_PROJECT_ENVIRONMENT"
 	"$UV_PROJECT_ENVIRONMENT/bin/python" -I "$check" "$SRC" "$pkg" ||
 		die "the installed atlas in $pkg is not $COMMIT's src/atlas; nothing was switched"
 }
 
-# worker_wheel builds the commit's wheel for the droplets once (IMAGE-AUTO-1): it goes to
+# worker_wheel ships the commit's wheel to the droplets once (IMAGE-AUTO-1): `wheel` built and
+# checked it before the sync (DEPLOY-CHECK-2), with the same command and SOURCE_DATE_EPOCH. It goes to
 # wheels/<sha12>/ with its requirements.txt, and wheels/current.json names it (commit, wheel,
 # sha256, requirements_sha256); the daily and pulse hours ship it at launch
 # (src/atlas/campaign/current_wheel.py).
 worker_wheel() {
-	local dir=$ROOT/$ENV/wheels out whl sha req
-	if $DRY; then plan "build $COMMIT's worker wheel into $dir and name it in $dir/current.json"; return 0; fi
+	local dir=$ROOT/$ENV/wheels out whl=${WHEEL:-} sha req
+	if $DRY; then plan "copy $COMMIT's checked wheel into $dir and name it in $dir/current.json"; return 0; fi
 	grep -qs "\"commit\": \"$COMMIT\"" "$dir/current.json" && return 0
 	out=$(mktemp -d "$WORK/wheel-XXXXXX")
-	(cd "$SRC" && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) uv build -q --wheel --python "$PYTHON_VERSION" --out-dir "$out")
-	whl=$(find "$out" -name 'atlas-*-py3-none-any.whl')
-	[ -n "$whl" ] && [ "$(printf '%s\n' "$whl" | wc -l)" -eq 1 ] || die "uv build made no single atlas wheel"
+	[ -f "$whl" ] || whl=$(build_wheel "$out") # a path where code() built none: build it as before
 	sha=$(sha256sum <"$whl" | cut -d' ' -f1)
 	# The requirements go beside the wheel: the daily image rebuild installs them (IMAGE-DAILY-1).
 	(cd "$SRC" && uv export -q --frozen --no-dev --no-emit-project --format requirements-txt) >"$out/requirements.txt"

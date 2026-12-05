@@ -97,6 +97,7 @@ def test_plan_uses_the_layout(tmp_path, env):
     assert "sudo" not in out
     assert f"{LAYOUT[env]['api']}green" not in out and green_admin not in out  # blue only
     assert f"self-check: /v1/version and /v1/home?range=7d through http://127.0.0.1:{http}" in out
+    assert f"build {COMMIT}'s wheel and check its atlas/ matches {home}/atlas/{env}/src" in out
 
 
 def test_environments_share_no_name_port_or_folder(tmp_path):
@@ -405,11 +406,32 @@ def stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-# A fake uv: `sync` installs src/atlas into $UV_PROJECT_ENVIRONMENT/pkg, which the venv's
-# fake python names as the atlas package (it runs installed-check.py with the real Python);
-# FAKE_UV_STALE=1 installs nothing (uv's cached build).
+# A fake uv that logs each call to uv.log beside it. `build` zips src/atlas (and the
+# FAKE_UV_COPY file) into a wheel under --out-dir; `python find` names the real Python; `sync`
+# installs src/atlas into $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python names as the
+# atlas package (it runs installed-check.py with the real Python); FAKE_UV_STALE=1 installs
+# nothing (uv's cached build).
 FAKE_UV = r"""
-[ "$1" = sync ] || { echo "uv 0.13.8"; exit 0; }
+echo "$*" >>"$(dirname "$0")/uv.log"
+case "$1 $2" in
+"python find") echo "@PYTHON@"; exit 0 ;;
+build*)
+    for a; do [ -n "$o" ] && d=$a && o=; [ "$a" = --out-dir ] && o=1; done
+    exec "@PYTHON@" -I - "$d" "$FAKE_UV_COPY" <<'PY'
+import pathlib, sys, zipfile
+out, copy = sys.argv[1:]
+with zipfile.ZipFile(f"{out}/atlas-0.0.1-py3-none-any.whl", "w") as whl:
+    for path in sorted(pathlib.Path("src/atlas").rglob("*")):
+        if path.is_file():
+            whl.write(path, "atlas/" + path.relative_to("src/atlas").as_posix())
+    if copy:
+        whl.write(copy.split("=")[0], "atlas/" + copy.split("=")[1])
+    whl.writestr("atlas-0.0.1.dist-info/RECORD", "")
+PY
+    ;;
+sync*) ;;
+*) echo "uv 0.13.8"; exit 0 ;;
+esac
 v=$UV_PROJECT_ENVIRONMENT
 mkdir -p "$v/bin" "$v/pkg"
 printf '#!/bin/sh\ncase "$*" in *installed-check.py*) exec "%s" "$@" ;; *) echo %s/pkg ;; esac\n' \
@@ -462,13 +484,23 @@ def first_install(
     return dry_run(tmp_path, "production", "--ref", commit, ATLAS_REPO_URL=str(bare), **extra)
 
 
+def uv_calls(tmp_path: Path) -> list[str]:
+    """The fake uv's calls of one run, in order, by their first word (`python find` as two)."""
+    log = tmp_path / "home" / "atlas" / "bin" / "uv.log"
+    calls = log.read_text().splitlines() if log.exists() else []
+    return [" ".join(c.split()[:2]) if c.startswith("python ") else c.split()[0] for c in calls]
+
+
 def test_first_install_checks_out_the_commit(tmp_path):
-    """A fresh clone of main at the given commit is clean and installed: it reaches the build."""
+    """A fresh clone of main at the given commit is clean and installed: it reaches the build.
+    DEPLOY-CHECK-2: the wheel is built and checked first, then synced, then checked installed."""
     out = first_install(tmp_path)
     assert "has local changes" not in out.stderr
     assert "is not" not in out.stderr
     assert "api/go.mod names Go 1.0" in out.stderr
     assert out.returncode == 1
+    assert uv_calls(tmp_path)[-3:] == ["build", "python find", "sync"]
+    assert (tmp_path / "home" / "atlas" / "production" / "venv" / "pkg" / "__init__.py").exists()
 
 
 def test_stale_installed_code_stops_before_the_build(tmp_path):
@@ -500,13 +532,31 @@ def test_force_included_file_passes_the_installed_check(tmp_path):
     assert out.returncode == 1
 
 
-def test_missing_force_included_file_stops_before_the_build(tmp_path):
-    """The package lacks the file pyproject.toml force-includes: the run stops, naming it."""
+def test_a_built_wheel_that_differs_stops_before_the_sync(tmp_path):
+    """DEPLOY-CHECK-2: the commit's built wheel lacks the file pyproject.toml force-includes. The
+    run stops naming it before uv sync ever runs, so the venv stays as it was (5 Dec, Q29)."""
+    venv = tmp_path / "home" / "atlas" / "production" / "venv"
+    venv.mkdir(parents=True)
     out = first_install(tmp_path, FORCE_INCLUDED)
     assert out.returncode == 1
     assert "missing overlap/combos.sql" in out.stderr
-    assert "is not" in out.stderr
-    assert "api/go.mod" not in out.stderr
+    assert "the built atlas wheel of " in out.stderr
+    assert "is not its src/atlas; nothing was installed" in out.stderr
+    assert "build" in uv_calls(tmp_path)
+    assert "sync" not in uv_calls(tmp_path)
+    assert not list(venv.iterdir())  # untouched
+    assert "the installed atlas" not in out.stderr and "api/go.mod" not in out.stderr
+
+
+def test_a_built_wheel_with_a_changed_byte_stops_before_the_sync(tmp_path):
+    """The wheel's copy of a src/atlas file differs from the commit's: refused, nothing synced."""
+    # The fake wheel's second atlas/__init__.py (other.py's bytes) is the one unpacked.
+    other = {"other.py": "VERSION = 3\n"}
+    out = first_install(tmp_path, other, FAKE_UV_COPY="other.py=__init__.py")
+    assert out.returncode == 1
+    assert "differs __init__.py" in out.stderr
+    assert "nothing was installed" in out.stderr
+    assert "sync" not in uv_calls(tmp_path)
 
 
 def test_sync_step_installs_changed_code(tmp_path):
