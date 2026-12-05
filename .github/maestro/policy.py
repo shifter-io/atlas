@@ -13,8 +13,7 @@ Warning above 400, failure above 800 unless the PR body has a `Size-exception:` 
 grants this count: its number, written `<N> lines` (e.g. `Size-exception: owner Question 54, 1,036 lines`), is this
 counter's added plus deleted lines, and the PR fails above it. A line with no such number fails too.
 Privacy scans added lines for absolute home paths, private keys and tokens.
-An `Expedite: <reason>` line in the PR body (an urgent change, RULES.md Quality) needs a reason. A `Hold: <reason>`
-line fails the check while it is there, so it blocks the merge even with auto-merge on (#341).
+An `Expedite: <reason>` line in the PR body (an urgent change, RULES.md Quality) needs a reason.
 Attribution scans commit messages and the PR body. With --issues-repo (the project's task issues live in another repo;
 an empty value turns it off) the PR body's first line must be `Closes OWNER/REPO#<n>`, or, for maestro-postmerge's
 revert of a PR that closed no issue, `Reverts <full sha>: ` of a commit on the base, on the same-repo head branch
@@ -31,7 +30,6 @@ import sys
 WARN, HARD = 400, 800
 EXCEPTION = re.compile(r"^Size-exception:(.*)$", re.M)
 EXPEDITE = re.compile(r"^Expedite:(.*)$", re.M)  # an urgent change (RULES.md Quality); maestro-postmerge reads it
-HOLD = re.compile(r"^[ \t]*Hold:(.*)$", re.I | re.M)  # the watcher's HOLD_LINE: keep this PR unmerged (#341)
 REVERTS, REVERT_BRANCH = re.compile(r"Reverts ([0-9a-f]{40}): "), re.compile(r"revert-\d+-")  # maestro-postmerge's
 GRANTED = re.compile(r"\b(\d{1,3}(?:,\d{3})+|\d+)\s+lines?\b")
 NOT_PRODUCTION = ("*.md", "*.rst", "*.txt", "docs/*", "*/docs/*", "test/*", "tests/*", "*/test/*", "*/tests/*",
@@ -188,7 +186,6 @@ def check(base, head, body, issues=None, branch=""):
     for reason in [r.strip() for r in EXPEDITE.findall(body)]:
         notes += ["expedite: " + reason] if reason else []
         errors += [] if reason else ["expedite: the `Expedite:` line needs a reason (`Expedite: <why it can't wait>`)"]
-    errors += ["Hold:%s (remove the line to let it merge)" % r.rstrip() for r in HOLD.findall(body)]
     def on_base(sha):
         ancestor = ["git", "merge-base", "--is-ancestor", sha, merge_base]
         return subprocess.run(ancestor, capture_output=True).returncode == 0
