@@ -66,7 +66,9 @@ def _shifted_datetime(clock):
 
 def _imports_datetime(module) -> bool:
     try:
-        if getattr(module, "datetime", None) is not dt.datetime:
+        found = getattr(module, "datetime", None)
+        # A Shifted one too: a test shifting again under the option moves it to its own clock.
+        if found is not dt.datetime and not isinstance(found, _AnyDatetime):
             return False
         name, path = module.__name__, getattr(module, "__file__", None)
     except Exception:  # an odd module in sys.modules: not one to shift
