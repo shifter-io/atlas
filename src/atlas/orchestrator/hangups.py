@@ -25,11 +25,14 @@ SUMMARY_EVERY_S = 60.0
 
 def hung_up(exc: BaseException | None) -> bool:
     """Whether `exc` is a client's disconnect (aiohttp's ClientConnectionResetError is a
-    ConnectionResetError too), or raised from one."""
+    ConnectionResetError too), raised from one, or a connection error raised while handling one
+    (aiohttp's "Response is sent already" after a reset mid-answer). Any other error raised while
+    handling a reset is not: it keeps its traceback."""
     while exc is not None:
         if isinstance(exc, ConnectionResetError):
             return True
-        exc = exc.__cause__
+        chained = exc.__context__ if isinstance(exc, ConnectionError) else None
+        exc = exc.__cause__ or chained
     return False
 
 

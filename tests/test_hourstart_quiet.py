@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 from aiohttp import ClientConnectionResetError, web
-from aiohttp.test_utils import TestServer
 
 from atlas.orchestrator import hangups, threadnames
+from atlas.orchestrator.app import start_sites
 
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux only")
 
@@ -38,14 +38,18 @@ async def test_a_reset_while_reading_the_body_logs_one_line_and_no_traceback(cap
 
     app.router.add_post("/upload", upload)
     hung = hangups.setup(app)
-    async with TestServer(app) as server:
+    # Served as `serve` does (aiohttp's TestServer cancels the handler on a hang-up instead).
+    runner = await start_sites(app, [("127.0.0.1", 0, None)])
+    try:
         with caplog.at_level(logging.INFO):
-            reader, writer = await asyncio.open_connection(server.host, server.port)
+            _, writer = await asyncio.open_connection(*runner.addresses[0][:2])
             writer.write(b"POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\npart")
             await writer.drain()
             writer.close()
             await asyncio.wait_for(read.wait(), 5)
             await wait_for(lambda: hung.count)
+    finally:
+        await runner.cleanup()
     records = [r for r in caplog.records if r.name.startswith("aiohttp")]
     (line,) = [r for r in records if "client hung up" in r.getMessage()]
     assert (line.levelno, line.exc_info, line.exc_text) == (logging.INFO, None, None)
@@ -65,6 +69,16 @@ def test_other_errors_keep_their_traceback_and_a_wrapped_reset_counts():
     wrapped = RuntimeError("upload failed")
     wrapped.__cause__ = ClientConnectionResetError("Cannot write to closing transport")
     assert hangups.hung_up(wrapped) and not hangups.hung_up(None)
+    # aiohttp's own error after a reset mid-answer counts; a bug while handling one does not.
+    for outer in (ConnectionError("Response is sent already"), KeyError("bug")):
+        try:
+            try:
+                raise ConnectionResetError("Connection lost")
+            except ConnectionResetError:
+                raise outer  # noqa: B904 (chained by context, as aiohttp does)
+        except Exception as exc:
+            caught = exc
+        assert hangups.hung_up(caught) is isinstance(outer, ConnectionError)
     # A second app replaces the filter rather than stacking another.
     again = hangups.install()
     for name in hangups.LOGGERS:

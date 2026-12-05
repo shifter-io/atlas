@@ -225,7 +225,8 @@ class Scheduler:
         for task in self.tasks.values():
             task.next_at = now if task.at_start else task.schedule(now)
         while True:
-            await asyncio.sleep(self._tick(datetime.now(UTC)))
+            sleep_for = self._tick(datetime.now(UTC))
+            await asyncio.sleep(sleep_for)
 
     def _tick(self, now: datetime) -> float:
         """Fire the jobs due at `now` (a quiet one in the window moves to its end); the seconds
