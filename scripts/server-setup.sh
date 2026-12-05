@@ -196,14 +196,18 @@ code() {
 	installed
 }
 
-# installed stops unless the venv's atlas package holds the commit's src/atlas, file for file
-# (its configs/ comes from the repository's configs/, pyproject.toml's force-include).
+# installed stops unless the venv's atlas package holds what the commit's wheel ships, file for
+# file: its src/atlas plus every force-include of pyproject.toml inside the package (configs/,
+# scripts/db/overlap-combos.sql; DEPLOY-CHECK-1, server-setup/installed-check.py, which names
+# each differing, missing or extra file). The checker shipped with this script comes first.
 installed() {
-	local pkg
-	if $DRY; then plan "check the venv's atlas package matches $SRC/src/atlas"; return 0; fi
+	local pkg check=$SELF_DIR/server-setup/installed-check.py
+	if $DRY; then plan "check the venv's atlas package matches $SRC/src/atlas and its force-includes"; return 0; fi
+	[ -f "$check" ] || check=$SRC/scripts/server-setup/installed-check.py
+	[ -f "$check" ] || die "no installed-check.py beside this script or in $SRC"
 	pkg=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I -c 'import atlas, os; print(os.path.dirname(atlas.__file__))') ||
 		die "no atlas package in $UV_PROJECT_ENVIRONMENT"
-	diff -rq -x __pycache__ -x configs "$SRC/src/atlas" "$pkg" >&2 ||
+	"$UV_PROJECT_ENVIRONMENT/bin/python" -I "$check" "$SRC" "$pkg" ||
 		die "the installed atlas in $pkg is not $COMMIT's src/atlas; nothing was switched"
 }
 
