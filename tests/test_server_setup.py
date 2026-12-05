@@ -406,13 +406,20 @@ def stub(path: Path, body: str) -> None:
 
 
 # A fake uv: `sync` installs src/atlas into $UV_PROJECT_ENVIRONMENT/pkg, which the venv's
-# fake python names as the atlas package; FAKE_UV_STALE=1 installs nothing (uv's cached build).
+# fake python names as the atlas package (it runs installed-check.py with the real Python);
+# FAKE_UV_STALE=1 installs nothing (uv's cached build).
 FAKE_UV = r"""
 [ "$1" = sync ] || { echo "uv 0.13.8"; exit 0; }
 v=$UV_PROJECT_ENVIRONMENT
 mkdir -p "$v/bin" "$v/pkg"
-printf '#!/bin/sh\necho %s/pkg\n' "$v" >"$v/bin/python" && chmod 755 "$v/bin/python"
+printf '#!/bin/sh\ncase "$*" in *installed-check.py*) exec "%s" "$@" ;; *) echo %s/pkg ;; esac\n' \
+    "@PYTHON@" "$v" >"$v/bin/python" && chmod 755 "$v/bin/python"
 [ -n "$FAKE_UV_STALE" ] || cp -R src/atlas/. "$v/pkg/"
+# FAKE_UV_COPY=<source>=<path in the package>: one force-included file, as the real wheel has it.
+if [ -n "$FAKE_UV_COPY" ]; then
+    to=$v/pkg/${FAKE_UV_COPY#*=}
+    mkdir -p "$(dirname "$to")" && cp "${FAKE_UV_COPY%%=*}" "$to"
+fi
 cat >"$v/bin/atlas" <<'ATLAS'
 #!/bin/sh
 [ -z "$FAKE_LOG" ] || echo "$*" >>"$FAKE_LOG.atlas"
@@ -440,16 +447,18 @@ def one_commit_repo(tmp_path: Path, files: dict[str, str] | None = None) -> tupl
     bare = tmp_path / "repo.git"
     subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
     root = tmp_path / "home" / "atlas"
-    stub(root / "bin" / "uv", FAKE_UV)
+    stub(root / "bin" / "uv", FAKE_UV.replace("@PYTHON@", sys.executable))
     stub(root / "bin" / "caddy", 'echo "v2.11.9 h1:x"')
     stub(root / "bin" / "psql", 'echo "psql (PostgreSQL) 17.0"')
     stub(root / f"go-{GO}" / "bin" / "go", "exit 0")
     return commit, bare
 
 
-def first_install(tmp_path: Path, **extra: str) -> subprocess.CompletedProcess:
+def first_install(
+    tmp_path: Path, files: dict[str, str] | None = None, **extra: str
+) -> subprocess.CompletedProcess:
     """A fresh clone of a one-commit main, its tools stubbed, run for real up to the build step."""
-    commit, bare = one_commit_repo(tmp_path)
+    commit, bare = one_commit_repo(tmp_path, files)
     return dry_run(tmp_path, "production", "--ref", commit, ATLAS_REPO_URL=str(bare), **extra)
 
 
@@ -471,6 +480,32 @@ def test_stale_installed_code_stops_before_the_build(tmp_path):
     assert out.returncode == 1
     assert "__init__.py" in out.stderr
     assert f"the installed atlas in {pkg} is not" in out.stderr
+    assert "api/go.mod" not in out.stderr
+
+
+FORCE_INCLUDE = '"scripts/db/combos.sql" = "atlas/overlap/combos.sql"\n'
+FORCE_INCLUDED = {
+    "pyproject.toml": f"[tool.hatch.build.targets.wheel.force-include]\n{FORCE_INCLUDE}",
+    "scripts/db/combos.sql": "SELECT 1;\n",
+}
+
+
+def test_force_included_file_passes_the_installed_check(tmp_path):
+    """DEPLOY-CHECK-1: the package holds a force-included file from outside src/atlas (as
+    overlap-combos.sql since #1506); the check accepts it and the run reaches the build."""
+    copy = "scripts/db/combos.sql=overlap/combos.sql"
+    out = first_install(tmp_path, FORCE_INCLUDED, FAKE_UV_COPY=copy)
+    assert "is not" not in out.stderr, out.stderr
+    assert "api/go.mod names Go 1.0" in out.stderr
+    assert out.returncode == 1
+
+
+def test_missing_force_included_file_stops_before_the_build(tmp_path):
+    """The package lacks the file pyproject.toml force-includes: the run stops, naming it."""
+    out = first_install(tmp_path, FORCE_INCLUDED)
+    assert out.returncode == 1
+    assert "missing overlap/combos.sql" in out.stderr
+    assert "is not" in out.stderr
     assert "api/go.mod" not in out.stderr
 
 
