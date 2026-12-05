@@ -1,7 +1,7 @@
 # FAST-MAIN-1: full testing, after the merge (Maestro's docs/ci-split.md, Rules 3 and 4). Every
 # push to main, the nightly run and owner dispatches run tier1 (ci.yml), api (api.yml) and the
 # public jobs (public.yml), all on the same main commit, as reusable workflows: GitHub names their
-# check runs `<job here> / <job there>`, such as `ci / tier1` or `public / public-python (1/6)`.
+# check runs `<job here> / <job there>`, such as `ci / tier1 (1/2)` or `public / public-python (1/6)`.
 # Those names are the post-merge list: a listed job that fails on a main commit gets the pull
 # request that made it reverted (on a failure each job names the commits of its push as
 # `suspects:`), and the newest commit where all of them passed becomes `last-known-good`, the

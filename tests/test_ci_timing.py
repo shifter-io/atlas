@@ -1,5 +1,6 @@
 """CI time (CI-TIME-1): scripts/ci/timing.py and timing_history.py, run as CI runs them."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -231,7 +232,7 @@ def test_results_without_a_test_or_unreadable_are_errors(tmp_path):
 
 
 FAKE_GH = """\
-import json, os, shutil, sys
+import fnmatch, json, os, shutil, sys
 from pathlib import Path
 store = Path(os.environ["FAKE_GH_STORE"])
 args = sys.argv[1:]
@@ -240,10 +241,22 @@ with open(store / "calls.txt", "a") as calls:
 if args[:2] == ["run", "list"]:
     print((store / "runs.json").read_text())
 elif args[:2] == ["run", "download"]:
-    source = store / args[2] / args[args.index("--name") + 1]
-    if not source.is_dir():
-        sys.exit("no valid artifacts found to download")
-    shutil.copytree(source, args[args.index("--dir") + 1])
+    target = Path(args[args.index("--dir") + 1])
+    if "--name" in args:
+        source = store / args[2] / args[args.index("--name") + 1]
+        if not source.is_dir():
+            sys.exit("no valid artifacts found to download")
+        shutil.copytree(source, target)
+    else:
+        # As gh does with --pattern: each matching artifact in a folder of its own name.
+        pattern = args[args.index("--pattern") + 1]
+        run = store / args[2]
+        found = sorted(run.iterdir()) if run.is_dir() else []
+        found = [f for f in found if fnmatch.fnmatch(f.name, pattern)]
+        if not found:
+            sys.exit("no artifact matches any of the names or patterns provided")
+        for source in found:
+            shutil.copytree(source, target / source.name)
 """
 
 
@@ -326,8 +339,48 @@ def test_history_from_two_artifacts(tmp_path):
     # Full testing's runs by default (FAST-MAIN-2): the called ci.yml uploads into them.
     assert calls[0].startswith("run list --workflow full-testing.yml --status completed --limit 5 ")
     assert "--event push" in calls[0]
-    assert all("--name ci-timing" in call for call in calls if call.startswith("run download"))
+    assert all("--pattern ci-timing*" in call for call in calls if call.startswith("run download"))
     assert sum(call.startswith("run download") for call in calls) == 3
+
+
+def test_history_of_a_sharded_round_is_its_slower_shard(tmp_path):
+    store, env = fake_gh(tmp_path)
+    runs = [{"databaseId": i, "createdAt": "", "headSha": ""} for i in (2, 1)]
+    (store / "runs.json").write_text(json.dumps(runs))
+    # Round 2: tier1 in two shards (TIER1-TIME-2); round 1: the single job from before.
+    artifact(store, 2, "ci-timing-1", 110, [("tests.a::slow", 40.0), ("tests.b::mid", 20.0)])
+    artifact(store, 2, "ci-timing-2", 120, [("tests.c::slower", 50.0)])
+    artifact(store, 1, "ci-timing", 200, [("tests.a::slow", 41.0)])
+
+    result = run("timing_history.py", env=env)
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    # The slower shard's step and suite, both shards' tests, the slowest of all.
+    assert lines[1].split() == [
+        "2026-11-02T10:00",
+        "2abcdef012",
+        "120",
+        "110.0",
+        "1800",
+        "50.0",
+        "tests.c::slower",
+    ]
+    assert lines[2].split()[2:5] == ["200", "190.0", "900"]
+    assert "2 runs with timing, 0 without" in result.stdout
+    often = result.stdout.split("20 slowest (times, max seconds, test):\n")[1].splitlines()
+    assert often[0].split() == ["2", "41.0", "tests.a::slow"]
+
+
+def test_merged_keeps_the_20_slowest_of_every_shard():
+    spec = importlib.util.spec_from_file_location("timing_history", CI / "timing_history.py")
+    history = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(history)
+    shard = {"step_seconds": 1, "suite_seconds": 1, "test_count": 30}
+    first = {**shard, "slowest": [{"test": f"a{i}", "seconds": i} for i in range(20)]}
+    second = {**shard, "slowest": [{"test": f"b{i}", "seconds": i + 0.5} for i in range(20)]}
+    tests = [test["test"] for test in history.merged([first, second])["slowest"]]
+    assert tests == [f"{s}{i}" for i in range(19, 9, -1) for s in "ba"]
 
 
 def test_history_of_the_api_workflow(tmp_path):
@@ -347,7 +400,7 @@ def test_history_of_the_api_workflow(tmp_path):
     calls = (store / "calls.txt").read_text()
     assert "--workflow full-testing.yml" in calls
     assert "--branch main" in calls and "-R o/r" in calls
-    assert "--name api-timing" in calls
+    assert "--pattern api-timing*" in calls
 
 
 def test_history_defaults_to_the_rounds_after_a_merge(tmp_path):
@@ -389,7 +442,7 @@ def test_history_of_a_workflows_own_runs(tmp_path):
     calls = (store / "calls.txt").read_text()
     assert "--workflow api.yml" in calls and "--event merge_group" in calls
     assert "--branch" not in calls
-    assert "--name api-timing" in calls
+    assert "--pattern api-timing*" in calls
 
 
 def test_history_fails_when_gh_fails(tmp_path):
@@ -428,7 +481,8 @@ def timing_inputs(script, *, serial):
 
 def test_the_workflows_time_their_tests_and_keep_the_record():
     for workflow, job, name, artifact in (
-        ("ci.yml", "tier1", "CI time (slowest tests, budgets)", "ci-timing"),
+        # One per tier1 shard (TIER1-TIME-2): an artifact name is unique in a run.
+        ("ci.yml", "tier1", "CI time (slowest tests, budgets)", "ci-timing-${{ matrix.shard }}"),
         ("api.yml", "api", "CI time (slowest Go tests, budgets)", "api-timing"),
     ):
         names = [step.get("name") for step in steps(workflow, job)]

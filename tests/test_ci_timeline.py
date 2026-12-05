@@ -321,14 +321,16 @@ def test_tier1_writes_the_coverage_reports_after_pytest_and_runs_its_checks_at_n
     run = next(s for s in steps("ci.yml", "tier1") if s.get("id") == "tests")["run"]
     pytest_runs = [line for line in run.splitlines() if "pytest -p no:cacheprovider -rs" in line]
     assert len(pytest_runs) == 2
-    # pytest only combines the coverage; both reports the gates read come after the last run.
+    # pytest only combines the coverage; the shards write no report (TIER1-TIME-2).
     assert run.count("--cov-report= ") == 2 and "--cov-report=xml" not in run
-    serial = run.index('--junitxml="$EV/junit-serial.xml"')
-    for kind in ("xml", "json"):
-        report = f'coverage {kind} -q -o "$EV/coverage.{kind}"'
-        assert serial < run.index(report) < run.index("\nwait\n")
+    assert "coverage xml" not in run and "coverage json" not in run
     assert 'renice -n 19 -p "$BASHPID"' in run
     assert 'span pytest "$start"' in run and 'span check "$start"' in run
+    # The tier1 coverage job writes both reports the gates read, from both shards' data.
+    combine = next(s for s in steps("ci.yml", "coverage") if s.get("name", "").endswith("combined"))
+    for kind in ("xml", "json"):
+        report = f'coverage {kind} -q -o "$EV/coverage.{kind}"'
+        assert combine["run"].index("coverage combine") < combine["run"].index(report)
 
 
 def test_only_the_first_xdist_worker_traces_its_collection(monkeypatch):

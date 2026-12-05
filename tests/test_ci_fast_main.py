@@ -11,9 +11,12 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+import coverage
+import pytest
 import yaml
 from test_ci_affected import BASH, _env, _repo, _step
 from test_ci_gates import git
@@ -77,7 +80,7 @@ def test_full_testing_runs_tier1_api_and_public_on_main_one_round_at_a_time():
 
 
 def test_every_full_testing_test_job_names_its_suspects_on_a_failed_push():
-    jobs = [("ci.yml", "tier1"), ("api.yml", "api")]
+    jobs = [("ci.yml", "tier1"), ("ci.yml", "coverage"), ("api.yml", "api")]
     jobs += [("public.yml", job) for job in ("checks", "python", "go")]
     for name, job in jobs:
         steps = _load(name)["jobs"][job]["steps"]
@@ -191,7 +194,8 @@ def _coverage_base(tmp_path: Path, event: str, last_known_good: bool) -> str:
     if last_known_good:
         git(repo, "update-ref", "refs/remotes/origin/last-known-good", "base")
     env = _env(tmp_path, BASE="base", GITHUB_EVENT_NAME=event)
-    run = _step("ci.yml", "tier1", "What changed")["run"]
+    # TIER1-TIME-2: the coverage gates run in the tier1 coverage job, on both shards' data.
+    run = _step("ci.yml", "coverage", "The base of the changed lines")["run"]
     subprocess.run([*BASH, run], cwd=repo, env=env, check=True, capture_output=True)
     lines = Path(env["GITHUB_ENV"]).read_text().splitlines()
     value = next(line.split("=", 1)[1] for line in lines if line.startswith("COV_BASE="))
@@ -209,5 +213,84 @@ def test_changed_line_coverage_after_the_merge_is_since_last_known_good(tmp_path
     # A pull request and a queue entry: their own change, as before.
     assert _coverage_base(tmp_path / "d", "pull_request", last_known_good=True) == "base"
     assert _coverage_base(tmp_path / "e", "merge_group", last_known_good=True) == "base"
-    covered = _step("ci.yml", "tier1", "Changed lines covered (at least 85%)")["run"]
+    covered = _step("ci.yml", "coverage", "Changed lines covered (at least 85%)")["run"]
     assert '--compare-branch="$COV_BASE"' in covered
+
+
+def test_tier1_runs_in_two_shards_and_one_coverage_job_after_both():
+    jobs = _load("ci.yml")["jobs"]
+    tier1, combined = jobs["tier1"], jobs["coverage"]
+    # TIER1-TIME-2: the post-merge list names `ci / tier1 (1/2)`, `(2/2)` and `ci / tier1 coverage`.
+    assert tier1["name"] == "tier1 (${{ matrix.shard }}/2)"
+    assert tier1["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+    assert tier1["env"] == {"SHARD": "${{ matrix.shard }}", "SHARDS": 2}
+    assert combined["name"] == "tier1 coverage" and combined["needs"] == "tier1"
+    # It reports after a failed shard too (a missing shard's data fails it), never skipped.
+    assert combined["if"].startswith("${{ !cancelled() && ")
+    assert combined["runs-on"] == "ubuntu-latest"
+    checkout = combined["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["fetch-depth"] == 0
+    upload = next(s for s in tier1["steps"] if "tier1-coverage" in str(s.get("with")))
+    assert upload["with"]["name"] == "tier1-coverage-${{ matrix.shard }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/ev/.coverage"
+    assert upload["with"]["include-hidden-files"] is True
+    assert upload["if"] == "always() && steps.tests.outcome != 'skipped'"
+    download = next(s for s in combined["steps"] if "download-artifact" in s.get("uses", ""))
+    assert download["with"] == {"pattern": "tier1-coverage-*", "path": "${{ runner.temp }}/shards"}
+    for name in ("Changed lines covered", "Critical campaign files", "Delete and project paths"):
+        assert not any(s.get("name", "").startswith(name) for s in tier1["steps"]), name
+        assert any(s.get("name", "").startswith(name) for s in combined["steps"]), name
+
+
+def _shard_data(path: Path, venv: str, lines: list[int]) -> None:
+    """A shard's coverage data: lines of atlas/x.py as measured in `venv` on a CI server."""
+    path.parent.mkdir(parents=True)
+    data = coverage.CoverageData(basename=str(path))
+    arcs = [(-1, lines[0]), *zip(lines, lines[1:]), (lines[-1], -1)]
+    data.add_arcs({f"{venv}/lib/python3.12/site-packages/atlas/x.py": arcs})
+    data.write()
+
+
+def _combine(tmp_path: Path, shards: dict[int, list[int]]) -> subprocess.CompletedProcess[str]:
+    checkout = tmp_path / "checkout"
+    (checkout / "src" / "atlas").mkdir(parents=True)
+    (checkout / "src" / "atlas" / "x.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
+    for shard, lines in shards.items():
+        data = tmp_path / "shards" / f"tier1-coverage-{shard}" / ".coverage"
+        _shard_data(data, f"/srv{shard}/venv", lines)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # `uv run --no-editable coverage ...` as this test's Python's coverage.
+    (bin_dir / "uv").write_text(f'#!/bin/sh\nshift 2\nexec "{sys.executable}" -m "$@"\n')
+    (bin_dir / "uv").chmod(0o755)
+    (tmp_path / "ev").mkdir()
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("COV_CORE", "COVERAGE", "PYTEST"))
+    }
+    env.update(
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        RUNNER_TEMP=str(tmp_path),
+        EV=str(tmp_path / "ev"),
+        COVERAGE_FILE=str(tmp_path / "combined.coverage"),
+    )
+    run = _step("ci.yml", "coverage", "Both shards' coverage, combined")["run"]
+    return subprocess.run([*BASH, run], cwd=checkout, env=env, capture_output=True, text=True)
+
+
+def test_tier1_coverage_combines_both_shards_as_this_checkout_s_files(tmp_path):
+    done = _combine(tmp_path, {1: [1, 2], 2: [4]})
+    assert done.returncode == 0, done.stdout + done.stderr
+    files = json.loads((tmp_path / "ev" / "coverage.json").read_text())["files"]
+    # Two servers' virtualenvs, one file of the checkout, both shards' lines.
+    assert list(files) == ["src/atlas/x.py"]
+    assert files["src/atlas/x.py"]["executed_lines"] == [1, 2, 4]
+    assert 'filename="src/atlas/x.py"' in (tmp_path / "ev" / "coverage.xml").read_text()
+
+
+@pytest.mark.parametrize("missing", [1, 2])
+def test_tier1_coverage_fails_when_a_shard_s_data_is_missing(tmp_path, missing):
+    done = _combine(tmp_path, {shard: [1] for shard in (1, 2) if shard != missing})
+    assert done.returncode == 1
+    assert f"tier1 coverage: shard {missing}'s data missing" in done.stdout
+    assert not (tmp_path / "ev" / "coverage.json").exists()

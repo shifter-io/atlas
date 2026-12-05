@@ -2,9 +2,10 @@
 """Refresh tests/durations.json, the input of tests/conftest.py's longest-first xdist order.
 
 Usage: durations.py [--from-run ID [--repo OWNER/REPO]] [--out FILE] [--min S] [RESULTS ...]
-  RESULTS     pytest junit XML files, or folders holding junit*.xml (a downloaded
-              `ci-timing` artifact: tier1 keeps its junit.xml and junit-serial.xml there)
-  --from-run  download that ci.yml run's `ci-timing` artifact with `gh run download`
+  RESULTS     pytest junit XML files, or folders holding junit*.xml at any depth (downloaded
+              `ci-timing*` artifacts: each tier1 shard keeps its junit.xml and junit-serial.xml
+              in its `ci-timing-<shard>`, TIER1-TIME-2)
+  --from-run  download that run's `ci-timing*` artifacts with `gh run download`
   --out       the file to write (default tests/durations.json)
   --min       keep the tests of at least S seconds (default 1); the rest count as fast
 Writes {node id: seconds}, rounded to 0.1 s and sorted, as tests/conftest.py reads it. A
@@ -13,8 +14,8 @@ mean. The node id comes from junit's classname: its longest dotted prefix that n
 file of this checkout is the file, the rest its classes; a test whose file is gone is left out.
 
 When: after splitting a slow test or adding one (anything over a second or so), take a full
-tier1 run of main, the merge queue's latest green run:
-  gh run list --workflow ci.yml --event merge_group --status success -L 1
+tier1 run of main, the latest green full-testing round (its shards' artifacts are the caller's):
+  gh run list --workflow full-testing.yml --branch main --event push --status success -L 1
   python3 scripts/ci/durations.py --from-run <run id>
 and commit tests/durations.json. A test missing from the file only runs later than it
 could; a stale entry is ignored. Standard library only, like timing.py, which reads junit.
@@ -30,14 +31,15 @@ from pathlib import Path
 from timing import TimingError, junit
 
 ROOT = Path(__file__).resolve().parents[2]
-ARTIFACT = "ci-timing"
+# Every tier1 shard's artifact (`ci-timing-<shard>`), or the single job's from before.
+ARTIFACT = "ci-timing*"
 
 
 def results(paths):
-    """The junit files of `paths`: each file itself, each folder's junit*.xml."""
+    """The junit files of `paths`: each file itself, each folder's junit*.xml at any depth."""
     files = []
     for path in paths:
-        found = sorted(path.glob("junit*.xml")) if path.is_dir() else [path]
+        found = sorted(path.rglob("junit*.xml")) if path.is_dir() else [path]
         if not found:
             raise TimingError(f"{path}: no junit*.xml")
         files += found
@@ -68,9 +70,10 @@ def durations(files, minimum, root=ROOT):
 
 
 def download(run, repo, folder):
-    """Run `run`'s ci-timing artifact, downloaded into a new folder in `folder`."""
+    """Run `run`'s ci-timing artifacts, downloaded into a new folder in `folder` (one folder
+    per artifact in it)."""
     target = folder / str(run)
-    command = ["gh", "run", "download", str(run), "--name", ARTIFACT, "--dir", str(target)]
+    command = ["gh", "run", "download", str(run), "--pattern", ARTIFACT, "--dir", str(target)]
     if repo:
         command += ["-R", repo]
     done = subprocess.run(command, capture_output=True, text=True)

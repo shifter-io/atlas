@@ -179,7 +179,8 @@ def step_script(root: Path, workflow: str, step: str) -> tuple[str, dict[str, st
 def background_script(block: str, name: str) -> str:
     """The command of the step's `background <name> ...` line, after the shell function it
     calls when the step defines one."""
-    line = re.search(rf"^background {re.escape(name)} (.+)$", block, re.M)
+    # Indented too: tier1 runs its build and lint checks inside `if` (shard 1 only).
+    line = re.search(rf"^[ \t]*background {re.escape(name)} (.+)$", block, re.M)
     if line is None:
         raise LookupError(f"no `background {name}` line")
     command = line.group(1)

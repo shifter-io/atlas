@@ -5,8 +5,8 @@ Order: each xdist worker reorders its collection the same way, so that worksteal
 `tests/durations.json` (seconds per node id), each worker's longest first. The tests
 themselves do not change; a test missing from the file counts as fast and a stale entry is
 ignored. Without the file the collection order stays. Refresh the file after splitting a
-slow test or adding one, from the merge queue's latest green tier1 run (its `ci-timing`
-artifact keeps the junit), and commit it:
+slow test or adding one, from the latest green full-testing round (each tier1 shard's
+`ci-timing-<shard>` artifact keeps its junit), and commit it:
     python3 scripts/ci/durations.py --from-run <run id>
 
 Timeline: each xdist worker (or a run without xdist) appends to
