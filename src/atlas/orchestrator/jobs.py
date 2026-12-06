@@ -29,8 +29,11 @@ calculate                 every minute, due by calculate.trigger: "hourly" (defa
                           partitions_created and partitions_missed (a lock timeout)
 estimates_release         every minute: estimates.release.release_due(db) releases the estimated
                           hours that ended, with their estimate_hour_released events
-detect                    every minute: atlas.detect.detect(conn, now) writes the
-                          incident events from finished pulse batches (optional module)
+detect                    every minute: `atlas detect` (atlas.detect.detect(conn, now), its own
+                          database connection) writes the incident events from finished pulse
+                          batches (optional module), as a subprocess so its Python never holds
+                          this process's GIL (PROC-OFFLOAD-1); killed after DETECT_TIMEOUT_S,
+                          which rolls its run back (the watermark stays) and fails the job
 retention                 daily: test_events older than retention.events_days (whole monthly
                           partitions are dropped), job_runs older than retention.job_runs_days,
                           estimated_hours older than retention.estimates_days (not while
@@ -91,6 +94,7 @@ import os
 import re
 import signal
 import sys
+import time
 import weakref
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -98,7 +102,7 @@ from typing import Any
 
 from psycopg import sql
 
-from .. import sizing, storage, timing
+from .. import sizing, timing
 from ..calculated.run_lock import BUSY_EXIT
 from ..regions import CONFIGS
 from . import partitions_ahead
@@ -146,6 +150,15 @@ SCOPE_RE = re.compile(r"atlas(-staging)?-calculate")
 
 class CalculationFailed(RuntimeError):
     """The calculation subprocess failed: its exit code, or the timeout, and stderr's last line."""
+
+
+class DetectFailed(RuntimeError):
+    """The `atlas detect` subprocess failed: its exit code, or the timeout, and stderr's last
+    line."""
+
+
+# PROC-OFFLOAD-1: detect has taken 241 s at night; a kill rolls its whole run back.
+DETECT_TIMEOUT_S = 900.0
 
 
 def _batch_skip(state: dict, now: datetime, interval: timedelta) -> str | None:
@@ -233,17 +246,7 @@ def calculation_argv(
     `memory_max` and `timeout_s` + SCOPE_GRACE_S when given (the database file is passed by path,
     never read here). With `user_scope` the scope is that user scope instead (`systemd-run
     --user`)."""
-    script = Path(sys.executable).with_name("atlas")
-    command = (
-        [str(script)]
-        if script.exists()
-        else [
-            sys.executable,
-            "-c",
-            "import sys; from atlas.cli import main; sys.exit(main())",
-        ]
-    )
-    command += ["calculate", "--database-file", str(credentials_file)]
+    command = atlas_command() + ["calculate", "--database-file", str(credentials_file)]
     command += ["--methodology", str(methodology), "--publish", "--incremental"]
     if not memory_max:
         return command
@@ -259,12 +262,20 @@ def calculation_argv(
     return [*scope, *limits, "--", *command]
 
 
-async def run_calculation(argv: list[str], limit_s: float) -> dict[str, Any]:
-    """Run the calculation; its stdout JSON gives the snapshot. A non-zero exit or the timeout
-    (the whole process group is killed) raises CalculationFailed, which the job records. It
-    runs with glibc's own malloc arenas: the orchestrator unit's MALLOC_ARENA_MAX (ORCH-MEM-3)
-    was measured for the upload imports only, not for the calculation's read threads."""
-    env = {k: v for k, v in os.environ.items() if k != ARENA_ENV}
+def atlas_command() -> list[str]:
+    """This installation's `atlas` command (its script beside the interpreter, else the module
+    through the interpreter)."""
+    script = Path(sys.executable).with_name("atlas")
+    if script.exists():
+        return [str(script)]
+    return [sys.executable, "-c", "import sys; from atlas.cli import main; sys.exit(main())"]
+
+
+async def run_child(
+    argv: list[str], limit_s: float, env: dict[str, str] | None = None
+) -> tuple[int, bytes, bytes]:
+    """Run argv in a session of its own; its exit code, stdout and stderr. Past `limit_s` (or
+    on a stop) the whole process group is killed and the error re-raised."""
     process = await asyncio.create_subprocess_exec(
         *argv,
         env=env,
@@ -275,21 +286,32 @@ async def run_calculation(argv: list[str], limit_s: float) -> dict[str, Any]:
     )
     try:
         out, err = await asyncio.wait_for(process.communicate(), limit_s)
-    except BaseException as exc:  # boundary: a timeout or a stop kills the group; re-raised
+    except BaseException:  # boundary: a timeout or a stop kills the group; re-raised
         _kill_group(process.pid)
         await process.wait()
-        if isinstance(exc, TimeoutError):
-            raise CalculationFailed(f"timed out after {limit_s:g} s (killed)") from None
         raise
+    return process.returncode or 0, out, err
+
+
+async def run_calculation(argv: list[str], limit_s: float) -> dict[str, Any]:
+    """Run the calculation; its stdout JSON gives the snapshot. A non-zero exit or the timeout
+    (the whole process group is killed) raises CalculationFailed, which the job records. It
+    runs with glibc's own malloc arenas: the orchestrator unit's MALLOC_ARENA_MAX (ORCH-MEM-3)
+    was measured for the upload imports only, not for the calculation's read threads."""
+    env = {k: v for k, v in os.environ.items() if k != ARENA_ENV}
+    try:
+        returncode, out, err = await run_child(argv, limit_s, env)
+    except TimeoutError:
+        raise CalculationFailed(f"timed out after {limit_s:g} s (killed)") from None
     text = err.decode(errors="replace")
     for line in timing.lines(text):  # the calculation's stages, into this service's journal
         log.info("%s", line)
     lines = text.strip().splitlines()
     tail = lines[-1][:200] if lines else ""
-    if process.returncode == BUSY_EXIT:  # another calculation holds a lock (run_lock.py)
+    if returncode == BUSY_EXIT:  # another calculation holds a lock (run_lock.py)
         return {"skipped": "another calculation is running"}
-    if process.returncode != 0:
-        raise CalculationFailed(f"exit {process.returncode}: {tail}".rstrip(": "))
+    if returncode != 0:
+        raise CalculationFailed(f"exit {returncode}: {tail}".rstrip(": "))
     try:
         payload = json.loads(out)
         snapshot, as_of = payload["snapshot_id"], payload["as_of"]
@@ -305,17 +327,30 @@ def _kill_group(pid: int) -> None:
         pass
 
 
-async def detect(credentials_file: str) -> dict[str, Any]:
+async def detect(credentials_file: str, limit_s: float = DETECT_TIMEOUT_S) -> dict[str, Any]:
+    """`atlas detect` as a subprocess; its events from the JSON on its stdout. A non-zero exit,
+    no JSON or the timeout raise DetectFailed, which the job records."""
     try:
-        from ..detect import detect as run_detect
+        from ..detect import detect as _  # noqa: F401 (the optional module the command runs)
     except ModuleNotFoundError:
         return {"skipped": "atlas.detect is not installed"}
-
-    def work() -> int:
-        with storage.connect(credentials_file) as conn:
-            return run_detect(conn, datetime.now(UTC))
-
-    return {"events": await asyncio.to_thread(work)}
+    argv = atlas_command() + ["detect", "--database-file", str(credentials_file)]
+    began = time.perf_counter()
+    try:
+        returncode, out, err = await run_child(argv, limit_s)
+    except TimeoutError:
+        raise DetectFailed(f"timed out after {limit_s:g} s (killed)") from None
+    finally:
+        log.info("detect ran %.1f s", time.perf_counter() - began)
+    lines = err.decode(errors="replace").strip().splitlines()
+    tail = lines[-1][:200] if lines else ""
+    if returncode != 0:
+        raise DetectFailed(f"exit {returncode}: {tail}".rstrip(": "))
+    printed = out.decode(errors="replace").strip().splitlines()
+    try:  # its last line: anything a library printed before it is not the result
+        return {"events": int(json.loads(printed[-1])["events"])}
+    except (IndexError, ValueError, TypeError, KeyError):
+        raise DetectFailed("exit 0 without the JSON result on stdout") from None
 
 
 async def retention(db: Database, now: datetime | None = None) -> dict[str, Any]:

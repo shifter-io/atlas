@@ -8,6 +8,10 @@ counters, PULSE-COUNTERS-1): one file on the manager, none to download per dropl
 file is opened once (enrichment.SharedEnricher). Without it (none configured, or it cannot be
 opened) the droplet's enrichment is imported as uploaded and an alert says so; a
 run whose artifacts enrichment refuses goes on to the import, which refuses it too.
+
+PROC-OFFLOAD-1: with the app's CPU pool (cpu_pool.py, `serve` sets it), the lookups and the
+rewrite run in its worker processes, each with its own reader of the same file; its PoolBusy and
+PoolFailed go to the upload (api._enrich).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from pathlib import Path
 from aiohttp import web
 
 from ..enrichment import MMDB_ENV, SharedEnricher, Unavailable
+from .cpu_pool import CPU_POOL_KEY, CpuPool
 from .db import Database
 from .events import raise_alert
 
@@ -34,14 +39,27 @@ def configured() -> SharedEnricher | None:
     return SharedEnricher(path) if path else None
 
 
+def for_app(app: web.Application) -> SharedEnricher | CpuPool | None:
+    """The app's enricher, through its CPU pool when it has both; None without a file."""
+    enricher = app.get(ENRICHER_KEY)
+    return app.get(CPU_POOL_KEY, enricher) if enricher is not None else None
+
+
 async def enrich(
-    db: Database, enricher: SharedEnricher | None, batch_id: int, directory: Path, summary: dict
+    db: Database,
+    enricher: SharedEnricher | CpuPool | None,
+    batch_id: int,
+    directory: Path,
+    summary: dict,
 ) -> None:
     """Replace the pulse run's enrichment in `directory` with the manager's release."""
     if enricher is None or not summary.get("pool_eligible"):
         return
     try:
-        await asyncio.to_thread(enricher.reenrich, directory)
+        if isinstance(enricher, CpuPool):
+            await enricher.reenrich(directory, key=batch_id)
+        else:
+            await asyncio.to_thread(enricher.reenrich, directory)
     except Unavailable as exc:
         log.warning("DB-IP file unavailable (%s): batch %s keeps its node's", exc, batch_id)
         async with db.transaction() as conn:

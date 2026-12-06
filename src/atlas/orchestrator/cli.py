@@ -1,4 +1,4 @@
-"""CLI commands: orchestrator, node, node-token, scheduler and staging (registered into
+"""CLI commands: orchestrator, node, node-token, scheduler, staging and detect (registered into
 atlas)."""
 
 from __future__ import annotations
@@ -112,6 +112,13 @@ def _staging_parser(commands, name):
     )
 
 
+def _detect_parser(commands, name):
+    detect = commands.add_parser(
+        name, help="Write the incident events of the pulse batches finished since the last run"
+    )
+    detect.add_argument("--database-file", required=True)
+
+
 def _orchestrator(args) -> int:
     if not args.database_file:
         raise ValueError("--database-file or ATLAS_DATABASE_FILE is required")
@@ -152,6 +159,20 @@ def _staging(args) -> int:
         orchestrator_url=args.orchestrator_url,
     )
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def _detect(args) -> int:
+    """The orchestrator's detect job (PROC-OFFLOAD-1 runs it as this subprocess): one run of
+    atlas.detect.detect on its own connection; prints {"events": n}."""
+    from datetime import UTC, datetime
+
+    from ..detect import detect
+    from ..storage import connect
+
+    with connect(args.database_file) as conn:
+        events = detect(conn, datetime.now(UTC))
+    print(json.dumps({"events": events}))
     return 0
 
 
@@ -215,6 +236,7 @@ COMMANDS = {
     "node-token": (_token_parser, _token),
     "scheduler": (_scheduler_parser, _scheduler),
     "staging": (_staging_parser, _staging),
+    "detect": (_detect_parser, _detect),
 }
 
 

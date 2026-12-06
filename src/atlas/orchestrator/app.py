@@ -29,6 +29,9 @@ interval at start, an experiment against the event-loop convoy: a CPU-bound pool
 the GIL for up to the interval (5 ms by default) each time the loop thread gives it up on a
 socket call. A value outside the range is refused in the log and the default kept; unset, the
 default as before. It is a systemd drop-in and a restart, like the settings above.
+
+PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in a process pool of
+ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from aiohttp import web
 from ..enrichment import SharedEnricher
 from ..node_tls import CRL_BEGIN
 from ..providers.dbconnect import connect_options
-from . import hangups, pulse_enrich, results_watch
+from . import cpu_pool, hangups, pulse_enrich, results_watch
 from .admin import routes as admin
 from .admission import Admission
 from .api import (
@@ -174,6 +177,15 @@ def use_ingest_threads(app: web.Application, threads: int) -> None:
     app[INGEST_EXECUTOR_KEY] = ingest_executor(threads)
     if previous is not None:
         previous.shutdown(wait=False)
+
+
+def use_upload_cpu_pool(app: web.Application) -> None:
+    """With a DB-IP file, the pulse uploads re-enrich in ATLAS_UPLOAD_CPU_WORKERS processes
+    (unset: cpu_pool.default_workers()) from the app's start to its cleanup (PROC-OFFLOAD-1)."""
+    enricher = app.get(pulse_enrich.ENRICHER_KEY)
+    if enricher is not None:
+        workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
+        cpu_pool.use_cpu_pool(app, workers, enricher.path)
 
 
 def ingest_threads(wanted: int, role_limit: int | None, pool: int) -> int:
@@ -429,6 +441,7 @@ def serve(
         use_ingest_threads(app, capped_ingest_threads(app, threads))
     else:
         log.info("import threads: asyncio's default executor (%s unset)", THREADS_ENV)
+    use_upload_cpu_pool(app)
     browser_site = None
     if browser and browser[0] is not None and browser_context:
         browser_site = (host, browser[0], browser_context)

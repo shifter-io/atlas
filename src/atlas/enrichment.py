@@ -244,6 +244,11 @@ class SharedEnricher:
                 raise Unavailable(type(exc).__name__) from exc
         return self._enricher
 
+    def open(self) -> None:
+        """Open the file now rather than at the first run; Unavailable when it cannot be."""
+        with self._lock:
+            self._current()
+
     def reenrich(self, directory: str | Path) -> dict[str, Any]:
         """reenrich the run with the current release; Unavailable leaves the run untouched."""
         with self._lock:
