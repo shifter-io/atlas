@@ -5,9 +5,10 @@ a hung or dead worker, a batch that fails twice, the stop) never wedge an upload
 import asyncio
 import json
 import logging
+import resource
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import cpu_pool_cases as cases
 import pytest
@@ -19,12 +20,19 @@ from orchestrator_cases import planned_run, query
 from test_pulse_enrich import DROPLET, mmdb_file, stored, upload_pulse
 from test_storage import enrichment, measurement
 
-from atlas.detect import detect, set_watermark
-from atlas.enrichment import MMDB_ENV
+from atlas.cli import main
+from atlas.detect import set_watermark
+from atlas.enrichment import MMDB_ENV, Unavailable
 from atlas.orchestrator import cpu_pool, jobs
-from atlas.orchestrator.app import build_app
+from atlas.orchestrator.app import build_app, use_upload_cpu_pool
 from atlas.orchestrator.archive import pack
-from atlas.orchestrator.cpu_pool import CpuPool, PoolBusy, PoolFailed, use_cpu_pool
+from atlas.orchestrator.cpu_pool import (
+    CPU_POOL_KEY,
+    CpuPool,
+    PoolBusy,
+    PoolFailed,
+    use_cpu_pool,
+)
 from atlas.storage import connect, seed
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -124,6 +132,47 @@ async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
     assert query(database, "SELECT count(*) FROM test_runs") == [(0,)]
 
 
+async def test_a_worker_opens_its_file_once_and_reenriches_with_it(monkeypatch, tmp_path):
+    """The worker's side, run here: its memory cap, its reader and the run it re-enriches."""
+    limits = []
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, value: limits.append((kind, value)))
+    monkeypatch.setattr(cpu_pool, "_enricher", None)
+    path, release = mmdb_file(tmp_path / "manager.mmdb")
+    directory = await measurement(tmp_path / "run", requests=3)
+    enrichment(directory, release=DROPLET)
+    cpu_pool._start_worker(str(path))
+    ((kind, (soft, hard)),) = limits
+    assert kind == resource.RLIMIT_DATA and soft <= cpu_pool.DATA_MAX
+    assert cpu_pool._reenrich(str(directory))["release"]["sha256"] == release
+    cpu_pool._start_worker(str(tmp_path / "missing.mmdb"))  # no error at the start ...
+    with pytest.raises(Unavailable):  # ... but at each run, as before
+        cpu_pool._reenrich(str(directory))
+    cpu_pool._start_worker(None)
+    with pytest.raises(Unavailable):
+        cpu_pool._reenrich(str(directory))
+    cpu_pool._ready()
+
+
+async def test_serve_starts_the_pool_with_a_db_ip_file_only(database, db, monkeypatch, tmp_path):
+    monkeypatch.delenv(MMDB_ENV, raising=False)
+    monkeypatch.delenv(cpu_pool.WORKERS_ENV, raising=False)
+    app = build_app(database, with_scheduler=False, db=db)
+    use_upload_cpu_pool(app)
+    assert CPU_POOL_KEY not in app
+    monkeypatch.setenv(MMDB_ENV, str(tmp_path / "manager.mmdb"))
+    for value, workers in (("3", 3), (None, cpu_pool.default_workers())):
+        if value is not None:
+            monkeypatch.setenv(cpu_pool.WORKERS_ENV, value)
+        else:
+            monkeypatch.delenv(cpu_pool.WORKERS_ENV)
+        app = build_app(database, with_scheduler=False, db=db)
+        use_upload_cpu_pool(app)
+        assert app[CPU_POOL_KEY].workers == workers
+        assert app[CPU_POOL_KEY].mmdb == str(tmp_path / "manager.mmdb")
+        app[CPU_POOL_KEY].close()
+    assert cpu_pool.default_workers() >= 2
+
+
 async def test_a_run_s_own_errors_come_back_as_they_are(spare):
     workers = spare()
     with pytest.raises(ValueError, match="refused by the run"):
@@ -200,31 +249,40 @@ async def test_close_stops_a_running_worker_after_the_grace(monkeypatch):
     assert time.monotonic() - began < 5
     with pytest.raises(PoolFailed):
         await running
-    with pytest.raises(RuntimeError):  # a stopped pool takes no more calls
+    with pytest.raises(PoolFailed, match="stopped"):  # no more calls: the uploads answer 503
         await workers.call(None, cases.pid)
 
 
 def _pulses_to_judge(database):
-    """Healthy pulses, then failing ones, all after the detection watermark."""
+    """Pulses of both targets in DE, healthy then failing, after the detection watermark; DE
+    counts for the network (a daily test's verdict with 40 unique IPs, as the shipped
+    methodology's rule wants in the subprocess too)."""
     seed(database)
     with connect(database) as conn:
         alpha = product(conn)
-        pulses(conn, alpha, [95] * 6)
-        pulses(conn, alpha, [0, 0], start=6)
+        for target in ("generic_http", "generic_https"):
+            pulses(conn, alpha, [95] * 6 + [0, 0, 0], target=target)
+        conn.execute(
+            "INSERT INTO country_verdicts(product_id,country_code,decided_at,run_key,unique_ips) "
+            "VALUES (%s,'DE',%s,-1,40)",
+            (alpha, T0 - timedelta(hours=1)),
+        )
         set_watermark(conn.cursor(), T0 - timedelta(minutes=1), T0)
 
 
+@pytest.mark.country_verdicts
 async def test_detect_through_the_subprocess_writes_what_the_call_wrote(
-    databases, database_template
+    databases, database_template, capsys
 ):
     child, inline = databases(template=database_template), databases(template=database_template)
     for name in (child, inline):
         _pulses_to_judge(name)
     result = await jobs.detect(child)
-    with connect(inline) as conn:
-        count = detect(conn, datetime.now(UTC))
-    assert count > 0
-    assert result == {"events": count}
+    capsys.readouterr()
+    assert main(["detect", "--database-file", inline]) == 0  # the same command, in this process
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["events"] > 0
+    assert result == printed
     assert query(child, EVENTS) == query(inline, EVENTS)
     assert await jobs.detect(child) == {"events": 0}  # the watermark moved
 

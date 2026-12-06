@@ -171,6 +171,15 @@ def use_ingest_threads(app: web.Application, threads: int) -> None:
         previous.shutdown(wait=False)
 
 
+def use_upload_cpu_pool(app: web.Application) -> None:
+    """With a DB-IP file, the pulse uploads re-enrich in ATLAS_UPLOAD_CPU_WORKERS processes
+    (unset: cpu_pool.default_workers()) from the app's start to its cleanup (PROC-OFFLOAD-1)."""
+    enricher = app.get(pulse_enrich.ENRICHER_KEY)
+    if enricher is not None:
+        workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
+        cpu_pool.use_cpu_pool(app, workers, enricher.path)
+
+
 def ingest_threads(wanted: int, role_limit: int | None, pool: int) -> int:
     """wanted, or fewer so the import threads and the pool's connections stay within the import
     login's role connection limit (None or -1: none); at least 1."""
@@ -395,10 +404,7 @@ def serve(
         use_ingest_threads(app, capped_ingest_threads(app, threads))
     else:
         log.info("import threads: asyncio's default executor (%s unset)", THREADS_ENV)
-    enricher = app.get(pulse_enrich.ENRICHER_KEY)
-    if enricher is not None:
-        workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
-        cpu_pool.use_cpu_pool(app, workers, enricher.path)
+    use_upload_cpu_pool(app)
     browser_site = None
     if browser and browser[0] is not None and browser_context:
         browser_site = (host, browser[0], browser_context)

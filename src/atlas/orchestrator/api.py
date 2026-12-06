@@ -35,8 +35,15 @@ from aiohttp import web
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
-from . import admission, cpu_pool, node_reports, nodework, pulse_enrich, results_watch
-from . import upload_expect
+from . import (
+    admission,
+    cpu_pool,
+    node_reports,
+    nodework,
+    pulse_enrich,
+    results_watch,
+    upload_expect,
+)
 from .archive import ArchiveError, check_rows, unpack
 from .db import DEFAULTS, Database, setting
 from .events import raise_alert

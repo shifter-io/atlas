@@ -346,9 +346,10 @@ async def detect(credentials_file: str, limit_s: float = DETECT_TIMEOUT_S) -> di
     tail = lines[-1][:200] if lines else ""
     if returncode != 0:
         raise DetectFailed(f"exit {returncode}: {tail}".rstrip(": "))
-    try:
-        return {"events": int(json.loads(out)["events"])}
-    except (ValueError, TypeError, KeyError):
+    printed = out.decode(errors="replace").strip().splitlines()
+    try:  # its last line: anything a library printed before it is not the result
+        return {"events": int(json.loads(printed[-1])["events"])}
+    except (IndexError, ValueError, TypeError, KeyError):
         raise DetectFailed("exit 0 without the JSON result on stdout") from None
 
 

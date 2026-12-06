@@ -14,10 +14,13 @@ Only a run directory's path goes in and a plain dict comes out; the run's own er
 never wedges an upload:
 - a call waits at most QUEUE_WAIT_S for a free worker, else PoolBusy (the upload's 503
   ingest_busy, which the node retries);
-- a call running past RUN_TIMEOUT_S, or one whose worker died, is PoolFailed: the workers are
-  killed and new ones start, the upload answers 503, and a batch whose call failed so before
-  within FORGET_S is PoolFailed(repeated=True), which the upload refuses (422, a failed run)
-  rather than retrying it for ever;
+- a call running past RUN_TIMEOUT_S, one whose worker died or one that ran out of the memory
+  cap is PoolFailed: for the first two the workers are killed and new ones start; the upload
+  answers 503, and a batch whose call failed so before within FORGET_S is
+  PoolFailed(repeated=True), which the upload refuses (422, a failed run) rather than retrying
+  it for ever. The other runs a timeout's kill stops are not counted; when a worker dies, every
+  run in flight then is (which run killed it cannot be told), so a batch is refused only when
+  that happens to it twice;
 - each worker's private memory is capped at DATA_MAX (RLIMIT_DATA, where the system has it) and
   a worker is replaced after TASKS_PER_CHILD runs;
 - the app's cleanup stops the pool: queued calls cancelled, workers given STOP_GRACE_S, then
@@ -32,7 +35,7 @@ import multiprocessing
 import os
 import time
 import weakref
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Any
@@ -136,6 +139,8 @@ class CpuPool:
     async def call(self, key: Any, function: Any, *args: Any) -> Any:
         """function(*args) in a worker; `key` (a batch id) names the call for repeated
         failures."""
+        if self._closed:
+            raise PoolFailed("the pool is stopped")
         try:
             async with asyncio.timeout(QUEUE_WAIT_S):
                 await self._slots.acquire()
@@ -148,6 +153,7 @@ class CpuPool:
 
     async def _run(self, key: Any, function: Any, args: tuple[Any, ...]) -> Any:
         executor, deadline = self._executor, asyncio.timeout(RUN_TIMEOUT_S)
+        future: Future | None = None
         try:
             future = executor.submit(function, *args)
             async with deadline:
@@ -162,6 +168,12 @@ class CpuPool:
                 raise
             self._renew(executor, f"a run took over {RUN_TIMEOUT_S:g} s", killed=True)
             raise self._failure(key, f"it ran over {RUN_TIMEOUT_S:g} s") from None
+        except MemoryError:  # the worker's cap (DATA_MAX); the worker itself goes on
+            raise self._failure(key, "it ran out of memory") from None
+        except asyncio.CancelledError:
+            if _cancelling() or future is None or not future.cancelled():
+                raise
+            raise PoolFailed("its run was cancelled with the workers") from None
 
     def _failure(self, key: Any, reason: str) -> PoolFailed:
         now = time.monotonic()
@@ -181,11 +193,18 @@ class CpuPool:
             self._killed.add(executor)
         self._executor = self._new()
         _stop(executor, 0.0)
+        self.warm()
 
     def close(self) -> None:
         """Cancel the queued calls, give the running ones STOP_GRACE_S, then kill them."""
         self._closed = True
         _stop(self._executor, STOP_GRACE_S)
+
+
+def _cancelling() -> bool:
+    """Whether the running task itself is being cancelled (not only a future it awaited)."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 def _stop(executor: ProcessPoolExecutor, grace: float) -> None:
