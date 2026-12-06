@@ -541,7 +541,10 @@ async def _enrich(request: web.Request, batch_id: int, directory: Path, summary:
     enricher = pulse_enrich.for_app(request.app)
     try:
         await pulse_enrich.enrich(request.app[DB_KEY], enricher, batch_id, directory, summary)
-    except cpu_pool.PoolBusy:
+    except cpu_pool.PoolBusy as exc:
+        log.info(
+            "upload CPU pool busy: batch %s (%s) %s", batch_id, request[NODE_KEY]["provider"], exc
+        )
         raise _ingest_busy() from None
     except cpu_pool.PoolFailed as exc:
         log.warning("enrichment of batch %s failed: %s", batch_id, exc)
