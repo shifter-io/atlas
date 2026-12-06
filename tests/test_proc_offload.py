@@ -279,7 +279,7 @@ async def test_detect_through_the_subprocess_writes_what_the_call_wrote(
         _pulses_to_judge(name)
     result = await jobs.detect(child)
     capsys.readouterr()
-    assert main(["detect", "--database-file", inline]) == 0  # the same command, in this process
+    assert main(["detect", "--database-file", str(inline)]) == 0  # the same command, in this process
     printed = json.loads(capsys.readouterr().out)
     assert printed["events"] > 0
     assert result == printed
