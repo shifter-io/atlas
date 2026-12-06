@@ -39,13 +39,14 @@ async def test_a_blocking_call_in_a_coroutine_logs_its_frame_then_the_duration(l
         await asyncio.sleep(0.3)
     finally:
         watch.stop()
-    [warning] = logs(logging.WARNING)
-    assert "blocks_the_loop_here" in warning and "time.sleep(seconds)" in warning
+    # Only this stall's WARNING counts: a loaded runner may add a short stall of its own.
+    [warning] = [w for w in logs(logging.WARNING) if "blocks_the_loop_here" in w]
+    assert "time.sleep(seconds)" in warning and "watchdog woke" in warning
     assert "jobs running: pulse_evaluate; uploads in flight: 3" in warning
-    assert "the loop thread was busy or blocked where its stack shows" in warning
     assert re.match(r"loop stall from \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC: stalled", warning)
-    [over] = [m for m in logs(logging.INFO) if m.startswith("loop stall from")]
-    assert float(re.search(r"over after ([\d.]+) s$", over).group(1)) >= 1.5
+    ends = "\n".join(logs(logging.INFO))
+    durations = [float(m) for m in re.findall(r"over after ([\d.]+) s$", ends, re.M)]
+    assert max(durations) >= 1.5
 
 
 async def test_normal_running_logs_no_stall_and_stop_leaves_no_thread(logs):
@@ -97,6 +98,7 @@ def test_the_2_s_default_one_warning_per_stall_then_one_info(logs):
     watch.check(104.05, 0.0)
     [warning] = logs(logging.WARNING)
     assert "stalled 2.5 s so far" in warning and "jobs running: calculate, coverage" in warning
+    assert "watchdog woke 0.0 s late: the loop thread was busy or blocked where" in warning
     assert "test_the_2_s_default_one_warning_per_stall_then_one_info" in warning
     assert "stack 1 of 20 this hour" in warning and "other threads:" in warning
     assert logs(logging.INFO)[-1].endswith("over after 4.0 s")
@@ -127,9 +129,11 @@ def test_at_most_20_stacks_an_hour_then_a_count_only(logs):
     assert len(over) == 5
     assert over[0].endswith("stack not logged (21 stalls this hour, limit 20 stacks)")
     watch.beat = 2603.95
-    watch.check(2604.0, late=3.0)  # a late wake past the limit: one INFO, no stack
-    assert len(logs(logging.WARNING)) == 20
-    assert "loop watch woke 3.0 s late" in logs(logging.INFO)[-1]
+    infos = len(logs(logging.INFO))
+    watch.check(2604.0, late=3.0)  # a late wake past the limit: only counted
+    assert len(logs(logging.WARNING)) == 20 and len(logs(logging.INFO)) == infos
+    stalled(watch, 2700.0, 3.0)
+    assert logs(logging.INFO)[-1].endswith("(27 stalls this hour, limit 20 stacks)")
     stalled(watch, 1000.0 + 3600, 3.0)  # a new hour window: stacks again
     assert len(logs(logging.WARNING)) == 21
     assert "stack 1 of 20 this hour" in logs(logging.WARNING)[-1]

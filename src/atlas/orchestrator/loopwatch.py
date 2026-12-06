@@ -16,9 +16,9 @@ already beaten again (it won the GIL first), the same WARNING is logged, marked 
 again", and no INFO follows.
 
 Bounded: at most one stack per stall and PER_HOUR per hour window (from the window's first
-stall); beyond that the INFO line only counts the stalls. Nothing is shared with the loop but
-the heartbeat attribute it writes (no lock), and every check is guarded so a fault is logged,
-never raised.
+stall); beyond that the stalls are only counted, in the INFO line at a stall's end. Nothing is
+shared with the loop but the heartbeat attribute it writes (no lock), and every check is guarded
+so a fault is logged, never raised.
 """
 
 from __future__ import annotations
@@ -43,7 +43,6 @@ TICK_S = 0.1  # the heartbeat's and the check's period
 PER_HOUR = 20  # stacks logged per hour window; then a count only
 HOUR_S = 3600.0
 OTHER_FRAMES = 3  # frames shown per other thread
-GIL_HINT_S = STALL_S / 2  # the watchdog this late: a C call held the GIL
 IDLE_FILE = os.path.join("concurrent", "futures", "thread.py")  # its `_worker`: an idle pool thread
 
 
@@ -128,11 +127,7 @@ class LoopWatch:
             self.window_at, self.stalls = now, 0
         self.stalls += 1
         if self.stalls > self.per_hour:
-            if running_again:
-                log.info(
-                    "loop watch woke %.1f s late from %s (%s)", late, self.stall_at, self._over()
-                )
-            return
+            return  # only counted: the next stall's INFO line gives the hour's count
         log.warning("%s", self._report(stalled, late, running_again))
 
     def _ended(self, beat: float) -> None:
@@ -147,7 +142,7 @@ class LoopWatch:
 
     def _report(self, stalled: float, late: float, running_again: bool) -> str:
         why = "a C call held the GIL"
-        if late < GIL_HINT_S:
+        if late < self.stall_s / 2:  # on time: not a C call holding the GIL
             why = "the loop thread was busy or blocked where its stack shows"
         state = "loop running again" if running_again else f"stalled {stalled:.1f} s so far"
         jobs = ", ".join(sorted(tuple(self.running))) or "none"
