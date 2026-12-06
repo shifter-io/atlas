@@ -23,6 +23,12 @@ HOURSTART-QUIET-1: a client's hang-up is one log line (hangups.py), not a traceb
 default and import executors' threads carry OS names, `aio-N` and `ingest-N` (threadnames.py).
 
 LOOP-WATCH-1: while serving, a watchdog thread reports event-loop stalls (loopwatch.py).
+
+SWITCH-INTERVAL-1: ATLAS_SWITCH_INTERVAL (seconds, 0.0002 to 0.005) sets Python's GIL switch
+interval at start, an experiment against the event-loop convoy: a CPU-bound pool thread holds
+the GIL for up to the interval (5 ms by default) each time the loop thread gives it up on a
+socket call. A value outside the range is refused in the log and the default kept; unset, the
+default as before. It is a systemd drop-in and a restart, like the settings above.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ import logging
 import os
 import signal
 import ssl
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,6 +78,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 ADMIN_PORT_OFFSET = 3  # the admin port when none is given: 8443 gives 8446, 9443 gives 9446
 THREADS_ENV = "ATLAS_INGEST_THREADS"  # unset: imports on asyncio's default executor
 LISTEN_BACKLOG, BACKLOG_ENV = 128, "ATLAS_LISTEN_BACKLOG"  # aiohttp's own default
+SWITCH_ENV, SWITCH_RANGE = "ATLAS_SWITCH_INTERVAL", (0.0002, 0.005)  # seconds; unset: Python's
 SOMAXCONN = Path("/proc/sys/net/core/somaxconn")
 ROLE_LIMIT = "SELECT rolconnlimit FROM pg_roles WHERE rolname=current_user"
 
@@ -209,6 +217,30 @@ def env_number(name: str, default: int | None) -> int | None:
     if not value.isdigit() or int(value) < 1:
         raise ValueError(f"{name} must be a whole number of at least 1")
     return int(value)
+
+
+def use_switch_interval() -> float:
+    """Python's GIL switch interval from SWITCH_ENV when set and within SWITCH_RANGE; a value
+    outside it, or not a number, is refused with an error line and the interval kept. Logs and
+    returns the interval in effect, read back from Python."""
+    value = os.environ.get(SWITCH_ENV, "").strip()
+    source = "Python's default"
+    if value:
+        low, high = SWITCH_RANGE
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = float("nan")
+        if low <= seconds <= high:  # nan and inf fail here too
+            sys.setswitchinterval(seconds)
+            source = SWITCH_ENV
+        else:
+            log.error(
+                "%s=%s refused: must be %s to %s seconds; keeping %s s",
+                SWITCH_ENV, value, low, high, sys.getswitchinterval(),
+            )
+    log.info("GIL switch interval: %s s (%s)", sys.getswitchinterval(), source)
+    return sys.getswitchinterval()
 
 
 def somaxconn() -> int | None:
@@ -384,6 +416,7 @@ def serve(
     )
     # psycopg logs every statement at DEBUG; keep it quiet even in dev.
     logging.getLogger("psycopg").setLevel(logging.INFO)
+    use_switch_interval()
     threads = env_number(THREADS_ENV, None)
     backlog = env_number(BACKLOG_ENV, LISTEN_BACKLOG)
     app = build_app(credentials_file, dev=dev, methodology=methodology)
