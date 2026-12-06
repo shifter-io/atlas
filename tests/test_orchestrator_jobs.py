@@ -141,16 +141,16 @@ async def test_calculate_is_debounced_until_a_batch_finishes(database, db, monke
 async def test_detect_job_is_optional(database, monkeypatch):
     import sys
 
+    import atlas.detect
+
     monkeypatch.setitem(sys.modules, "atlas.detect", None)
     assert (await detect(database))["skipped"].startswith("atlas.detect")
 
-    class Module:
-        @staticmethod
-        def detect(conn, now):
-            assert now.tzinfo is UTC
-            return 3
-
-    monkeypatch.setitem(sys.modules, "atlas.detect", Module)
+    monkeypatch.setitem(sys.modules, "atlas.detect", atlas.detect)
+    # PROC-OFFLOAD-1: the job runs `atlas detect` as a subprocess and reads its JSON.
+    reply = "import sys, json; assert sys.argv[1:3] == ['detect', '--database-file']; "
+    reply += "print(json.dumps({'events': 3}))"
+    monkeypatch.setattr(jobs, "atlas_command", lambda: [sys.executable, "-c", reply])
     assert await detect(database) == {"events": 3}
 
 

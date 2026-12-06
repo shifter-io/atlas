@@ -23,6 +23,9 @@ HOURSTART-QUIET-1: a client's hang-up is one log line (hangups.py), not a traceb
 default and import executors' threads carry OS names, `aio-N` and `ingest-N` (threadnames.py).
 
 LOOP-WATCH-1: while serving, a watchdog thread reports event-loop stalls (loopwatch.py).
+
+PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in a process pool of
+ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads.
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from aiohttp import web
 from ..enrichment import SharedEnricher
 from ..node_tls import CRL_BEGIN
 from ..providers.dbconnect import connect_options
-from . import hangups, pulse_enrich, results_watch
+from . import cpu_pool, hangups, pulse_enrich, results_watch
 from .admin import routes as admin
 from .admission import Admission
 from .api import (
@@ -392,6 +395,10 @@ def serve(
         use_ingest_threads(app, capped_ingest_threads(app, threads))
     else:
         log.info("import threads: asyncio's default executor (%s unset)", THREADS_ENV)
+    enricher = app.get(pulse_enrich.ENRICHER_KEY)
+    if enricher is not None:
+        workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
+        cpu_pool.use_cpu_pool(app, workers, enricher.path)
     browser_site = None
     if browser and browser[0] is not None and browser_context:
         browser_site = (host, browser[0], browser_context)

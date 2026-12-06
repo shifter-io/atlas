@@ -35,7 +35,8 @@ from aiohttp import web
 from .. import storage
 from ..browser.contracts import BROWSER_KIND, BROWSER_REGION, ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from ..regions import resolve_region
-from . import admission, node_reports, nodework, pulse_enrich, results_watch, upload_expect
+from . import admission, cpu_pool, node_reports, nodework, pulse_enrich, results_watch
+from . import upload_expect
 from .archive import ArchiveError, check_rows, unpack
 from .db import DEFAULTS, Database, setting
 from .events import raise_alert
@@ -436,8 +437,7 @@ async def _upload(
             summary = await _summary(request, run, archive, directory, bounds)
             pulse = run["kind"] == "pulse"
             if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
-                enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
-                await pulse_enrich.enrich(db, enricher, batch_id, directory, summary)
+                await _enrich(request, batch_id, directory, summary)
             async with _admitted(request, network, off if early else held, batch_id):
                 imported = await _ingest(
                     request, batch_id, directory, ip_rows=not pulse, counters=pulse
@@ -525,6 +525,26 @@ async def _summary(
         await _reject(request, run["batch_id"], f"bad archive: {reason}", "results_rejected")
         raise _error(web.HTTPBadRequest, reason) from None
     return summary
+
+
+async def _enrich(request: web.Request, batch_id: int, directory: Path, summary: dict) -> None:
+    """pulse_enrich.enrich, in the app's CPU pool if set (PROC-OFFLOAD-1): 503 ingest_busy when
+    it has no worker free or lost the call (the node retries), 422 and a failed run when it lost
+    this batch's call before (a run that hangs or kills its worker is not retried for ever)."""
+    enricher = pulse_enrich.for_app(request.app)
+    try:
+        await pulse_enrich.enrich(request.app[DB_KEY], enricher, batch_id, directory, summary)
+    except cpu_pool.PoolBusy:
+        raise _ingest_busy() from None
+    except cpu_pool.PoolFailed as exc:
+        log.warning("enrichment of batch %s failed: %s", batch_id, exc)
+        if not exc.repeated:
+            raise _ingest_busy() from None
+        await _reject(request, batch_id, f"enrichment failed twice: {exc}", "ingest_failed")
+        raise web.HTTPUnprocessableEntity(
+            text=json.dumps({"error": "ingest_rejected", "reason": "enrichment_failed"}),
+            content_type="application/json",
+        ) from None
 
 
 def _check_summary(summary: Any, node: dict[str, Any], run: dict[str, Any]) -> None:
