@@ -5,6 +5,9 @@ a hung or dead worker, a batch that fails twice, the stop) never wedge an upload
 import asyncio
 import json
 import logging
+import multiprocessing
+import os
+import re
 import resource
 import sys
 import time
@@ -101,7 +104,7 @@ async def test_an_unreadable_file_in_the_worker_keeps_the_droplet_s_and_alerts(
 
 
 async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
-    database, db, pooled, tmp_path
+    database, db, pooled, tmp_path, caplog
 ):
     path, _ = mmdb_file(tmp_path / "manager.mmdb")
     client, pool = await pooled(path)
@@ -110,7 +113,11 @@ async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
     directory = await measurement(tmp_path / "pulse", requests=3)
     enrichment(directory, release=DROPLET)
     upload = pack(directory, tmp_path / "run.tar.gz").read_bytes()
-    failures = [PoolBusy("none free"), PoolFailed("it died"), PoolFailed("it died", True)]
+    failures = [
+        PoolBusy("refused after 20 s, 7 waiting"),
+        PoolFailed("it died"),
+        PoolFailed("it died", True),
+    ]
 
     async def failing(directory, key=None):
         assert key == batch_id
@@ -119,9 +126,14 @@ async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
     pool.reenrich = failing
     url = f"/v1/results?batch_id={batch_id}"
     for _ in range(2):  # busy, then the first failure: the node retries
-        reply = await client.post(url, data=upload, headers=headers)
+        with caplog.at_level(logging.INFO, logger="atlas.orchestrator.api"):
+            reply = await client.post(url, data=upload, headers=headers)
         assert reply.status == 503 and int(reply.headers["Retry-After"]) > 0
         assert (await reply.json()) == {"error": "ingest_busy"}
+    busy = [r.getMessage() for r in caplog.records if "pool busy" in r.getMessage()]
+    assert busy == [
+        f"upload CPU pool busy: batch {batch_id} (fixture) refused after 20 s, 7 waiting"
+    ]
     assert query(database, "SELECT status FROM batch_runs") == [("uploading",)]
     reply = await client.post(url, data=upload, headers=headers)
     assert reply.status == 422
@@ -132,25 +144,34 @@ async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
     assert query(database, "SELECT count(*) FROM test_runs") == [(0,)]
 
 
-async def test_a_worker_opens_its_file_once_and_reenriches_with_it(monkeypatch, tmp_path):
-    """The worker's side, run here: its memory cap, its reader and the run it re-enriches."""
+async def test_a_worker_opens_its_file_once_and_reenriches_with_it(monkeypatch, tmp_path, caplog):
+    """The worker's side, run here: its memory cap, its reader, the run it re-enriches and its
+    start line, a respawn's past the pool's size."""
+    caplog.set_level(logging.INFO, logger="atlas.orchestrator.cpu_pool")
     limits = []
     monkeypatch.setattr(resource, "setrlimit", lambda kind, value: limits.append((kind, value)))
     monkeypatch.setattr(cpu_pool, "_enricher", None)
     path, release = mmdb_file(tmp_path / "manager.mmdb")
     directory = await measurement(tmp_path / "run", requests=3)
     enrichment(directory, release=DROPLET)
-    cpu_pool._start_worker(str(path))
+    started = multiprocessing.get_context("spawn").Value("i", 0)
+    cpu_pool._start_worker(str(path), 1, started)
     ((kind, (soft, hard)),) = limits
     assert kind == resource.RLIMIT_DATA and soft <= cpu_pool.DATA_MAX
     assert cpu_pool._reenrich(str(directory))["release"]["sha256"] == release
-    cpu_pool._start_worker(str(tmp_path / "missing.mmdb"))  # no error at the start ...
+    cpu_pool._start_worker(str(tmp_path / "missing.mmdb"), 1, started)  # no error at the start
     with pytest.raises(Unavailable):  # ... but at each run, as before
         cpu_pool._reenrich(str(directory))
     cpu_pool._start_worker(None)
     with pytest.raises(Unavailable):
         cpu_pool._reenrich(str(directory))
     cpu_pool._ready()
+    pid = os.getpid()
+    assert [r.getMessage() for r in caplog.records] == [
+        f"upload CPU worker start: pid {pid} of 1 workers, DB-IP opened",
+        f"upload CPU worker respawn: pid {pid} of 1 workers, DB-IP not opened",
+        f"upload CPU worker start: pid {pid} of 0 workers, DB-IP not opened",
+    ]
 
 
 async def test_serve_starts_the_pool_with_a_db_ip_file_only(database, db, monkeypatch, tmp_path):
@@ -259,15 +280,29 @@ async def test_a_run_stopped_for_another_run_s_timeout_is_not_its_failure(spare,
     assert set(workers._failed) == {1}
 
 
-async def test_a_call_waits_for_a_worker_at_most_the_queue_wait(spare, monkeypatch):
+async def test_a_call_waits_for_a_worker_at_most_the_queue_wait(spare, monkeypatch, caplog):
+    """... and the minute's stats line counts it (CPU-POOL-LOG-1)."""
+    caplog.set_level(logging.INFO, logger="atlas.orchestrator.cpu_pool")
     workers = spare()
     monkeypatch.setattr(cpu_pool, "QUEUE_WAIT_S", 0.2)
     running = asyncio.ensure_future(workers.call(None, cases.sleep, 3))
     await asyncio.sleep(0.05)
-    with pytest.raises(PoolBusy):
+    with pytest.raises(PoolBusy) as busy:
         await workers.call(None, cases.pid)
+    assert str(busy.value) == "refused after 0.2 s, 1 waiting"  # this call too
     assert await running == 3
     assert workers._failed == {}
+    with pytest.raises(PoolFailed):
+        await workers.call(None, cases.die)
+    caplog.clear()
+    workers.report()
+    workers.report()  # a minute without work logs nothing
+    ((line,),) = [[r.getMessage() for r in caplog.records]]
+    assert re.fullmatch(
+        r"upload CPU pool, last minute: 2 runs, mean \d\.\d\d s, max [3-9]\.\d\d s, max 1 waiting, "
+        r"1 refused busy, [01] respawns, 1 failed \(died, timed out or out of memory\)",
+        line,
+    )
 
 
 async def test_close_stops_a_running_worker_after_the_grace(monkeypatch):

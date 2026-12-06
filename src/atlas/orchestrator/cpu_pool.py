@@ -25,6 +25,9 @@ never wedges an upload:
   a worker is replaced after TASKS_PER_CHILD runs;
 - the app's cleanup stops the pool: queued calls cancelled, workers given STOP_GRACE_S, then
   killed.
+
+CPU-POOL-LOG-1: each worker logs its start (a "respawn" past the first `workers` starts), the
+upload's PoolBusy branch logs the refusal, and a stats line comes once a minute with work in it.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ import multiprocessing
 import os
 import time
 import weakref
+from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -53,12 +57,13 @@ FORGET_S = 2 * 3600.0  # a batch's failed call is remembered this long
 TASKS_PER_CHILD = 200  # runs per worker process before a fresh one replaces it
 DATA_MAX = 2 << 30  # bytes of private memory per worker (RLIMIT_DATA)
 STOP_GRACE_S = 5.0  # at stop, the time workers get to finish before they are killed
+STATS_S = 60.0  # the stats line's period
 
 _enricher: SharedEnricher | None = None  # this worker process's own (_start_worker)
 
 
 class PoolBusy(Exception):
-    """No worker became free within QUEUE_WAIT_S."""
+    """No worker became free within QUEUE_WAIT_S; its text gives the calls then queued."""
 
 
 class PoolFailed(Exception):
@@ -74,17 +79,33 @@ def default_workers() -> int:
     return max(2, (os.cpu_count() or 1) // 4)
 
 
-def _start_worker(mmdb: str | None) -> None:
-    """A worker's initializer: its memory cap, and its DB-IP file opened once. A file that
-    cannot be opened now is tried again by each run (Unavailable there, as before)."""
+def _start_worker(mmdb: str | None, workers: int = 0, started: Any = None) -> None:
+    """A worker's initializer: its memory cap, its DB-IP file opened once and its start line
+    (`started`: the pool's shared count of worker starts). A file that cannot be opened now is
+    tried again by each run (Unavailable there, as before)."""
     global _enricher
     _limit_memory()
+    opened = "not opened"
     if mmdb:
         _enricher = SharedEnricher(mmdb)
         try:
             _enricher.open()
+            opened = "opened"
         except Unavailable:
             pass
+    if not logging.getLogger().handlers:  # a spawned worker: to stderr, as the service's
+        logging.basicConfig(
+            level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+        )
+    count = 0
+    if started is not None:
+        with started.get_lock():
+            started.value += 1
+            count = started.value
+    kind = "respawn" if count > workers else "start"
+    log.info(
+        "upload CPU worker %s: pid %d of %d workers, DB-IP %s", kind, os.getpid(), workers, opened
+    )
 
 
 def _limit_memory() -> None:
@@ -117,6 +138,9 @@ class CpuPool:
         self._slots = asyncio.Semaphore(workers)  # a call that holds one starts at once
         self._failed: dict[Any, float] = {}  # key -> monotonic time of its call's failure
         self._killed: weakref.WeakSet[ProcessPoolExecutor] = weakref.WeakSet()
+        self._started = multiprocessing.get_context("spawn").Value("i", 0)  # worker starts
+        self._stats: Counter[str] = Counter()  # this minute's, for report()
+        self._waiting, self._seen = 0, workers  # calls queued now; worker starts reported
         self._executor, self._closed = self._new(), False
 
     def _new(self) -> ProcessPoolExecutor:
@@ -124,7 +148,7 @@ class CpuPool:
             self.workers,
             mp_context=multiprocessing.get_context("spawn"),
             initializer=_start_worker,
-            initargs=(self.mmdb,),
+            initargs=(self.mmdb, self.workers, self._started),
             max_tasks_per_child=TASKS_PER_CHILD,
         )
 
@@ -141,15 +165,25 @@ class CpuPool:
         failures."""
         if self._closed:
             raise PoolFailed("the pool is stopped")
+        waits = int(self._slots.locked())
+        self._waiting += waits
+        self._stats["max_waiting"] = max(self._stats["max_waiting"], self._waiting)
         try:
             async with asyncio.timeout(QUEUE_WAIT_S):
                 await self._slots.acquire()
         except TimeoutError:
-            raise PoolBusy(f"no worker free within {QUEUE_WAIT_S:g} s") from None
+            self._stats["busy"] += 1
+            raise PoolBusy(f"refused after {QUEUE_WAIT_S:g} s, {self._waiting} waiting") from None
+        finally:
+            self._waiting -= waits
+        began = time.monotonic()
         try:
             return await self._run(key, function, args)
         finally:
             self._slots.release()
+            took, stats = time.monotonic() - began, self._stats
+            stats.update(runs=1, run_s=took)
+            stats["max_s"] = max(stats["max_s"], took)
 
     async def _run(self, key: Any, function: Any, args: tuple[Any, ...]) -> Any:
         executor, deadline = self._executor, asyncio.timeout(RUN_TIMEOUT_S)
@@ -176,6 +210,7 @@ class CpuPool:
             raise PoolFailed("its run was cancelled with the workers") from None
 
     def _failure(self, key: Any, reason: str) -> PoolFailed:
+        self._stats["failed"] += 1
         now = time.monotonic()
         self._failed = {k: at for k, at in self._failed.items() if now - at < FORGET_S}
         repeated = key is not None and key in self._failed
@@ -194,6 +229,20 @@ class CpuPool:
         self._executor = self._new()
         _stop(executor, 0.0)
         self.warm()
+
+    def report(self) -> None:
+        """Log the stats line of the minute just ended if the pool had work in it; respawns
+        without work wait for the next line."""
+        stats, self._stats, started = self._stats, Counter(), self._started.value
+        if stats["runs"] or stats["busy"]:  # a failed call is a run too
+            stats["respawns"], self._seen = max(0, started - self._seen), max(self._seen, started)
+            stats["mean_s"] = stats["run_s"] / max(stats["runs"], 1)
+            log.info(
+                "upload CPU pool, last minute: %(runs)d runs, mean %(mean_s).2f s, max %(max_s).2f"
+                " s, max %(max_waiting)d waiting, %(busy)d refused busy, %(respawns)d respawns, "
+                "%(failed)d failed (died, timed out or out of memory)",
+                stats,
+            )
 
     def close(self) -> None:
         """Cancel the queued calls, give the running ones STOP_GRACE_S, then kill them."""
@@ -225,10 +274,20 @@ def use_cpu_pool(app: web.Application, workers: int, mmdb: str | Path | None) ->
     pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb)
     log.info("upload CPU workers: %d", workers)
 
+    reporters: list[asyncio.Task] = []
+
+    async def report() -> None:
+        while True:
+            await asyncio.sleep(STATS_S)
+            pool.report()
+
     async def start(_: web.Application) -> None:
         pool.warm()
+        reporters.append(asyncio.create_task(report()))
 
     async def stop(_: web.Application) -> None:
+        for reporter in reporters:
+            reporter.cancel()
         await asyncio.to_thread(pool.close)
 
     app.on_startup.append(start)
