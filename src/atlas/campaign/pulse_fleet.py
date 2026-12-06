@@ -42,7 +42,9 @@ Paths are relative to the root. The on-demand hour (pulse_ondemand.py) runs the 
 stdin tar. A `create_failed` node records why (`create_failure`): DigitalOcean's error id as
 `error_class` and its message in `error_detail`, also logged as one line per region. A start
 whose SSH failed is confirmed by the node's heartbeat, else retried once (pulse_start,
-PULSE-ARM-1); a node so armed records how in `error_detail` (`start`).
+PULSE-ARM-1); a node so armed records how in `error_detail` (`start`). With an arming limit
+(`FleetClients.arm_limit`, the on-demand hour's pulse_replace.ARM_LIMIT; PULSE-OPEN-1) a node not
+armed that long after SSH-ready is start_failed (`ArmTimeout`, its seconds in `error_detail`).
 """
 
 from __future__ import annotations
@@ -266,6 +268,14 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def arm_seconds(ssh_ready_at: str | None, until: str | None) -> int | None:
+    """Whole seconds from a node's SSH-ready to `until` (its armed_at), None when unknown."""
+    if not (ssh_ready_at and until):
+        return None
+    elapsed = datetime.fromisoformat(until) - datetime.fromisoformat(ssh_ready_at)
+    return round(elapsed.total_seconds())
+
+
 @dataclass(frozen=True)
 class FleetClients:
     """The cloud, SSH remote, node-token issuer, clock and heartbeat reader of one pass."""
@@ -275,6 +285,7 @@ class FleetClients:
     issuer: Issuer
     clock: Clock
     beats: pulse_start.Beats | None = None  # the hour's orchestrator database (pulse_replace)
+    arm_limit: float | None = None  # seconds from SSH-ready to armed (pulse_replace.ARM_LIMIT)
 
 
 class Fleet:
@@ -284,6 +295,7 @@ class Fleet:
         self.root, self.config = root, config
         self.cloud, self.remote = clients.cloud, clients.remote
         self.issuer, self.clock, self.beats = clients.issuer, clients.clock, clients.beats
+        self.arm_limit = clients.arm_limit
         self.records = load_nodes(root)
         self.report: dict[str, list] = {
             k: [] for k in ("created", "present", "unknown", "failed", "destroy_refused")
@@ -444,17 +456,24 @@ class Fleet:
                             record.error_detail["reason"])  # fmt: skip
                 return
             record.status, record.ssh_ready_at = "starting", _now()
-            payload, node_id, since = await self._bundle(record)
-            start = pulse_start.Start(droplet, payload, NODE_COMMAND, node_id, since)
-            how = await pulse_start.push_start(self.remote, self.clock, self.beats, start)
+            how = await self._start(record, droplet, self.clock.now())
             record.status, record.armed_at, record.error_class = "armed", _now(), None
             if how:
                 record.error_detail = {"start": how}
         except Exception as error:  # boundary: per-node isolation; type and scrubbed detail kept
             record.status, record.error_class = "start_failed", type(error).__name__
             record.error_detail = scope.error_detail(self.cloud, [record.droplet_id], error)
+            if isinstance(error, pulse_start.ArmTimeout):
+                record.error_detail["arm_s"] = arm_seconds(record.ssh_ready_at, _now())
         finally:
             self.save()
+
+    async def _start(self, record: DropletRecord, droplet: Droplet, ready: float) -> str | None:
+        """Push and start the node, within the arming limit counted from `ready` (SSH-ready)."""
+        payload, node_id, since = await self._bundle(record)
+        start = pulse_start.Start(droplet, payload, NODE_COMMAND, node_id, since)
+        left = None if self.arm_limit is None else self.arm_limit - (self.clock.now() - ready)
+        return await pulse_start.push_start_within(self.remote, self.clock, self.beats, start, left)
 
     async def _active(self, record: DropletRecord) -> Droplet | None:
         deadline = self.clock.now() + READY_LIMIT_SECONDS

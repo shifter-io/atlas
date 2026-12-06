@@ -22,6 +22,11 @@ armed minutes later would find its region's batches already run. The hour theref
 two steps (campaign.pulse_ondemand): first the regions where no droplet failed to boot, then,
 after the replacements, the regions that had one (their other droplets wait those 2 to 3
 minutes), together with the handed-off countries. `opened` merges the two open_hour results.
+
+PULSE-OPEN-1: a node not armed ARM_LIMIT after SSH-ready (normally 3 to 11 s; on 2026-12-06 one
+took 234 s and held the whole hour back) is start_failed too (`ArmTimeout`, pulse_start): its
+push is stopped, it gets the PULSE-ARM-1 heartbeat wait (one that heartbeats is armed, never
+removed), then it goes this same path; its `replaced` entry reads `arm_limit`, with `arm_s`.
 """
 
 from __future__ import annotations
@@ -37,8 +42,10 @@ from ..orchestrator.pulse_hour import Armed, heartbeat_since
 from . import pulse_fleet
 from .pulse_fleet import Fleet, FleetClients, FleetConfig, node_name
 from .pulse_removal import retire_many
+from .pulse_start import ArmTimeout
 
 REPLACEABLE = frozenset({"boot_failed", "start_failed"})  # never booted, or never started
+ARM_LIMIT = 120.0  # seconds from a node's SSH-ready to armed, else start_failed (PULSE-OPEN-1)
 
 
 async def arm(hour_root: Path, config: FleetConfig, s) -> dict:
@@ -50,7 +57,7 @@ async def arm(hour_root: Path, config: FleetConfig, s) -> dict:
         return await reconnecting(s.clock, heartbeat_since, s.db, node_id, since)
 
     with lock(hour_root / ".lock"):
-        clients = FleetClients(s.cloud, s.remote, s.issuer, s.clock, beats)
+        clients = FleetClients(s.cloud, s.remote, s.issuer, s.clock, beats, ARM_LIMIT)
         return await Fleet(hour_root, config, clients).reconcile()
 
 
@@ -93,11 +100,19 @@ async def replace_once(hour_root: Path, config: FleetConfig, names: list[str], s
         await retire_many(hour_root, again, s.cloud, s.clock)
         records = pulse_fleet.load_nodes(hour_root)
     return [
-        {"name": name, "old_id": old[name].droplet_id, "reason": old[name].status}
+        {"name": name, "old_id": old[name].droplet_id}
+        | _reason(old[name])
         | {"removed": name in gone, "armed": name in gone and records[name].status == "armed"}
         | ({"error": error} if error and name in gone else {})
         for name in sorted(names)
     ]
+
+
+def _reason(record) -> dict:
+    """Why a node is replaced: its status, or `arm_limit` with its seconds (PULSE-OPEN-1)."""
+    if record.error_class == ArmTimeout.__name__:
+        return {"reason": "arm_limit", "arm_s": (record.error_detail or {}).get("arm_s")}
+    return {"reason": record.status}
 
 
 def merge_opened(results: list[dict]) -> dict:

@@ -11,7 +11,17 @@ over the cap, then, with its ledger in `<root>/hours/<YYYYMMDDTHH>/`:
    and replaces a node that never booted or never started once (pulse_replace,
    PULSE-REPLACE-1, PULSE-STARTFAIL-1: `replaced`);
 2. opens the hour's pulses for the armed cells (orchestrator.pulse_hour.open_hour): the regions
-   where every node booted at once, the others after their replacements;
+   where every node booted at once, the others after their replacements. PULSE-OPEN-1: one
+   slow node never holds the hour back (on 2026-12-06 at 14:00 one node took 234 s to arm, the
+   normal being 3 to 11 s, and all 17 networks' first runs waited for it until 14:03:28): the
+   cells armed by OPEN_BY past the hour open then, while the others arm; each cell armed later
+   opens once its node is (one more open_hour, which adds its runs only to the batches still to
+   start: the same slot end, fewer slots). A node not armed pulse_replace.ARM_LIMIT after
+   SSH-ready is replaced like one that never started. An hour whose nodes all arm by OPEN_BY
+   opens as before, in one call. `cells_opened` records each cell's open: when (`at`), why
+   (`on_time`, `late_armed` with `late_s` past the deadline, `replaced`, `held`: its region
+   waited for a replacement, `handed`: on another region's droplet) and its node's seconds
+   from SSH-ready to armed (`arm_s`);
 3. waits until no run of the hour is left to store, retiring and removing at once each armed
    node whose runs of the hour are all stored (pulse_wait, PULSE-COMPACT-1): a droplet lives
    about 15 to 20 minutes. A run still queued or running at HARD_STOP after the job started less
@@ -101,6 +111,7 @@ from .pulse_wait import NOTHING, WAIT_POLL_SECONDS, Deadlines, merge, remove_don
 HARD_STOP, REMOVE_LEAD = timedelta(minutes=25), timedelta(minutes=3)
 STORE_BY = timedelta(minutes=50)
 LEFTOVER_AGE = timedelta(minutes=30)  # older at an hour's start: a finished hour's leftover
+OPEN_BY = timedelta(seconds=30)  # past the hour: the cells armed by then open (PULSE-OPEN-1)
 __all__ = ["WAIT_POLL_SECONDS"]  # pulse_wait's, read by the tests' clocks
 
 
@@ -153,30 +164,100 @@ def _failed(name: str, records: dict) -> dict:
     return entry
 
 
-async def _open(s: Services, hour: datetime, cells: list[Armed], results: list) -> None:
-    if cells:
-        now = datetime.fromtimestamp(s.clock.now(), UTC)
-        results.append(await reconnecting(s.clock, open_hour, s.db, hour, cells, now))
+def _labels(plan: HourPlan) -> dict[str, str]:
+    """Each planned cell's "network/region" label, by its node name."""
+    return {node_name(c.network, c.region): f"{c.network}/{c.region}" for c in plan.cells}
+
+
+class _Opening:
+    """The hour's open_hour calls: each cell (by "network/region" label) opened once, with when
+    and why (`cells_opened`); `results` for merge_opened."""
+
+    def __init__(self, s: Services, hour: datetime, plan: HourPlan):
+        self.s, self.hour, self.results, self.cells = s, hour, [], {}
+        self.labels = _labels(plan)
+        self.late = False  # the deadline came before every node armed
+
+    def entries(self, armed: dict[str, Armed], records: dict, why) -> dict:
+        """The armed cells by label, each with its reason (`why(name)`) and arming seconds."""
+        found = {}
+        for name, cell in armed.items():
+            record = records[name]
+            arm_s = pulse_fleet.arm_seconds(record.ssh_ready_at, record.armed_at)
+            found[self.labels[name]] = (cell, {"why": why(name), "arm_s": arm_s})
+        return found
+
+    async def open(self, cells: dict[str, tuple[Armed, dict]]) -> None:
+        """Open the cells not opened yet in one open_hour call; none: no call."""
+        new = {label: item for label, item in cells.items() if label not in self.cells}
+        if not new:
+            return
+        now = datetime.fromtimestamp(self.s.clock.now(), UTC)
+        armed = [cell for cell, _ in new.values()]
+        found = await reconnecting(self.s.clock, open_hour, self.s.db, self.hour, armed, now)
+        self.results.append(found)
+        late_s = round((now - self.hour - OPEN_BY).total_seconds())
+        skipped = {"skipped": found["skipped"]} if "skipped" in found else {}
+        for label, (_, why) in new.items():
+            entry = {"at": now.isoformat(timespec="seconds")} | why | skipped
+            self.cells[label] = entry | ({"late_s": late_s} if why["why"] == "late_armed" else {})
+
+
+def _ready(hour_root: Path, config, plan: HourPlan) -> tuple[dict, list[str], set, dict]:
+    """The ledger now: its records, the nodes to replace, their regions (held) and the armed
+    cells."""
+    records = pulse_fleet.load_nodes(hour_root)
+    failing = pulse_replace.boot_failed(config, records)
+    held = {records[name].region for name in failing}
+    return records, failing, held, pulse_replace.armed_cells(config, plan, records)
+
+
+async def _armed_by(clock, arming: asyncio.Future, deadline: datetime) -> bool:
+    """Whether arming ended by `deadline` (the clock's wall time; the wait is real time)."""
+    await asyncio.wait({arming}, timeout=max(deadline.timestamp() - clock.now(), 0.0))
+    return arming.done()
+
+
+async def _arm(hour_root: Path, config, plan: HourPlan, hour: datetime, opening: _Opening):
+    """Arm the hour's nodes; at OPEN_BY past the hour, open the cells armed by then outside
+    the held regions (PULSE-OPEN-1). Returns arming's report."""
+    s = opening.s
+    arming = asyncio.ensure_future(pulse_replace.arm(hour_root, config, s))
+    try:
+        if not await _armed_by(s.clock, arming, hour + OPEN_BY):
+            opening.late = True
+            records, _, held, armed = _ready(hour_root, config, plan)
+            now = {n: c for n, c in armed.items() if c.region not in held}
+            await opening.open(opening.entries(now, records, lambda _: "on_time"))
+        return await arming
+    finally:
+        if not arming.done():  # a signal or an error: arming stops with the hour
+            arming.cancel()
+            await asyncio.gather(arming, return_exceptions=True)
 
 
 async def _arm_and_open(hour_root: Path, config, plan: HourPlan, hour: datetime, s: Services):
     """Arm the hour's nodes and open their pulses: the regions where every node booted at
-    once, the others after their one replacement each, with the countries of the cells still
-    without a node handed to another region's droplet of their network (pulse_replace).
-    `config` and `plan` have no budgeted network's cell: those are armed late (pulse_late)."""
-    report = await pulse_replace.arm(hour_root, config, s)
-    records = pulse_fleet.load_nodes(hour_root)
-    failing = pulse_replace.boot_failed(config, records)
-    held = {records[name].region for name in failing}
-    results: list[dict] = []
-    first = pulse_replace.armed_cells(config, plan, records).values()
-    await _open(s, hour, [c for c in first if c.region not in held], results)
+    once (those armed by OPEN_BY then, the others as they arm), the others after their one
+    replacement each, with the countries of the cells still without a node handed to another
+    region's droplet of their network (pulse_replace). `config` and `plan` have no budgeted
+    network's cell: those are armed late (pulse_late)."""
+    opening = _Opening(s, hour, plan)
+    report = await _arm(hour_root, config, plan, hour, opening)
+    records, failing, held, armed = _ready(hour_root, config, plan)
+    why = "late_armed" if opening.late else "on_time"
+    first = {n: c for n, c in armed.items() if c.region not in held}
+    await opening.open(opening.entries(first, records, lambda _: why))
     replaced = await pulse_replace.replace_once(hour_root, config, failing, s) if failing else []
-    armed = pulse_replace.armed_cells(config, plan, pulse_fleet.load_nodes(hour_root))
+    records, _, _, armed = _ready(hour_root, config, plan)
     extra, handed, lost = pulse_replace.hand_off(plan, armed)
-    await _open(s, hour, [c for c in armed.values() if c.region in held] + extra, results)
-    found = {"replaced": replaced, "handed": handed, "lost": lost}
-    return report, armed, pulse_replace.merge_opened(results), found
+    later = {n: c for n, c in armed.items() if c.region in held}
+    cells = opening.entries(later, records, lambda n: "replaced" if n in failing else "held")
+    for entry, cell in zip(handed, extra, strict=True):
+        cells[entry["cell"]] = (cell, {"why": "handed", "to": entry["to"]})
+    await opening.open(cells)
+    found = {"replaced": replaced, "handed": handed, "lost": lost, "cells_opened": opening.cells}
+    return report, armed, pulse_replace.merge_opened(opening.results), found
 
 
 async def _late(hour_root: Path, hour: datetime, held: tuple, s, where) -> dict:
@@ -214,8 +295,7 @@ async def _pulses(
     limits, where = times
     first, held = pulse_late.split(config, plan)
     report, armed, opened, found = await _arm_and_open(hour_root, *first, hour, s)
-    labels = {node_name(c.network, c.region): f"{c.network}/{c.region}" for c in plan.cells}
-    stalls = pulse_stall.Stalls(hour_root, hour, config, labels)
+    stalls = pulse_stall.Stalls(hour_root, hour, config, _labels(plan))
     if held[1].cells:
         limits = Deadlines(limits.runs, limits.runs)
     left = NOTHING
