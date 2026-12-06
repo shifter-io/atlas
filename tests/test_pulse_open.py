@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from orchestrator_cases import query
-from pulse_fleet_cases import FakeClock, Remote, world
+from pulse_fleet_cases import FakeClock, Remote, ids_named, world
 from test_pulse_ondemand import FRA1, HOUR, LON1, HourClock, hour, ready
 from test_pulse_start import START, Beats
 
@@ -193,6 +193,26 @@ async def test_a_replacement_past_the_limit_too_hands_its_countries_off(
     }
     assert [regions for regions, _ in calls] == [["fra1"], ["fra1"]]
     assert (outcome["state"], outcome["lost"], remote.cancelled) == ("done", [], 2)
+
+
+async def test_a_signal_while_a_node_still_arms_stops_its_push_and_removes_both(
+    tmp_path, database, db, monkeypatch
+):
+    """The hour cancelled after the deadline's first open while lon1's push still hangs: the
+    background arming and lon1's push stop, the ledger's lock is free again and both droplets
+    are removed (nothing left over)."""
+    await ready(database, db)
+    clock = HourClock(database)
+    clock.t = (DEADLINE + timedelta(seconds=5)).timestamp()  # the deadline already passed
+    remote, fake, job = Hanging(1), world(), {}
+    calls = recorded(monkeypatch, after_first=lambda: job["task"].cancel())
+    job["task"] = asyncio.ensure_future(hour(tmp_path, fake, db, clock, remote=remote))
+    _, outcome = await job["task"]
+    assert [regions for regions, _ in calls] == [["fra1"]]
+    assert (outcome["error"], outcome["state"]) == ("cancelled by a signal", "failed")
+    assert remote.cancelled == 1
+    assert outcome["leftover"] == [] and sorted(k for k, _ in fake.deleted) == ["droplet"] * 2
+    assert not ids_named(fake, LON1) and not ids_named(fake, FRA1)
 
 
 class Stuck(Remote):
