@@ -16,10 +16,17 @@ the node start_failed (pulse_replace replaces it). A start that really failed is
 two push time limits and two heartbeat waits. Any other error (a refused token issue, a bad
 input) fails at once. Without a heartbeat reader (`pulse-fleet reconcile` has no orchestrator
 database) an SSH failure is only retried.
+
+PULSE-OPEN-1: on the on-demand hour a node has an arming limit (pulse_replace.ARM_LIMIT, counted
+from SSH-ready). `push_start_within` gives the push and start up then: the push is cancelled,
+which ends its ssh process, and the node gets the same heartbeat wait; a heartbeat still arms it
+(`heartbeat`), so a droplet that heartbeats is never replaced. With none, ArmTimeout: the node is
+start_failed and replaced (on 2026-12-06 at 14:00 one node took 234 s, the normal being 3-11 s).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -33,6 +40,10 @@ HEARTBEAT_POLL_SECONDS = 5.0
 ATTEMPTS = 2  # the first push and start, and one retry
 Beats = Callable[[int, datetime], Awaitable[bool]]  # (node id, token rotated at) -> heartbeat since
 LOG = logging.getLogger(__name__)
+
+
+class ArmTimeout(Exception):
+    """A node not armed within its arming limit, nor heartbeating after it."""
 
 
 @dataclass(frozen=True)
@@ -75,3 +86,27 @@ async def heartbeat(clock, beats: Beats | None, start: Start) -> bool:
         if clock.now() + HEARTBEAT_POLL_SECONDS > deadline:
             return False
         await clock.sleep(HEARTBEAT_POLL_SECONDS)
+
+
+async def push_start_within(
+    remote, clock, beats: Beats | None, start: Start, seconds: float | None
+) -> str | None:
+    """push_start, given up after `seconds` of wall time (None: no limit): the push is
+    cancelled, then a heartbeat since the token's rotation still arms the node (`heartbeat`);
+    with none, ArmTimeout."""
+    if seconds is None:
+        return await push_start(remote, clock, beats, start)
+    push = asyncio.ensure_future(push_start(remote, clock, beats, start))
+    try:
+        await asyncio.wait({push}, timeout=max(seconds, 0.0))
+    finally:
+        if not push.done():
+            push.cancel()
+            await asyncio.gather(push, return_exceptions=True)
+    if not push.cancelled():
+        return push.result()  # its own answer, or its SSH error
+    LOG.warning("pulse node %s not armed within its limit, waiting for its heartbeat",
+                start.droplet.name)  # fmt: skip
+    if await heartbeat(clock, beats, start):
+        return "heartbeat"
+    raise ArmTimeout("not armed within its arming limit, and no heartbeat")
