@@ -231,10 +231,11 @@ class CpuPool:
         self.warm()
 
     def report(self) -> None:
-        """Log the stats line of the minute just ended if the pool had work in it."""
+        """Log the stats line of the minute just ended if the pool had work in it; respawns
+        without work wait for the next line."""
         stats, self._stats, started = self._stats, Counter(), self._started.value
-        stats["respawns"], self._seen = max(0, started - self._seen), max(self._seen, started)
-        if any(stats.values()):
+        if stats["runs"] or stats["busy"]:  # a failed call is a run too
+            stats["respawns"], self._seen = max(0, started - self._seen), max(self._seen, started)
             stats["mean_s"] = stats["run_s"] / max(stats["runs"], 1)
             log.info(
                 "upload CPU pool, last minute: %(runs)d runs, mean %(mean_s).2f s, max %(max_s).2f"

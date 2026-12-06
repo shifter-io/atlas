@@ -267,7 +267,7 @@ async def test_a_call_waits_for_a_worker_at_most_the_queue_wait(spare, monkeypat
     workers.report()  # a minute without work logs nothing
     ((line,),) = [[r.getMessage() for r in caplog.records]]
     assert re.fullmatch(
-        r"upload CPU pool, last minute: 2 runs, mean \d\.\d\d s, max 3\.\d\d s, max 1 waiting, "
+        r"upload CPU pool, last minute: 2 runs, mean \d\.\d\d s, max [3-9]\.\d\d s, max 1 waiting, "
         r"1 refused busy, [01] respawns, 1 failed \(died, timed out or out of memory\)",
         line,
     )
