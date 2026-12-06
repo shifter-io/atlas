@@ -20,6 +20,8 @@ arrive, and a background job marked quiet (Scheduler.quiet, job_table.QUIET_JOBS
 then. Its fire moves to the window's end, staggered by its place in the quiet order, QUIET_STAGGER_S
 apart (the first at HH:10:00), so the end is no burst of its own; it is logged once and never lost.
 The admin's "run now" ignores the window.
+
+`running` holds the names of the jobs running now, for the loop watch's stall report (LOOP-WATCH-1).
 """
 
 from __future__ import annotations
@@ -93,6 +95,7 @@ class Scheduler:
     tasks: dict[str, Task] = field(default_factory=dict)
     _runner: asyncio.Task[None] | None = None
     _fired: set[asyncio.Task[Any]] = field(default_factory=set)
+    running: set[str] = field(default_factory=set)  # names of the jobs running now (loopwatch.py)
 
     def add(
         self,
@@ -140,6 +143,7 @@ class Scheduler:
             await self._alert_stuck(task)
             return None
         task.running = True
+        self.running.add(task.name)
         task.began = began = time.perf_counter()
         task.run_id = None
         try:
@@ -157,6 +161,7 @@ class Scheduler:
             return stats
         finally:
             task.running = False
+            self.running.discard(task.name)
 
     async def _alert_stuck(self, task: Task) -> None:
         running_s = time.perf_counter() - task.began

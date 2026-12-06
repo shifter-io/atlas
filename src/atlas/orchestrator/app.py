@@ -21,6 +21,9 @@ environment, so turning them on is a systemd drop-in and a restart, never a unit
 
 HOURSTART-QUIET-1: a client's hang-up is one log line (hangups.py), not a traceback, and the
 default and import executors' threads carry OS names, `aio-N` and `ingest-N` (threadnames.py).
+
+LOOP-WATCH-1: while serving, a watchdog thread logs the loop thread's stack, the running jobs
+and the uploads in flight when the event loop stalls over 2 s (loopwatch.py).
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from aiohttp import web
 from ..enrichment import SharedEnricher
 from ..node_tls import CRL_BEGIN
 from ..providers.dbconnect import connect_options
-from . import hangups, pulse_enrich
+from . import hangups, pulse_enrich, results_watch
 from .admin import routes as admin
 from .admission import Admission
 from .api import (
@@ -57,6 +60,7 @@ from .api import sizes as upload_sizes
 from .db import Database
 from .job_table import QUIET_JOBS
 from .jobs import register_jobs
+from .loopwatch import LoopWatch
 from .memory import GAUGE_KEY, MemoryGauge
 from .scheduler import Scheduler
 from .threadnames import ingest_executor, name_default_executor
@@ -281,18 +285,26 @@ async def until_signal(
     app: web.Application, sites: list[Site], backlog: int = LISTEN_BACKLOG
 ) -> None:
     """Serve until SIGINT or SIGTERM, then stop the sites and run the app's cleanup. The loop's
-    default executor is set first, before anything ran on it (threadnames.py)."""
+    default executor is set first, before anything ran on it (threadnames.py); the loop watch
+    (loopwatch.py) runs from then until the cleanup is done."""
     name_default_executor()
+    scheduler = app.get(SCHEDULER_KEY)
+    running = scheduler.running if scheduler is not None else ()
+    watch = LoopWatch(running, lambda: results_watch.WATCH.open)
+    watch.start()
     stop, loop = asyncio.Event(), asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
-    runner = await start_sites(app, sites, backlog)
     try:
-        await stop.wait()
-    finally:
-        await runner.cleanup()
         for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.remove_signal_handler(sig)
+            loop.add_signal_handler(sig, stop.set)
+        runner = await start_sites(app, sites, backlog)
+        try:
+            await stop.wait()
+        finally:
+            await runner.cleanup()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.remove_signal_handler(sig)
+    finally:
+        watch.stop()
 
 
 Browser = tuple[int | None, str | None]
