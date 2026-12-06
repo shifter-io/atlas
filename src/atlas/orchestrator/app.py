@@ -22,8 +22,7 @@ environment, so turning them on is a systemd drop-in and a restart, never a unit
 HOURSTART-QUIET-1: a client's hang-up is one log line (hangups.py), not a traceback, and the
 default and import executors' threads carry OS names, `aio-N` and `ingest-N` (threadnames.py).
 
-LOOP-WATCH-1: while serving, a watchdog thread logs the loop thread's stack, the running jobs
-and the uploads in flight when the event loop stalls over 2 s (loopwatch.py).
+LOOP-WATCH-1: while serving, a watchdog thread reports event-loop stalls (loopwatch.py).
 """
 
 from __future__ import annotations
@@ -286,10 +285,9 @@ async def until_signal(
 ) -> None:
     """Serve until SIGINT or SIGTERM, then stop the sites and run the app's cleanup. The loop's
     default executor is set first, before anything ran on it (threadnames.py); the loop watch
-    (loopwatch.py) runs from then until the cleanup is done."""
+    runs from then until the cleanup is done."""
     name_default_executor()
-    scheduler = app.get(SCHEDULER_KEY)
-    running = scheduler.running if scheduler is not None else ()
+    running = getattr(app.get(SCHEDULER_KEY), "running", ())
     watch = LoopWatch(running, lambda: results_watch.WATCH.open)
     watch.start()
     stop, loop = asyncio.Event(), asyncio.get_running_loop()

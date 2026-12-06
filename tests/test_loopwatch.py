@@ -27,7 +27,7 @@ def logs(caplog):
 
 
 async def blocks_the_loop_here(seconds):
-    time.sleep(seconds)  # a synchronous call inside a coroutine: the loop stalls
+    time.sleep(seconds)  # noqa: ASYNC251 - a synchronous call in a coroutine: the loop stalls
 
 
 async def test_a_blocking_call_in_a_coroutine_logs_its_frame_then_the_duration(logs):
