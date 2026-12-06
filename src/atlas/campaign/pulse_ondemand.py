@@ -84,6 +84,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -112,6 +113,7 @@ HARD_STOP, REMOVE_LEAD = timedelta(minutes=25), timedelta(minutes=3)
 STORE_BY = timedelta(minutes=50)
 LEFTOVER_AGE = timedelta(minutes=30)  # older at an hour's start: a finished hour's leftover
 OPEN_BY = timedelta(seconds=30)  # past the hour: the cells armed by then open (PULSE-OPEN-1)
+OPEN_POLL_SECONDS = 2.0  # after OPEN_BY, the ledger is read this often for cells newly armed
 __all__ = ["WAIT_POLL_SECONDS"]  # pulse_wait's, read by the tests' clocks
 
 
@@ -178,7 +180,7 @@ class _Opening:
         self.labels = _labels(plan)
         self.late = False  # the deadline came before every node armed
 
-    def entries(self, armed: dict[str, Armed], records: dict, why) -> dict:
+    def entries(self, armed: dict[str, Armed], records: dict, why: Callable[[str], str]) -> dict:
         """The armed cells by label, each with its reason (`why(name)`) and arming seconds."""
         found = {}
         for name, cell in armed.items():
@@ -218,17 +220,27 @@ async def _armed_by(clock, arming: asyncio.Future, deadline: datetime) -> bool:
     return arming.done()
 
 
+async def _open_armed(hour_root: Path, config, plan: HourPlan, opening: _Opening, why: str):
+    """Open the cells armed now outside the held regions, as `why`."""
+    records, _, held, armed = _ready(hour_root, config, plan)
+    now = {n: c for n, c in armed.items() if c.region not in held}
+    await opening.open(opening.entries(now, records, lambda _: why))
+
+
 async def _arm(hour_root: Path, config, plan: HourPlan, hour: datetime, opening: _Opening):
     """Arm the hour's nodes; at OPEN_BY past the hour, open the cells armed by then outside
-    the held regions (PULSE-OPEN-1). Returns arming's report."""
+    the held regions, then each cell as its node arms (PULSE-OPEN-1: the ledger read every
+    OPEN_POLL_SECONDS, so a cell never waits for a slower or failing node). Returns arming's
+    report."""
     s = opening.s
     arming = asyncio.ensure_future(pulse_replace.arm(hour_root, config, s))
     try:
         if not await _armed_by(s.clock, arming, hour + OPEN_BY):
             opening.late = True
-            records, _, held, armed = _ready(hour_root, config, plan)
-            now = {n: c for n, c in armed.items() if c.region not in held}
-            await opening.open(opening.entries(now, records, lambda _: "on_time"))
+            await _open_armed(hour_root, config, plan, opening, "on_time")
+            while not arming.done():
+                await asyncio.wait({arming}, timeout=OPEN_POLL_SECONDS)
+                await _open_armed(hour_root, config, plan, opening, "late_armed")
         return await arming
     finally:
         if not arming.done():  # a signal or an error: arming stops with the hour

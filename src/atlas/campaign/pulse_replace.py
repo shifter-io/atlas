@@ -26,7 +26,9 @@ minutes), together with the handed-off countries. `opened` merges the two open_h
 PULSE-OPEN-1: a node not armed ARM_LIMIT after SSH-ready (normally 3 to 11 s; on 2026-12-06 one
 took 234 s and held the whole hour back) is start_failed too (`ArmTimeout`, pulse_start): its
 push is stopped, it gets the PULSE-ARM-1 heartbeat wait (one that heartbeats is armed, never
-removed), then it goes this same path; its `replaced` entry reads `arm_limit`, with `arm_s`.
+removed), then it goes this same path; its `replaced` entry reads `arm_limit`, with `arm_s`. The
+limit holds for every arming pass of the hour (`arm`): the first, a replacement's, the late
+phase's (pulse_late) and a stalled node's replacement (pulse_stall).
 """
 
 from __future__ import annotations

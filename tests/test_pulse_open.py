@@ -7,12 +7,13 @@ leaves the machine."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 
 import pytest
 from orchestrator_cases import query
 from pulse_fleet_cases import FakeClock, Remote, world
-from test_pulse_ondemand import HOUR, LON1, HourClock, hour, ready
+from test_pulse_ondemand import FRA1, HOUR, LON1, HourClock, hour, ready
 from test_pulse_start import START, Beats
 
 from atlas.campaign import pulse_ondemand, pulse_replace, pulse_start
@@ -23,7 +24,8 @@ from atlas.campaign.pulse_start import ArmTimeout
 pytest_plugins = ["test_storage", "orchestrator_cases"]
 
 DEADLINE = HOUR + pulse_ondemand.OPEN_BY
-REAL_WAIT = 1.5  # seconds of real time before the open deadline in the slow-arm test
+REAL_WAIT = 3.0  # seconds of real time before the open deadline in the slow-arm tests
+LIMIT = 0.5  # the arming limit in the limit tests (real seconds)
 
 
 def recorded(monkeypatch, after_first=None) -> list[tuple[list[str], datetime]]:
@@ -53,6 +55,33 @@ class SlowBoot(Remote):
             await self.release.wait()
             self.clock.t = self.armed_at.timestamp()
         return True
+
+
+class LateAndFailing(Remote):
+    """lon1's SSH is ready only after the open deadline (real time), at the clock's
+    `armed_at`; fra1's first droplet never boots, and says so only once a cell has opened."""
+
+    def __init__(self, clock, armed_at, opened: asyncio.Event):
+        super().__init__()
+        self.clock, self.armed_at, self.opened = clock, armed_at, opened
+        self.refused: set[str] = set()
+        self.failed_after_open: bool | None = None
+
+    async def wait_ready(self, droplet, limit_seconds):
+        if droplet.name == LON1:
+            await asyncio.sleep(REAL_WAIT + 0.5)
+            self.clock.t = self.armed_at.timestamp()
+            return True
+        if self.failed_after_open is None:  # fra1's first droplet
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.opened.wait(), 30)
+            self.failed_after_open = self.opened.is_set()
+            self.refused.add(droplet.id)
+            return False
+        return True
+
+    def ready_failure(self, droplet):
+        return "unreachable" if droplet.id in self.refused else None
 
 
 class Hanging(Remote):
@@ -110,11 +139,32 @@ async def test_a_slow_node_never_holds_the_other_cells_past_the_open_deadline(
     assert query(database, "SELECT kind FROM alerts") == []
 
 
+async def test_a_late_cell_opens_as_it_arms_never_after_a_failing_node(
+    tmp_path, database, db, monkeypatch
+):
+    """lon1 arms 10 s after the deadline while fra1 is still booting (it then fails): lon1
+    opens at once, not once fra1's boot gives up; fra1 opens after its replacement."""
+    await ready(database, db)
+    clock, opened = HourClock(database), asyncio.Event()
+    clock.t = DEADLINE.timestamp() - REAL_WAIT
+    remote = LateAndFailing(clock, DEADLINE + timedelta(seconds=10), opened)
+    calls = recorded(monkeypatch, after_first=opened.set)
+    _, outcome = await hour(tmp_path, world(), db, clock, remote=remote)
+    assert [regions for regions, _ in calls] == [["lon1"], ["fra1"]]
+    assert remote.failed_after_open is True
+    cells = outcome["cells_opened"]
+    assert (cells["shifter/lon1"]["why"], cells["shifter/lon1"]["late_s"]) == ("late_armed", 10)
+    assert cells["shifter/fra1"]["why"] == "replaced"
+    [replaced] = outcome["replaced"]
+    assert (replaced["name"], replaced["reason"], replaced["armed"]) == (FRA1, "boot_failed", True)
+    assert (outcome["state"], outcome["opened"]["runs"]) == ("done", 4)
+
+
 async def test_a_node_past_the_arming_limit_is_stopped_and_replaced(
     tmp_path, database, db, monkeypatch
 ):
     await ready(database, db)
-    monkeypatch.setattr(pulse_replace, "ARM_LIMIT", 0.2)
+    monkeypatch.setattr(pulse_replace, "ARM_LIMIT", LIMIT)
     calls, remote, fake = recorded(monkeypatch), Hanging(1), world()
     root, outcome = await hour(tmp_path, fake, db, HourClock(database), remote=remote)
     [replaced] = outcome["replaced"]
@@ -131,7 +181,7 @@ async def test_a_replacement_past_the_limit_too_hands_its_countries_off(
     tmp_path, database, db, monkeypatch
 ):
     await ready(database, db)
-    monkeypatch.setattr(pulse_replace, "ARM_LIMIT", 0.2)
+    monkeypatch.setattr(pulse_replace, "ARM_LIMIT", LIMIT)
     calls, remote = recorded(monkeypatch), Hanging(2)
     _, outcome = await hour(tmp_path, world(), db, HourClock(database), remote=remote)
     assert [(r["reason"], r["armed"]) for r in outcome["replaced"]] == [("arm_limit", False)]
