@@ -22,7 +22,7 @@ from test_storage import enrichment, measurement
 
 from atlas.cli import main
 from atlas.detect import set_watermark
-from atlas.enrichment import MMDB_ENV, Unavailable
+from atlas.enrichment import MMDB_ENV, SharedEnricher, Unavailable
 from atlas.orchestrator import cpu_pool, jobs
 from atlas.orchestrator.app import build_app, use_upload_cpu_pool
 from atlas.orchestrator.archive import pack
@@ -171,6 +171,38 @@ async def test_serve_starts_the_pool_with_a_db_ip_file_only(database, db, monkey
         assert app[CPU_POOL_KEY].mmdb == str(tmp_path / "manager.mmdb")
         app[CPU_POOL_KEY].close()
     assert cpu_pool.default_workers() >= 2
+
+
+async def test_zero_workers_turns_the_pool_off_and_reenriches_on_a_thread(
+    database, db, monkeypatch, tmp_path, caplog
+):
+    """CPU-POOL-OFF-1: ATLAS_UPLOAD_CPU_WORKERS=0 starts no pool; the upload re-enriches in
+    this process (asyncio.to_thread), as without a pool, and the start says the pool is off."""
+    path, release = mmdb_file(tmp_path / "manager.mmdb", low=DE, high=US)
+    monkeypatch.setenv(MMDB_ENV, str(path))
+    monkeypatch.setenv(cpu_pool.WORKERS_ENV, "0")
+    calls = []
+    reenrich = SharedEnricher.reenrich
+    monkeypatch.setattr(
+        SharedEnricher, "reenrich", lambda self, d: calls.append(d) or reenrich(self, d)
+    )
+    app = build_app(database, with_scheduler=False, db=db)
+    with caplog.at_level(logging.INFO, logger="atlas.orchestrator.app"):
+        use_upload_cpu_pool(app)
+    assert CPU_POOL_KEY not in app
+    assert "upload CPU pool off (ATLAS_UPLOAD_CPU_WORKERS=0)" in caplog.text
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        await upload_pulse(database, db, client, tmp_path)
+    finally:
+        await client.close()
+    assert len(calls) == 1  # in this process: a pool would run it in its worker
+    assert stored(database) == ([(0, [release])], [(3, 1)])
+    for bad in ("-1", "two"):
+        monkeypatch.setenv(cpu_pool.WORKERS_ENV, bad)
+        with pytest.raises(ValueError, match="ATLAS_UPLOAD_CPU_WORKERS"):
+            use_upload_cpu_pool(build_app(database, with_scheduler=False, db=db))
 
 
 async def test_a_run_s_own_errors_come_back_as_they_are(spare):

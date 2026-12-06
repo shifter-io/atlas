@@ -31,7 +31,8 @@ socket call. A value outside the range is refused in the log and the default kep
 default as before. It is a systemd drop-in and a restart, like the settings above.
 
 PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in a process pool of
-ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads.
+ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads; 0 turns
+the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1).
 """
 
 from __future__ import annotations
@@ -181,11 +182,17 @@ def use_ingest_threads(app: web.Application, threads: int) -> None:
 
 def use_upload_cpu_pool(app: web.Application) -> None:
     """With a DB-IP file, the pulse uploads re-enrich in ATLAS_UPLOAD_CPU_WORKERS processes
-    (unset: cpu_pool.default_workers()) from the app's start to its cleanup (PROC-OFFLOAD-1)."""
+    (unset: cpu_pool.default_workers()) from the app's start to its cleanup (PROC-OFFLOAD-1);
+    0 starts no pool, so they re-enrich on a thread as before it (CPU-POOL-OFF-1)."""
     enricher = app.get(pulse_enrich.ENRICHER_KEY)
-    if enricher is not None:
-        workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
-        cpu_pool.use_cpu_pool(app, workers, enricher.path)
+    if enricher is None:
+        return
+    value = os.environ.get(cpu_pool.WORKERS_ENV, "").strip()
+    if value.isdigit() and int(value) == 0:
+        log.info("upload CPU pool off (%s=0)", cpu_pool.WORKERS_ENV)
+        return
+    workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
+    cpu_pool.use_cpu_pool(app, workers, enricher.path)
 
 
 def ingest_threads(wanted: int, role_limit: int | None, pool: int) -> int:
