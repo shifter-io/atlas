@@ -237,7 +237,11 @@ def use_switch_interval() -> float:
         else:
             log.error(
                 "%s=%s refused: must be %s to %s seconds; keeping %s s",
-                SWITCH_ENV, value, low, high, sys.getswitchinterval(),
+                SWITCH_ENV,
+                value,
+                low,
+                high,
+                sys.getswitchinterval(),
             )
     log.info("GIL switch interval: %s s (%s)", sys.getswitchinterval(), source)
     return sys.getswitchinterval()
