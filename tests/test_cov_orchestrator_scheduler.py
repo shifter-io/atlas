@@ -220,3 +220,23 @@ async def test_run_now_ignores_the_quiet_window():
     scheduler.add("reap", job, every_s=60)
     scheduler.quiet("reap")
     assert await scheduler.run_now("reap") == {"ran": True}
+
+
+async def test_running_names_the_jobs_running_now_for_the_loop_watch():
+    scheduler, seen = Scheduler(Pool()), []
+
+    async def plan():
+        seen.append(set(scheduler.running))
+        return None
+
+    async def broken():
+        seen.append(set(scheduler.running))
+        raise ValueError("boom")
+
+    scheduler.add("plan", plan, every_s=60)
+    scheduler.add("broken", broken, every_s=60)
+    await scheduler.run_now("plan")
+    with contextlib.suppress(KeyError):  # the fake pool's rows lack the alerts' columns
+        await scheduler.run_now("broken")
+    assert seen == [{"plan"}, {"broken"}]
+    assert scheduler.running == set()  # emptied after an ok run and after a failed one
