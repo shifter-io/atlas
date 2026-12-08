@@ -7,8 +7,9 @@
 #   chrome-update.sh --restore [--state <dir>] [--app <path>] [--wait <s>] [--run-minutes <m>]
 #   chrome-update.sh --status [--state <dir>] [--app <path>]
 #
-# Update: download Google's current Stable installer, check Google's signature on the app in it,
-# and install it only when it is newer than the installed app (or there is none). The app is
+# Update: download Google's current Stable installer and, when its app is newer than the installed
+# one (or there is none), copy it without extended attributes and check Google's signature, team
+# and notarization on that copy (CHROME-UPDATE-FIX-1), then install it. The app is
 # replaced only at a quiet moment: no process of it runs and, with --state (the browser node's
 # state folder), no run of the node is open (a "start" line of its log in the last --run-minutes,
 # default 180, without its "run" line). It waits up to --wait seconds (default 3600) for one,
@@ -148,9 +149,6 @@ mkdir "$MOUNT"
 hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MOUNT" "$WORK/chrome.dmg" \
   || die "the installer did not mount"
 NEW="$MOUNT/Google Chrome.app"
-codesign --verify --deep --strict "$NEW" || die "the installer's app fails its signature check"
-team=$(codesign -dv "$NEW" 2>&1 | sed -n 's/^TeamIdentifier=//p')
-[ "$team" = "$TEAM" ] || die "the app is not signed by Google (team ${team:-none})"
 offered=$(version_of "$NEW")
 [ -n "$offered" ] || die "the installer's app has no version"
 
@@ -158,13 +156,27 @@ if ! newer "$offered" "$installed"; then
   say "current: Chrome ${installed} (Stable offers ${offered})"
   exit 0
 fi
+
+# Google's checks run on the staged copy, the one installed: the installer's app carries Finder
+# extended attributes (com.apple.FinderInfo) that --strict refuses, so the copy drops them. A dry
+# run stages under WORK, so nothing beside the app changes. A failure exits 1; the trap removes
+# the copy and the installed app is unchanged.
+S=$STAGE
+if [ "$MODE" = dry ]; then S="$WORK/stage/Google Chrome.app" && mkdir "$WORK/stage"; fi
+rm -rf "$S"
+ditto --norsrc --noextattr "$NEW" "$S" || die "the new app could not be copied"
+codesign --verify --deep --strict "$S" || die "the new app fails its signature check (codesign)"
+team=$(codesign -dv "$S" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+[ "$team" = "$TEAM" ] || die "the app is not signed by Google (team ${team:-none})"
+assess=$(spctl --assess --type execute -v "$S" 2>&1) \
+  || die "spctl refuses the new app: $(printf '%s' "$assess" | tr '\n' ' ')"
+src=$(printf '%s\n' "$assess" | sed -n 's/^source=//p')
+[ "$src" = "Notarized Developer ID" ] || die "the app is not notarized (spctl source ${src:-none})"
+
 if [ "$MODE" = dry ]; then
   say "would update Chrome ${installed:-none} to ${offered}"
   exit 0
 fi
-
-rm -rf "$STAGE"
-ditto "$NEW" "$STAGE" || die "the new app could not be copied"
 quiet
 swap
 now=$(version_of "$APP")
