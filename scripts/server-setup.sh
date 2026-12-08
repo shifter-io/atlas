@@ -4,7 +4,12 @@
 # of one main commit, the API's blue/green user services and the shared Caddy site.
 # A second run with the same commit changes nothing; --dry-run prints every action instead.
 #
-#   bash scripts/server-setup.sh <production|staging> [--ref <commit>] [--dry-run]
+#   bash scripts/server-setup.sh <production|staging> [--ref <commit>] [--api-only] [--dry-run]
+#
+# --api-only (API-ONLY-DEPLOY-1; it needs --ref) builds and blue/green-deploys only the API at the
+# commit, from its own checkout (api-src), when nothing between the orchestrator's commit and it
+# changes what the API reads or how it is served (API_ONLY_BLOCKED); the orchestrator's checkout,
+# venv, droplet wheel and units stay exactly as they are. Otherwise it refuses: deploy fully.
 #
 # The code comes from a git repository on the server (ATLAS_REPO_URL, default
 # ~/atlas/repo.git), which the caller fills first with `git push`.
@@ -19,7 +24,7 @@ CADDY_VERSION=2.11.9
 CADDY_SHA256=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
 PSQL_MIN_MAJOR=17
 
-usage() { echo "usage: server-setup.sh <production|staging> [--ref <commit>] [--dry-run]" >&2; exit 2; }
+usage() { echo "usage: server-setup.sh <production|staging> [--ref <commit>] [--api-only] [--dry-run]" >&2; exit 2; }
 die() { echo "server-setup: $*" >&2; exit 1; }
 say() { echo "server-setup: $*"; }
 plan() { printf '+ %s\n' "$*"; }
@@ -28,13 +33,16 @@ ENV=${1:-}
 [ $# -gt 0 ] && shift
 REF=""
 DRY=false
+API_ONLY=false
 while [ $# -gt 0 ]; do
 	case $1 in
 	--ref) REF=${2:-}; [[ $REF =~ ^[0-9a-f]{7,40}$ ]] || usage; shift 2 ;;
+	--api-only) API_ONLY=true; shift ;;
 	--dry-run) DRY=true; shift ;;
 	*) usage ;;
 	esac
 done
+if $API_ONLY && [ -z "$REF" ]; then usage; fi # the partial deploy always names its commit
 case $ENV in
 production) NAME=atlas; BLUE_PORT=8090; GREEN_PORT=8091; SITE_PORT=8445; HTTP_PORT=8080 ;;
 staging) NAME=atlas-staging; BLUE_PORT=9090; GREEN_PORT=9091; SITE_PORT=9445; HTTP_PORT=9080 ;;
@@ -57,12 +65,15 @@ SELF_CHECK_ROUNDS=20 # each asks the version and the biggest answer; 1.5 s apart
 BIN=$ROOT/bin
 CADDY=$ROOT/caddy
 SRC=$ROOT/$ENV/src
+API_SRC=$ROOT/$ENV/api-src # --api-only's checkout: a worktree of $SRC's repository
+TREE=$SRC                  # the checkout build() compiles and the templates come from
 API=$ROOT/$ENV/api
 PRIV=$CONF/$ENV
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)
 export PATH=$BIN:$PATH UV_CACHE_DIR=$ROOT/cache/uv UV_PYTHON_INSTALL_DIR=$ROOT/python
 export UV_PROJECT_ENVIRONMENT=$ROOT/$ENV/venv UV_PYTHON_PREFERENCE=only-managed
 COMMIT=""
+ORCH="" # --api-only: the orchestrator's commit ($SRC's HEAD), which stays installed
 WHEEL="" # the commit's checked wheel (`wheel`), shipped to the droplets by worker_wheel
 CADDY_RELOAD=false
 PUBLIC="" # the public URL, from $PRIV/public-url (secrets)
@@ -248,6 +259,85 @@ installed() {
 		die "the installed atlas in $pkg is not $COMMIT's src/atlas; nothing was switched"
 }
 
+# API_ONLY_BLOCKED: the paths --api-only refuses between the orchestrator's commit and the target,
+# as bash patterns (`*` crosses folders): what changes what the API reads (the schema and its
+# migrations, the calculator, every writer of a table of dbserver/api_tables.txt, the configs and
+# SQL the package ships, the target catalog's source) or how it is served (this script and its
+# templates). Everything else may differ: the API's own site-schema migrations too, which siteapi
+# applies itself and which no orchestrator process writes (only the full deploy's catalog seed).
+# tests/test_server_setup_api_only.py fails when a writer of those tables is not covered.
+API_ONLY_BLOCKED=(
+	'src/atlas/schema.sql' 'src/atlas/migrate_*' 'src/atlas/dbserver/api_tables.txt' 'scripts/migrate_*'
+	'src/atlas/calculated/*' 'src/atlas/storage.py' 'src/atlas/storage_*' 'src/atlas/archive/*'
+	'src/atlas/regions.py' 'configs/*' 'scripts/db/*'
+	'src/atlas/names.py' 'src/atlas/detect.py' 'src/atlas/detect_replay.py' 'src/atlas/daily/pulses.py'
+	'src/atlas/orchestrator/admin/writers.py' 'src/atlas/orchestrator/batch*.py' 'src/atlas/orchestrator/browser*.py'
+	'src/atlas/orchestrator/events.py' 'src/atlas/orchestrator/jobs.py' 'src/atlas/orchestrator/nodes.py'
+	'src/atlas/orchestrator/pulse_slots.py' 'src/atlas/orchestrator/pulse_stale.py' 'src/atlas/orchestrator/staging.py'
+	'scripts/server-setup.sh' 'scripts/server-setup/*'
+)
+
+# blocked prints each path of stdin (NUL-separated: git never quotes them) that API_ONLY_BLOCKED holds.
+blocked() {
+	local path pat
+	while IFS= read -r -d '' path; do
+		for pat in "${API_ONLY_BLOCKED[@]}"; do
+			# shellcheck disable=SC2053 # the pattern is a glob on purpose
+			if [[ $path == $pat ]]; then echo "$path" && break; fi
+		done
+	done
+}
+
+# skew_gate stops unless the target ($1) descends from the orchestrator's commit ($ORCH) and
+# nothing between them is blocked: the API at the target must read what the orchestrator writes.
+skew_gate() {
+	local hits
+	git -C "$SRC" merge-base --is-ancestor "$ORCH" "$1" ||
+		die "--api-only: $1 does not descend from the orchestrator's $ORCH; deploy fully instead"
+	hits=$(git -C "$SRC" diff -z --name-only --no-renames "$ORCH" "$1" | blocked) ||
+		die "--api-only: could not compare $ORCH with $1"
+	[ -z "$hits" ] || die "--api-only: $ORCH..$1 changes what the API reads or how it is served; deploy fully instead:
+$hits"
+}
+
+# api_code (--api-only) resolves the target like code() without moving $SRC, the orchestrator's
+# checkout: the gate, then proof that the venv still holds $SRC's commit, then the target in its
+# own worktree ($API_SRC) for build() and the templates. Nothing is switched when any step stops.
+api_code() {
+	local target
+	[ -d "$SRC/.git" ] || die "--api-only: no orchestrator checkout in $SRC; deploy fully first"
+	ORCH=$(git -C "$SRC" rev-parse --verify "HEAD^{commit}") || die "--api-only: $SRC has no commit"
+	[ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$SRC" status --porcelain)" ] || die "$SRC has local changes"
+	if ! git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
+		run git -C "$SRC" fetch -q --no-write-fetch-head origin '+refs/heads/main:refs/remotes/origin/main'
+	fi
+	target=$(git -C "$SRC" rev-parse --verify "$REF^{commit}") || die "unknown commit $REF"
+	git -C "$SRC" merge-base --is-ancestor "$target" origin/main || die "commit $target is not on main"
+	skew_gate "$target"
+	COMMIT=$ORCH # the read-only installed check (no wheel, no uv) proves the venv holds $SRC's commit
+	installed
+	COMMIT=$target
+	api_tree
+	say "--api-only: the API goes to $COMMIT; the orchestrator stays on $ORCH"
+}
+
+# api_tree puts $COMMIT in $API_SRC, a worktree of $SRC's repository (siteapi's build stamp needs a
+# checkout), made once and then only moved; $SRC's HEAD and files never change.
+api_tree() {
+	local head
+	if [ ! -e "$API_SRC" ]; then
+		run git -C "$SRC" worktree prune
+		run git -C "$SRC" worktree add -q --detach "$API_SRC" "$COMMIT"
+	else
+		if [ ! -e "$API_SRC/.git" ] || ! head=$(git -C "$API_SRC" rev-parse --verify -q HEAD); then
+			die "$API_SRC is not a checkout git knows: remove it and run again"
+		fi
+		[ "$head" = "$COMMIT" ] || run git -C "$API_SRC" checkout -q --detach "$COMMIT"
+	fi
+	TREE=$API_SRC
+	$DRY || [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$API_SRC" status --porcelain)" ] || die "$API_SRC has local changes"
+}
+
 # worker_wheel ships the commit's wheel to the droplets once (IMAGE-AUTO-1): `wheel` built and
 # checked it before the sync (DEPLOY-CHECK-2), with the same command and SOURCE_DATE_EPOCH. It goes to
 # wheels/<sha12>/ with its requirements.txt, and wheels/current.json names it (commit, wheel,
@@ -274,10 +364,10 @@ worker_wheel() {
 build() {
 	local out=$API/$COMMIT want
 	[ -x "$out/siteapi" ] && return 0
-	want=$(awk '$1 == "go" {print $2}' "$SRC/api/go.mod" 2>/dev/null || echo "$GO_VERSION")
+	want=$(awk '$1 == "go" {print $2}' "$TREE/api/go.mod" 2>/dev/null || echo "$GO_VERSION")
 	[ "$want" = "$GO_VERSION" ] || die "api/go.mod names Go $want; update GO_VERSION and GO_SHA256 in this script"
 	if $DRY; then plan "build $out/siteapi (-trimpath)"; return 0; fi
-	(cd "$SRC/api" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+	(cd "$TREE/api" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 		GOPATH=$ROOT/cache/gopath GOCACHE=$ROOT/cache/go-build go build -trimpath -o "$out.tmp/siteapi" ./cmd/siteapi)
 	go version -m "$out.tmp/siteapi" | grep -q "vcs.revision=$COMMIT" || die "siteapi does not name $COMMIT"
 	go version -m "$out.tmp/siteapi" | grep -q "vcs.modified=false" || die "siteapi was built from a modified tree"
@@ -335,15 +425,18 @@ catalog() {
 }
 
 # units writes the API template, the colours' ports, Caddy's unit, the CDN edge refresh (its unit,
-# timer and script) and the shared Caddyfile.
+# timer and script; not under --api-only) and the shared Caddyfile.
 units() {
 	local changed=false
 	render api@.service | put "$UNITS/$NAME-api@.service" 644 && changed=true
 	render atlas-caddy.service | put "$UNITS/atlas-caddy.service" 644 && changed=true
-	# The CDN's edge servers for Caddy (SEC-RATE-1): written here, enabled by the operator.
-	render atlas-cdn-edges.service | put "$UNITS/atlas-cdn-edges.service" 644 && changed=true
-	render atlas-cdn-edges.timer | put "$UNITS/atlas-cdn-edges.timer" 644 && changed=true
-	put "$BIN/atlas-cdn-edges" 755 <"$TPL/atlas-cdn-edges.py" || true
+	# The CDN's edge servers for Caddy (SEC-RATE-1): written here, enabled by the operator; an
+	# --api-only run leaves them to the full deploy (their templates cannot differ, skew_gate).
+	if ! $API_ONLY; then
+		render atlas-cdn-edges.service | put "$UNITS/atlas-cdn-edges.service" 644 && changed=true
+		render atlas-cdn-edges.timer | put "$UNITS/atlas-cdn-edges.timer" 644 && changed=true
+		put "$BIN/atlas-cdn-edges" 755 <"$TPL/atlas-cdn-edges.py" || true
+	fi
 	# SITEAPI_ADMIN_LISTEN and SITEAPI_HOLD_FILE, not flags: an older siteapi ignores them.
 	printf 'ATLAS_API_LISTEN=127.0.0.1:%s\nSITEAPI_ADMIN_LISTEN=127.0.0.1:%s\nSITEAPI_HOLD_FILE=%s\n' "$BLUE_PORT" "$BLUE_ADMIN" "$API/hold-blue" | put "$API/blue.env" 644 || true
 	printf 'ATLAS_API_LISTEN=127.0.0.1:%s\nSITEAPI_ADMIN_LISTEN=127.0.0.1:%s\nSITEAPI_HOLD_FILE=%s\n' "$GREEN_PORT" "$GREEN_ADMIN" "$API/hold-green" | put "$API/green.env" 644 || true
@@ -513,15 +606,23 @@ main() {
 		WORK=$(mktemp -d)
 		trap 'rm -rf "$WORK"' EXIT
 	fi
+	if $API_ONLY; then api_main; else full_main; fi
+}
+
+templates() {
+	TPL=$TREE/scripts/server-setup
+	[ -d "$TPL" ] || TPL=$SELF_DIR/server-setup
+	[ -d "$TPL" ] || die "no templates in $TPL"
+}
+
+full_main() {
 	tool_uv
 	tool_python
 	tool_go
 	tool_caddy
 	tool_psql
 	code
-	TPL=$SRC/scripts/server-setup
-	[ -d "$TPL" ] || TPL=$SELF_DIR/server-setup
-	[ -d "$TPL" ] || die "no templates in $TPL"
+	templates
 	build
 	worker_wheel
 	secrets
@@ -534,6 +635,22 @@ main() {
 	if [ "$ENV" = production ] && [ -f "$TPL/../server-alerts.sh" ]; then run bash "$TPL/../server-alerts.sh" install "$ENV"; fi
 	orchestrator_drift
 	say "$ENV serves $COMMIT"
+}
+
+# api_main (--api-only) never runs code(), the wheel, uv, worker_wheel, catalog (the orchestrator's
+# Python), the alerts install or orchestrator_drift: $SRC, the venv and wheels/ stay as they are.
+api_main() {
+	tool_go
+	tool_caddy
+	api_code
+	templates
+	build
+	secrets
+	db_tls
+	units
+	site
+	deploy
+	say "$ENV serves API $COMMIT; the orchestrator stays on $ORCH"
 }
 
 main

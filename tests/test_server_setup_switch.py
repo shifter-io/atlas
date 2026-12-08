@@ -37,6 +37,12 @@ def staging(tmp_path: Path, files: dict[str, str] | None = None) -> tuple[str, P
     """Staging serving blue on OLD, its site and Caddyfile current, the new commit built; returns
     the new commit, the repository and the API folder."""
     commit, bare = setup.one_commit_repo(tmp_path, files)
+    return commit, bare, live(tmp_path, commit)
+
+
+def live(tmp_path: Path, commit: str) -> Path:
+    """Staging serving blue on OLD, its site and Caddyfile current, `commit`'s siteapi built and
+    its wheel named for the droplets, with the fakes in place; returns the API folder."""
     home = tmp_path / "home"
     api = home / "atlas" / "staging" / "api"
     (api / commit).mkdir(parents=True)
@@ -61,7 +67,7 @@ def staging(tmp_path: Path, files: dict[str, str] | None = None) -> tuple[str, P
     jq = LOGGING.format(name="jq") + "\ncat >/dev/null\n" + down
     setup.stub(fakes / "jq", jq)
     setup.stub(fakes / "sleep", 'echo "sleep $*" >>"$FAKE_LOG.systemctl"')
-    return commit, bare, api
+    return api
 
 
 def deploy(tmp_path: Path, commit: str, bare: Path, **extra: str):
