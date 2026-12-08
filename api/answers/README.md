@@ -117,6 +117,12 @@ tests, then no load test, a required target, no price, few requests, low time co
 expired). `catalog` and `no_run_in_window` keep their meaning and come first; a score that has
 a value never gives its rank a score code.
 
+A `successScore` whose `score`, `rank` or `rankedOf` is null takes its `status` as the code. A
+range's score is never null for missing card targets since PARTIAL-FILL-1 (#1539): a missing
+target is filled from a longer range, and a score still `partial` (a target in no range) ranks
+last. So the code `partial` is served only on `days[]` scores, which are never filled
+(`api/FIELDS.md`, "A filled score").
+
 An entity carries the codes beside its `na`: `naReason` is the most common one, and
 `naReasons` maps each path whose code differs to it (both left out when `na` is empty), so a
 path's reason is `naReasons[path]`, else `naReason`. `/v1/targets` lists its targets',

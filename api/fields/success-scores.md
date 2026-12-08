@@ -80,7 +80,33 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   rule (a partial network out of the targets' bests, the shift and the rank)
   is a calculation change, planned with the next full recount. The chart's
   and sparklines' points (`success_score` {score, status}) carry no target
-  count and keep the calculation's values.
+  count and keep the calculation's values. Since PARTIAL-FILL-1 (#1539) a
+  range's partial score is first filled ("A filled score" below), and a
+  range's score still partial after it ranks last instead of null; a day's
+  keeps the rule above.
+- **A filled score (PARTIAL-FILL-1).** A card target missing from a range
+  had no try in it, and that is always a gap on our side (a network's
+  failures are still tries), for example a paused browser entry. So a
+  range's score that would be partial takes each missing card target's
+  score from the network's shortest longer range that has it (24h, then 7d,
+  then 30d; a held range's kept value counts): the value the per-target
+  table shows for that range ("Last 30d"). That target score is relative to
+  its own range's best networks (the 30d best, for example), so a filled
+  score is an approximation. `targets` and `weights` then hold all the
+  targets, the score is their weighted mean with the kind's offset, as for
+  a full score, `status` is `ranked`, and it is ranked with the full scores
+  by its value, counted in `rankedOf`. It never sets the best the kind's
+  scores are shifted to (as a partial or held score does not), never reads
+  above 10, and its `successScoreDelta` keeps the measured change.
+  `filled` lists the filled targets, `[{target, range}]` sorted by target,
+  `range` where the score came from; `[]` when nothing is filled (only on
+  `successScore`, not on `challengeScore`). A target with no score in any
+  longer range (a gap over 30 days, or a target never run) leaves the score
+  `partial` with what could be filled listed in `filled`: it ranks last,
+  every such network of the kind and range on the same place (the place
+  after the ranked ones), counted in `rankedOf`. A held range is not filled
+  and keeps its kept score. Days (`days[]`) are never filled ("Days'
+  scores"). A kind and range with no partial score is served as before.
 - **A place row's score**, `successScore = {score, rank, rankedOf, status}` on
   the rows of `/v1/places/{region|city}/{key}`: computed by the API,
   as `latencyRank` is, ranking the networks of the same kind at the place on

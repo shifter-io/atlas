@@ -27,8 +27,8 @@ import (
 // many). A stopped window (no kept values) ranks last, every stopped one on
 // the place after the ranked ones, counted in rankedOf. A held window's
 // statuses are its kept ones. Re-ranked here, in the snapshot, before any
-// answer reads it and after the partial rule (rankPartialScores: a partial
-// score stays unranked). The published value rank is placed by the same
+// answer reads it and after the partial rule (rankPartialScores: a filled
+// score ranks by its value, a partial one last with the stopped ones). The published value rank is placed by the same
 // rule (placeHeldValueRanks); the answers' own ranks (uptime, the targets'
 // cells, latency) rank a held value among the current ones, with no floor.
 // Each network keeps its stored previous rank: the calculation's ranks are
@@ -115,8 +115,8 @@ type scoreRef struct {
 }
 
 // scoreRefs is window w's overall and target scores by ranking: an overall
-// is ranked unless partial (PARTIAL-RANK-1), a target score when the
-// calculation ranked it.
+// is ranked by its score unless partial (PARTIAL-RANK-1; then last,
+// PARTIAL-FILL-1), a target score when the calculation ranked it.
 func scoreRefs(w snap.Window) map[string]scoreRef {
 	out := map[string]scoreRef{}
 	for key, o := range map[string]*snap.SuccessOverall{"success": w.SuccessOverall, "challenge": w.ChallengeOverall} {
@@ -162,7 +162,8 @@ type heldRanking struct {
 }
 
 // add adds window w's score ref to r: a stopped window last, a frozen one
-// with a stored rank at its floor, a measured eligible one by its score.
+// with a stored rank at its floor, a measured eligible one by its score, a
+// measured partial overall last with the stopped ones.
 func (r *heldRanking) add(w snap.Window, ref scoreRef) {
 	switch {
 	case w.Standing != nil && w.Standing.Status == snap.StandingStopped:
@@ -176,6 +177,8 @@ func (r *heldRanking) add(w snap.Window, ref scoreRef) {
 		}
 	case ref.eligible:
 		r.members = append(r.members, member{ref.score.F(), 0, ref.set})
+	case ref.last: // a partial overall left after the fill (PARTIAL-FILL-1): last
+		r.stopped = append(r.stopped, ref.set)
 	}
 }
 

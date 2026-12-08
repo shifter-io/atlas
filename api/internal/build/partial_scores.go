@@ -2,14 +2,21 @@ package build
 
 import (
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/shifter-io/atlas/api/internal/snap"
 )
 
 // Partial success scores (PARTIAL-RANK-1). A success overall (a window's or
 // a day's) computed from fewer card targets than ScoreMinTargets, and than
-// the most any score of its group has, is partial: status "partial", rank
-// and rankedOf null, and it is in no group's best.
+// the most any score of its group has, is partial: status "partial", and it
+// is in no group's best. A window's is filled from its longer ranges first
+// (partial_fill.go, PARTIAL-FILL-1): filled, it ranks with the full scores
+// by its value; still partial (a target in no range), it ranks last, every
+// partial one of the group on the same place, counted in rankedOf. A day's
+// partial score is not filled and has no rank: the daily chart shows only
+// what that day's tries measured.
 // The calculation ranks it with the full scores and lets it set its group's
 // best (calculated/target_scores.py success_overall()), so a day with 2
 // targets could read 10, rank 1 of 18. This is a serving-level stand-in for
@@ -21,7 +28,8 @@ import (
 // count in each target's best rate, so a full score's target scores can sit
 // a little lower than the calculation would make them. A partial score moves
 // with its group's offset (never above 10), and a previous score with its
-// own. A group without a partial score is left as it is. Held windows, and
+// own; so does a filled one. A group without a partial or filled score is
+// left as it is. Held windows, and
 // the days of a network whose 30d window is held, are in no group (as in
 // shiftSuccessScores): their scores stay as stored, and rankHeld, which
 // runs next, ranks a frozen one among the full scores. The series points'
@@ -40,12 +48,15 @@ var ScoreMinTargets = DefaultScoreMinTargets
 const scorePartial = "partial"
 
 // rankPartialScores applies the partial rule to the snapshot's window and day
-// success overalls in place, minTargets the targets a ranked score needs.
+// success overalls in place, minTargets the targets a ranked score needs; a
+// window's partial overall is filled from its longer ranges first
+// (fillPartial, PARTIAL-FILL-1).
 func rankPartialScores(s *snap.Snapshot, minTargets int) {
 	if s == nil {
 		return
 	}
 	groups := map[string][]*snap.SuccessOverall{}
+	owners := map[*snap.SuccessOverall]fillOwner{}
 	add := func(key string, o *snap.SuccessOverall) {
 		if o != nil && o.Score.OK() {
 			groups[key] = append(groups[key], o)
@@ -56,6 +67,7 @@ func rankPartialScores(s *snap.Snapshot, minTargets int) {
 		for label, w := range p.Windows {
 			if !w.Held() {
 				add("window|"+p.Kind+"|"+label, w.SuccessOverall)
+				owners[w.SuccessOverall] = fillOwner{p, label}
 			}
 		}
 		if p.Window("30d").Held() {
@@ -65,55 +77,90 @@ func rankPartialScores(s *snap.Snapshot, minTargets int) {
 			add("day|"+p.Kind+"|"+d.Start, d.SuccessOverall)
 		}
 	}
-	for _, g := range groups {
-		rankPartialGroup(g, minTargets)
+	for key, g := range groups {
+		need, window := partialNeed(g, minTargets), strings.HasPrefix(key, "window|")
+		if window {
+			fillPartial(g, owners, need)
+		}
+		rankPartialGroup(g, need, window)
 	}
 }
 
-// rankPartialGroup applies the partial rule to one group's scored overalls. A
-// score needs minTargets targets, or the most any of the group has when
-// fewer: a target no network was tried on (a kind without it, or a day it
-// was left out for all) makes no score partial.
-func rankPartialGroup(g []*snap.SuccessOverall, minTargets int) {
+// partialNeed is the targets a full score of group g needs: minTargets, or
+// the most any of the group has when fewer (a target no network was tried
+// on, a kind without it or a day it was left out for all, makes no score
+// partial).
+func partialNeed(g []*snap.SuccessOverall, minTargets int) int {
 	need := 0
 	for _, o := range g {
 		need = max(need, len(o.Targets))
 	}
-	need = min(need, minTargets)
-	var full, partial []*snap.SuccessOverall
+	return min(need, minTargets)
+}
+
+// rankPartialGroup applies the partial rule to one group's scored overalls,
+// need the targets a full one has. A filled overall (PARTIAL-FILL-1) is
+// ranked with the full ones by its score but never sets the best; with
+// residualLast (a window group) a partial one ranks last, every partial one
+// on the place after the ranked ones and counted in rankedOf, else it has no
+// rank. A group without a partial or filled overall is left as it is.
+func rankPartialGroup(g []*snap.SuccessOverall, need int, residualLast bool) {
+	var full, filled, partial []*snap.SuccessOverall
 	for _, o := range g {
-		if len(o.Targets) < need {
+		switch {
+		case len(o.Targets) < need:
 			partial = append(partial, o)
-		} else {
+		case len(o.Filled) > 0:
+			filled = append(filled, o)
+		default:
 			full = append(full, o)
 		}
 	}
-	if len(partial) == 0 {
+	if len(partial)+len(filled) == 0 {
 		return
 	}
-	top := Num(bestShownScore) // the best full score; 10 (no offset) without one
+	offset := shiftFull(full)
+	for _, o := range slices.Concat(filled, partial) {
+		moveScore(o, Num(math.Min(bestShownScore, o.Score.F()+offset)))
+	}
+	ranked := slices.Concat(full, filled)
+	values := make([]float64, len(ranked))
+	for i, o := range ranked {
+		values[i] = o.Score.F()
+	}
+	of := Num(len(ranked))
+	if residualLast {
+		of = Num(len(g))
+	}
+	for i, rank := range averageRanks(values) {
+		ranked[i].Rank, ranked[i].RankedOf = Num(rank), of
+	}
+	for _, o := range partial {
+		o.Rank, o.RankedOf, o.Status = nan, nan, scorePartial
+		if residualLast {
+			o.Rank, o.RankedOf = Num(len(ranked)+1), of
+		}
+	}
+}
+
+// shiftFull shifts the full scores so the best of them reads exactly 10
+// (10 and no offset without one), and returns that offset.
+func shiftFull(full []*snap.SuccessOverall) float64 {
+	top := Num(bestShownScore)
 	for i, o := range full {
 		if i == 0 || o.Score > top {
 			top = o.Score
 		}
 	}
 	offset := bestShownScore - top.F()
-	values := make([]float64, len(full))
-	for i, o := range full {
+	for _, o := range full {
 		if o.Score == top {
 			moveScore(o, bestShownScore) // exactly 10, never 9.999… from the addition
 		} else {
 			moveScore(o, o.Score+Num(offset))
 		}
-		values[i] = o.Score.F()
 	}
-	for i, rank := range averageRanks(values) {
-		full[i].Rank, full[i].RankedOf = Num(rank), Num(len(full))
-	}
-	for _, o := range partial {
-		moveScore(o, Num(math.Min(bestShownScore, o.Score.F()+offset)))
-		o.Rank, o.RankedOf, o.Status = nan, nan, scorePartial
-	}
+	return offset
 }
 
 // moveScore sets o's score to v and moves its previous score as far, so its

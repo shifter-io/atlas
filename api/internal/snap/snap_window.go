@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/shifter-io/atlas/api/internal/jsnum"
+	"github.com/shifter-io/atlas/api/internal/model"
 )
 
 type Component struct {
@@ -427,6 +428,9 @@ type SuccessOverall struct {
 	Targets       map[string]Num `json:"targets"`
 	Weights       map[string]Num `json:"weights"`
 	PreviousScore Num            `json:"previous_score"`
+	// Filled is the card targets the API filled from a longer range
+	// (PARTIAL-FILL-1, build.fillPartial); never in the calculation's payload.
+	Filled []model.FilledTarget `json:"-"`
 }
 
 // UnmarshalJSON also reads targets as a list of target ids (browser_overall's

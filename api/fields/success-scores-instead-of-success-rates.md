@@ -115,7 +115,11 @@ before it and count there too: a sum over `days[]` counts such a test twice.
   by default) and than another network of its kind that day has `status` `partial`, `rank` and `rankedOf` null, and sets
   no best: the kind's full days that day are shifted and ranked without it
   ("A partial score" above), so the last day and the 24h `successScore`
-  agree.
+  agree. A day is never filled from a longer range, unlike a range's score
+  ("A filled score", PARTIAL-FILL-1): a day our browser runs did not cover
+  stays partial, since a filled series would show days that were not
+  measured. So the last day can stay partial while the 24h `successScore`
+  is filled and ranked.
 - *Null*: the all-networks answer's days (`not_applicable`), and a day the
   snapshot has no score for (a build from before #916).
 

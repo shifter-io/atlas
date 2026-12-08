@@ -13,7 +13,7 @@ func init() {
 			scoreNoRankedTargets, "None of its targets is ranked.",
 			scorePartialTargets, "Scored and ranked on the targets with tries: at least one card target had none in the window.",
 			scoreHeld, "Scored in a held range (not measured now): the held copy's score, shown, not ranked among the measured networks.",
-			scorePartial, "Scored on fewer card targets than a ranked score needs (8 by default) and than another network of its kind: shown, not ranked, and not the best its kind's scores are shifted to.",
+			scorePartial, "Scored on fewer card targets than a ranked score needs (8 by default) and than another network of its kind, after a range's missing targets were filled from its longer ranges: shown and not the best its kind's scores are shifted to; a range's ranks last, a day's is not ranked.",
 			atlasNotScored, "An Atlas Score trend point: the build of that hour or day published no Atlas Score for the network.",
 			atlasNoHistory, "An Atlas Score trend point: no published build's score is stored for that hour or day (before the history began).",
 			atlasEarlierRule, "An Atlas Score trend point scored under an earlier methodology: shown where the current one has no score for that hour or day.")})
