@@ -120,10 +120,10 @@ func TestNoPartialScoreChangesNothing(t *testing.T) {
 	rankPartialScores(nil, DefaultScoreMinTargets)
 }
 
-// In the build's order, after the held ranks are unmixed (FREEZE-HELD-2): a
-// held network stays unranked with its stored score and status held
-// (API-HELD-STATUS-1), a partial one is not
-// ranked again, and the full ones are ranked among themselves.
+// In the build's order, the held ranks placed after the partial rule
+// (HELD-RANK-1): a partial score is not ranked again, the full ones are
+// shifted among themselves, and the frozen one, at its kept score and
+// stored rank 2, ranks among them with its kept status.
 func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 	t.Parallel()
 	held := partialNetwork(8, 9.5, 2, nan)
@@ -131,13 +131,13 @@ func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 	w.Standing = &snap.WindowStanding{Status: snap.StandingFrozen}
 	held.Windows["24h"] = w
 	s := &snap.Snapshot{Products: []snap.Product{held, partialNetwork(2, 10, 1, nan), partialNetwork(8, 9, 3, nan), partialNetwork(8, 8, 4, nan)}}
-	unmixHeldRanks(s)
 	rankPartialScores(s, DefaultScoreMinTargets)
+	rankHeld(s)
 	type want struct {
 		score, rank, of Num
 		status          string
 	}
-	wants := []want{{9.5, nan, nan, scoreHeld}, {10, nan, nan, scorePartial}, {10, 1, 2, scoreRanked}, {9, 2, 2, scoreRanked}}
+	wants := []want{{9.5, 2, 3, scoreRanked}, {10, nan, nan, scorePartial}, {10, 1, 3, scoreRanked}, {9, 3, 3, scoreRanked}}
 	for i, p := range s.Products {
 		o, w := p.Windows["24h"].SuccessOverall, wants[i]
 		if o.Score != w.score || o.Status != w.status || fmt.Sprint(o.Rank, o.RankedOf) != fmt.Sprint(w.rank, w.of) {

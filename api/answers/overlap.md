@@ -145,9 +145,10 @@ It keeps its place in `exclusiveScore`: its pool and overlap are the current win
 (`measurementState.currentFields` names `pool` and `overlap`), so they rank among the
 current ones like any other network's. Taking it out of the ranking would change every
 measured network's `exclusiveScore` (the leader is its pool when it has the largest) and
-`rank`/`rankedOf`. The ranks of its held values (its Atlas Score, Success x/10 and the
-rest) are null instead (`FIELDS.md` "Ranks of a held range", FREEZE-HELD-2), so its
-`successScore.rank` here is null with the reason `held`. `/v1/home`
+`rank`/`rankedOf`. Its held values (its Atlas Score, Success x/10 and the rest) rank at
+its last good rank among the measured networks' current values (`FIELDS.md` "Ranks of a
+held range", HELD-RANK-1), so its `successScore.rank` here is a number, never null for
+being held. `/v1/home`
 `insights.exclusivity[]` rows carry the same `measurementState`.
 
 ## Size

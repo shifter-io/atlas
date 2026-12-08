@@ -92,21 +92,26 @@ func TestMoversCompareTheRankOfTheRangesOldestKeptBuild(t *testing.T) {
 	}
 }
 
-// FREEZE-HELD-2: the rank history says which network was held in each
-// build, with its kind, so the movers leave out the place a held network
-// took. acme was held 3 days ago, frozen above shifter (1st and 2nd); among
-// the measured networks shifter was 1st then and is 1st now: no move.
+// HELD-RANK-1: the rank history reads each network's score, kind and
+// whether it was held, and the movers place a build's ranks again by the
+// held rule. Three days ago acme was frozen at a stored rank of 3, one past
+// the last place (the calculation keeps a frozen rank at its floor); placed
+// again it was 2nd, as it is now: no move, and shifter none either.
 func TestTheRankHistoryMarksAHeldNetwork(t *testing.T) {
 	t.Parallel()
 	db, _ := networkLists(t)
 	now := time.Date(2026, 11, 17, 3, 5, 0, 0, time.UTC)
 	var doc map[string]any
-	if err := json.Unmarshal(rankedHead(t, now.Add(-3*24*time.Hour), 2, 1), &doc); err != nil {
+	if err := json.Unmarshal(rankedHead(t, now.Add(-3*24*time.Hour), 1, 3), &doc); err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range doc["networks"].([]any) {
-		if n := raw.(map[string]any); n["provider"] == "acme" {
-			n["windows"].(map[string]any)["30d"].(map[string]any)["standing"] = map[string]any{"status": "frozen"}
+		n := raw.(map[string]any)
+		w := n["windows"].(map[string]any)["30d"].(map[string]any)
+		w["scores"].(map[string]any)["balanced"].(map[string]any)["score"] = 90.0
+		if n["provider"] == "acme" {
+			w["standing"] = map[string]any{"status": "frozen"}
+			w["scores"].(map[string]any)["balanced"].(map[string]any)["score"] = 80.0
 		}
 	}
 	held, err := json.Marshal(doc)
@@ -118,18 +123,16 @@ func TestTheRankHistoryMarksAHeldNetwork(t *testing.T) {
 	in := load(t, db)
 	var got []string
 	for _, r := range in.Ranks {
-		got = append(got, r.Network+" "+r.Kind+" "+strconv.FormatBool(r.Held))
+		got = append(got, r.Network+" "+r.Kind+" "+strconv.FormatBool(r.Held)+" "+strconv.FormatFloat(r.Score, 'f', -1, 64))
 	}
-	if want := []string{"acme:residential:network residential true", "shifter:residential:network residential false"}; !slices.Equal(got, want) {
+	if want := []string{"acme:residential:network residential true 80", "shifter:residential:network residential false 90"}; !slices.Equal(got, want) {
 		t.Fatalf("ranks %v, want %v", got, want)
 	}
 	res, err := build.Build(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range res.Pages.Changelog["7d"].Movers {
-		if m.Slug == "shifter" {
-			t.Errorf("shifter kept its place among the measured networks: %+v", m)
-		}
+	if m := res.Pages.Changelog["7d"].Movers; len(m) != 0 {
+		t.Errorf("acme and shifter kept their places: movers %+v", m)
 	}
 }

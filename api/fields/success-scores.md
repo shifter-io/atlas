@@ -46,10 +46,11 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   `partial_targets` (the missing targets are the card targets not in
   `targets`). `rank` and `rankedOf` place the score among the networks of the
   kind with one (ties share the average place); `status` is `ranked`,
-  `partial_targets` (ranked too), `partial` (below), `held` (a held range's
-  score, not ranked: "Ranks of a held range"), or `no_ranked_targets`
+  `partial_targets` (ranked too), `partial` (below), or `no_ranked_targets`
   (null `score`, `rank`, `rankedOf`) without a try on any card target in the
-  range. `targetsScored` is how many card targets back the score (the size of
+  range. A held range's score keeps its own status and ranks among the
+  measured ones ("Ranks of a held range"; the `held` status is no longer
+  served). `targetsScored` is how many card targets back the score (the size of
   `targets`; also on `challengeScore`, its targets). Display
   only: the Index Score's reliability reads each target's time-slot success
   rate, never this. Six of the eight targets are browser targets (75% of the

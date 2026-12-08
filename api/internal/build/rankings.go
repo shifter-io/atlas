@@ -178,10 +178,12 @@ func rankingAnswer(base RankingsAnswer, srcs []rankingSource, rangeID string) *R
 		row.SuccessScoreSpark = thinScores(scores[src.p.Slug], TrendPoints)
 		ans.Networks = append(ans.Networks, row)
 	}
-	sort.SliceStable(ans.Networks, func(i, j int) bool { return rankingLess(ans.Networks[i], ans.Networks[j]) })
+	byRank := rankOrdered(ans.Networks)
+	sort.SliceStable(ans.Networks, func(i, j int) bool { return rankingLess(ans.Networks[i], ans.Networks[j], byRank) })
 	for i := range ans.Networks {
 		ans.Networks[i].Position = i + 1
 	}
+	placeHeldValueRanks(ans.Networks)
 	rankAllTargets(ans.Networks)
 	ans.Fleet = rankingFleet(ans.Networks)
 	ans.Cost = RankingsCost{AllTargets: costSummary(ans.Networks, func(r RankingRow) Num { return r.CostPer1kAllTargets })}
@@ -218,22 +220,21 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 	row.MeasurementState = measurement(src.sp, rangeID)
 	atlas := productAtlasSpark(src.sp, rangeID)
 	row.AtlasScoreSpark, row.AtlasScoreSparkT = atlas.ScoreSeries, atlas.Times
-	if row.MeasurementState.held() { // a held network has no rank (held_ranks.go)
-		row.Standing.Rank = nan
-	} else {
-		row.ValueRankAllTargets, row.valueRanked = publishedValueRank(src.sp, rangeID)
-	}
+	row.ValueRankAllTargets, row.valueRanked = publishedValueRank(src.sp, rangeID)
 	for _, pt := range downsample(s.Success, TrendPoints) {
 		row.Trend, row.TrendT = append(row.Trend, pt.V), append(row.TrendT, pt.T)
 	}
 	return row
 }
 
-// rankingLess orders by score (highest first, unscored last), then name; a
-// held network after every measured one (FREEZE-HELD-2).
-func rankingLess(a, b RankingRow) bool {
-	if ah, bh := a.MeasurementState.held(), b.MeasurementState.held(); ah != bh {
-		return bh
+// rankingLess orders by score (highest first, unscored last), then name;
+// byRank (rankOrdered) by rank first, unranked last.
+func rankingLess(a, b RankingRow, byRank bool) bool {
+	if byRank && a.Rank.OK() != b.Rank.OK() {
+		return a.Rank.OK()
+	}
+	if byRank && a.Rank.OK() && a.Rank != b.Rank {
+		return a.Rank < b.Rank
 	}
 	if a.Score.OK() != b.Score.OK() {
 		return a.Score.OK()
@@ -242,4 +243,18 @@ func rankingLess(a, b RankingRow) bool {
 		return a.Score > b.Score
 	}
 	return a.Name < b.Name
+}
+
+// rankOrdered is whether rows (one ranking) are listed by rank: one kind's
+// rows with a held network (HELD-RANK-1), which is listed at its rank, not
+// where its kept score would put it.
+func rankOrdered(rows []RankingRow) bool {
+	held := false
+	for _, r := range rows {
+		if r.Kind != rows[0].Kind {
+			return false
+		}
+		held = held || r.MeasurementState.held()
+	}
+	return held
 }

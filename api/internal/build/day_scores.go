@@ -45,7 +45,7 @@ func (a *NetworkAnswer) setRangeScores(sp *snap.Product) {
 		atlas := atlasScoreSpark(sp.Window(r.ID))
 		a.Ranges[r.ID].AtlasScoreSpark = &atlas
 	}
-	a.setDayScores(sp.Days, sp.Window("30d").Period.End)
+	a.setDayScores(sp.Days, sp.Window("30d").Period.End, sp.Window("30d").Held())
 }
 
 // filedDay is a calculation day's score and the window it covers.
@@ -57,14 +57,19 @@ type filedDay struct {
 // setDayScores sets days[].successScore from the network's days
 // (DAY-SCORE-1), each filed under the UTC date that holds most of its window
 // (dayScoreWindow; periodEnd is the 30d window's end, a held one's own); a
-// date with no such day, or whose day has no score, keeps none.
-func (a *NetworkAnswer) setDayScores(days []snap.Day, periodEnd string) {
+// date with no such day, or whose day has no score, keeps none, but the stop
+// date of a held 30d window (held: heldStopDay).
+func (a *NetworkAnswer) setDayScores(days []snap.Day, periodEnd string, held bool) {
 	byDay := make(map[string]filedDay, len(days))
+	last := ""
 	for _, d := range days {
 		date, window, ok := dayScoreWindow(d.Start, periodEnd)
 		if ok && d.SuccessOverall != nil {
-			byDay[date] = filedDay{d.SuccessOverall, window}
+			byDay[date], last = filedDay{d.SuccessOverall, window}, max(last, date)
 		}
+	}
+	if held {
+		heldStopDay(byDay, last, periodEnd)
 	}
 	for i := range a.Days {
 		f, ok := byDay[a.Days[i].Day]
@@ -79,6 +84,23 @@ func (a *NetworkAnswer) setDayScores(days []snap.Day, periodEnd string) {
 		sort.Strings(targets)
 		a.Days[i].SuccessScore = &DayScore{MetricScore: model.MetricScore{Score: o.Score, Rank: o.Rank, RankedOf: o.RankedOf, Status: o.Status},
 			Basis: DayScoreBasis, Targets: targets, TargetsScored: len(targets), ScoreWindow: f.window}
+	}
+}
+
+// heldStopDay files a held 30d window's last day (last: its date) under the
+// stop date too, the UTC date of the window's end (periodEnd, valuesAsOf),
+// when no day is filed there (HELD-RANK-1). A day is filed under the date
+// holding most of it, so a window that ends before noon files none under
+// its end date. A measured window's next build scores that date; a held
+// one's never would, and its chart would end on a null. The stop date shows
+// the held copy's last day, its window, score and rank as stored.
+func heldStopDay(byDay map[string]filedDay, last, periodEnd string) {
+	end, ok := snap.ParseTime(periodEnd)
+	if !ok || last == "" {
+		return
+	}
+	if stop := end.UTC().Format(time.DateOnly); stop > last {
+		byDay[stop] = byDay[last]
 	}
 }
 

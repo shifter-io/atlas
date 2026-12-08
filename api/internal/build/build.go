@@ -278,9 +278,9 @@ func newBuilder(in *store.Inputs) (*builder, error) {
 			return nil, fmt.Errorf("published snapshot %d: %w", in.Snapshot.BuildID, err)
 		}
 		shiftSuccessScores(s)
-		unmixHeldRanks(s)
-		rankPartialScores(s, ScoreMinTargets) // after: unmixHeldRanks would rank a partial score again
-		setRankedPeers(s)                     // after the ranks are final
+		rankPartialScores(s, ScoreMinTargets)
+		rankHeld(s)       // after: a partial score stays unranked
+		setRankedPeers(s) // after the ranks are final
 	}
 	ds := &model.Dataset{SchemaVersion: DatasetSchemaVersion, Seed: nan, WindowHours: 24}
 	ds.GeneratedAt = JSISO(in.ReadAt)
