@@ -467,7 +467,8 @@ async def _finish(hour: CampaignHour, cells: list[Cell], known: set) -> None:
 
 async def _login_triggers(hour: CampaignHour, cells: list[Cell]) -> None:
     """PROXY-AUTH-PAUSE-1: a network whose daily tests here were mostly refused at login (or for
-    payment, PAUSE-402-1) raises the trigger that pauses it (orchestrator.login_pause)."""
+    payment, PAUSE-402-1) raises a trigger: a person is asked whether to pause it
+    (orchestrator.login_pause, PAUSE-ASK-1)."""
     from ..orchestrator.login_pause import COUNTS, daily_refused
 
     totals: dict[str, tuple[dict, dict]] = {}

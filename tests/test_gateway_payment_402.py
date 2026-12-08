@@ -118,7 +118,7 @@ async def test_gateway_402_pulses_pause_the_network_as_payment_required(database
     assert (data["payment"], data["refused"], data["requests"]) == (200, 200, 200)
     assert message == (
         "alpha: payment required. The gateway refuses our account for payment (HTTP 402 on 200 "
-        "of 200 requests since 12:00 UTC). Trigger: pulse window 2026-10-05 12:00 UTC (DE, GB "
+        "of 200 requests since 12:00 UTC). Trigger: pulse window 2026-10-05 12:00 UTC (fra1, lon1 "
         "refused). NOT paused. To pause: atlas daily pause-network alpha. To keep it running: "
         "atlas daily keep-network alpha."
     )

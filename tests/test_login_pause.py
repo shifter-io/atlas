@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from orchestrator_browser_cases import settings_file, settings_text
 from orchestrator_cases import prepare, query, set_setting
+from psycopg.types.json import Jsonb
 from pulse_cases import evaluated, products
 from test_proxy_login import REGIONS, pulse_run
 from test_storage import measurement
@@ -136,12 +137,12 @@ async def test_407_in_two_regions_asks_and_pauses_nothing(database, db, tmp_path
     (trigger,) = data["triggers"]
     assert (trigger["kind"], trigger["regions"], trigger["since"]) == (
         "pulse",
-        ["DE", "GB"],
+        ["fra1", "lon1"],
         "2026-10-05T12:00:00+00:00",
     )
     assert message == (
         "alpha: 200 of 200 requests refused at login (HTTP 401, 403 or 407, or Chrome auth "
-        "errors) since 12:00 UTC. Trigger: pulse window 2026-10-05 12:00 UTC (DE, GB refused). "
+        "errors) since 12:00 UTC. Trigger: pulse window 2026-10-05 12:00 UTC (fra1, lon1 refused). "
         "NOT paused. To pause: atlas daily pause-network alpha. To keep it running: atlas daily "
         "keep-network alpha."
     )
@@ -277,6 +278,23 @@ async def test_a_person_pauses_the_three_parts_and_answers_the_ask(database, db,
     await refused_pulses(tmp_path, database, db, k=12)
     assert await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1)) == NOTHING
     assert len(query(database, ASKS)) == 1 and query(database, TRIGGERS) == [(True,), (True,)]
+
+
+async def test_an_ask_raised_while_a_person_paused_is_answered_by_the_next_tick(
+    database, db, tmp_path
+):
+    """A person's pause between the tick's read and its ask leaves an open ask on a paused
+    network: the next tick acknowledges it with the triggers, so it stops paging."""
+    places, alpha, _ = await asked(database, db, tmp_path)
+    with connect(database) as conn:
+        conn.execute(
+            "INSERT INTO alerts(kind,severity,message,data) "
+            "VALUES ('network_paused','major','m',%s)",
+            (Jsonb({"product_id": alpha, "network": "alpha", "since": NOW.isoformat()}),),
+        )
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING
+    assert [row[0] for row in query(database, ASKS)] == [True]
+    assert query(database, TRIGGERS) == [(True,)]
 
 
 async def test_a_pause_without_an_ask_starts_now_and_never_posts_twice(database, db, tmp_path):

@@ -152,7 +152,8 @@ def _triggers(rows: list[dict]) -> dict[int, list[dict]]:
 
 async def login_pause(db: Database, root: Path, now: datetime | None = None) -> dict[str, Any]:
     """Ask about every network with a trigger that is not paused (module docstring); never
-    pauses, and changes nothing under the manager root `root`. Returns what it did."""
+    pauses, and changes nothing under the manager root `root` (kept for the job's call and the
+    ask's login test). Returns what it did."""
     now = now or datetime.now(UTC)
     params = {"after": now - BROWSER_WINDOW, "decided": [RESUMED, KEPT]}
     async with db.connection() as conn:
@@ -164,8 +165,8 @@ async def login_pause(db: Database, root: Path, now: datetime | None = None) -> 
     done: dict[str, Any] = {"asked": [], "updated": []}
     for product, triggers in found.items():
         async with db.transaction() as conn:
-            if product in paused:  # the pause stands for its triggers
-                await conn.execute(CLEAR_SQL, ([TRIGGER], str(product)))
+            if product in paused:  # the pause stands for its triggers (and a racing ask)
+                await conn.execute(CLEAR_SQL, ([TRIGGER, ASK], str(product)))
                 continue
             outcome = await _ask(conn, product, triggers, asks.get(product), now)
         if outcome:
@@ -245,7 +246,7 @@ def _name(trigger: dict) -> str:
 async def daily_refused(db: Database, network: dict, counts: dict, since) -> None:
     """The daily import's trigger: a network's daily test of the hour `since` was mostly refused
     at login or for payment (`network`: its manifest's provider and product; `counts`: its
-    refused, requests and payment, COUNTS). Minor: the pause posts."""
+    refused, requests and payment, COUNTS). Minor: the ask posts (login_pause)."""
     async with db.transaction() as conn:
         row = await (
             await conn.execute(
