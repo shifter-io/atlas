@@ -23,6 +23,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from .. import netpause
+from .ask_login import moment
 from .login_pause import (
     ASK,
     CLEAR_SQL,
@@ -37,7 +38,7 @@ from .login_pause import (
 )
 
 PERSON_REASON = "paused by a person"
-PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
+PRODUCTS_SQL = "SELECT product_id,name FROM products WHERE provider=%s ORDER BY product_id"
 # The network's ask: its open one, else one acknowledged by hand since its latest decision,
 # while it is not paused.
 ASK_SQL = (
@@ -61,17 +62,16 @@ def pause_network(
     conn: psycopg.Connection, places: netpause.Places, network: str, reason=None, now=None
 ) -> dict[str, Any]:
     """`atlas daily pause-network`: the network's three parts paused (module docstring);
-    `network` is its pulse fleet name, `reason` the person's words, if any."""
+    `network` is the name its ask prints (netpause.fleet_network), `reason` the person's
+    words, if any."""
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
-    found = netpause.entry(places, network)
-    provider, name = found.get("provider", network), found["product"]
-    row = conn.execute(PRODUCT_SQL, (provider, name)).fetchone()
-    if row is None:
-        raise netpause.PauseError(f"{network}: its product is not in the database")
-    product, browser = row[0], f"{provider}/{name}"
-    held, problems = netpause.pause(places, network, browser, now)
+    fleet, product, provider, name = netpause.fleet_network(conn, places, network)
+    if product is None:
+        raise netpause.PauseError(f"{provider}: its product {name} is not in the database")
+    browser = f"{provider}/{name}"
+    held, problems = netpause.pause(places, fleet, browser, now)
     done = {"network": network, "paused": held, "posted": False}
     done |= {"problems": problems} if problems else {}
     if not held:
@@ -86,8 +86,8 @@ def pause_network(
         data |= {"paused": held, "problems": problems}
         message = (
             f"{provider}: {why}. Its tests are paused and its open outages end, not measured, at "
-            f"{since:%H:%M} UTC. Resume after a passing login test: atlas daily resume-network "
-            f"{provider}."
+            f"{moment(since, now)}. Resume after a passing login test: atlas daily "
+            f"resume-network {provider}{netpause.product_option(places, provider, name)}."
         )
         key = f"{KIND}:{product}:{now:%Y%m%dT%H%M%S}"
         conn.execute(PAUSED_SQL, (KIND, message, Jsonb(data), key))
@@ -98,9 +98,11 @@ def pause_network(
 
 def keep_network(conn: psycopg.Connection, network: str, now=None) -> dict[str, Any]:
     """`atlas daily keep-network`: the network's open ask answered "keep it running" (module
-    docstring); `network` is the name its ask gives. Nothing is posted without an open ask."""
+    docstring); `network` is the name its ask gives, "<network>/<product>" with `--product`. It
+    moves no file, so it needs no pulse fleet entry. Nothing is posted without an open ask."""
     now = now or datetime.now(UTC)
-    asked = _open_ask(conn, "network", network)
+    network, _, name = network.partition("/")
+    asked = _named_ask(conn, network, name)
     if asked is None:
         return {"network": network, "kept": False}
     product = asked["product_id"]
@@ -108,11 +110,23 @@ def keep_network(conn: psycopg.Connection, network: str, now=None) -> dict[str, 
     since = datetime.fromisoformat(asked["since"])
     message = (
         f"{network}: kept running by a person ({asked['refused']} of {asked['requests']} "
-        f"requests refused since {since:%H:%M} UTC). Only a refusal after now asks again."
+        f"requests refused since {moment(since, now)}). Only a refusal after now asks again."
     )
     data = {"product_id": product, "network": network, "since": asked["since"], "by": PERSON}
     conn.execute(RESUMED_SQL, (KEPT, message, Jsonb(data), f"{KEPT}:{product}:{now:%Y%m%dT%H%M%S}"))
     return {"network": network, "kept": True, "since": asked["since"]}
+
+
+def _named_ask(conn: psycopg.Connection, network: str, product: str) -> dict | None:
+    """The data of the ask of the network named `network` (its provider), of its `product` when
+    given; asks open for several of its products need the product (a PauseError names them)."""
+    rows = conn.execute(PRODUCTS_SQL, (network,)).fetchall()
+    found = [(name, _open_ask(conn, "product_id", str(id_))) for id_, name in rows]
+    found = [(name, data) for name, data in found if data and product in ("", name)]
+    if len(found) > 1:
+        named = ", ".join(name for name, _ in found)
+        raise netpause.PauseError(f"{network}: asks open for products {named}: add --product")
+    return found[0][1] if found else None
 
 
 def _open_ask(conn: psycopg.Connection, field: str, value: str) -> dict | None:

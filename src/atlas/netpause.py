@@ -34,6 +34,7 @@ from .errors import UserError
 from .onboarding.files import atomic_json, private_dir, read_json
 
 QUIET = range(54, 59)  # the daily hour reads its formulas at HH:56, the pulse hour at HH:57
+PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
 PAUSED = "paused"  # a paused network's browser entry: "<network>/paused"
 LOGIN_TARGET = "generic_https"
 LOGIN_REQUESTS = 5
@@ -155,14 +156,77 @@ def _browser(path: Path | None, old: str, new: str, copies: Path) -> bool:
     return f'"{new}"' in text
 
 
+def _entries(places: Places) -> dict:
+    """Every pulse fleet entry by its key, the paused ones (paused-networks.json) first."""
+    held = read_json(places.held) if places.held.exists() else {}
+    fleet = read_json(places.fleet).get("networks", {}) if places.fleet.exists() else {}
+    return fleet | held
+
+
 def entry(places: Places, network: str) -> dict:
-    """The network's pulse fleet entry, paused or not: its product, provider config, credentials."""
-    for path, key in ((places.held, None), (places.fleet, "networks")):
-        found = read_json(path) if path.exists() else {}
-        found = found.get(key, {}) if key else found
-        if network in found:
-            return found[network]
+    """The network's pulse fleet entry (`network`: its fleet key), paused or not: its product,
+    provider config, credentials."""
+    found = _entries(places)
+    if network in found:
+        return found[network]
     raise PauseError(f"{network}: no pulse fleet entry, so no login to test")
+
+
+def fleet_products(places: Places, provider: str) -> dict[str, list[str]]:
+    """{product: its fleet keys} of the entries whose provider (default: the key) is `provider`."""
+    found: dict[str, list[str]] = {}
+    for key, value in sorted(_entries(places).items()):
+        if value.get("provider", key) == provider:
+            found.setdefault(value.get("product"), []).append(key)
+    return found
+
+
+def fleet_product(places: Places, provider: str, product: str | None = None) -> tuple[str, str]:
+    """ASK-EVIDENCE-2: (fleet key, product) of the network its ask names `provider`: the one
+    entry with that provider and `product` (the provider's only one when None). A key may differ
+    from its entry's provider (pulse_fleet.load_config). None or several is a PauseError."""
+    offered = fleet_products(places, provider)
+    if product is None and len(offered) == 1:
+        product = next(iter(offered))
+    if len(offered.get(product, ())) == 1:
+        return offered[product][0], product
+    raise PauseError(_refusal(places, provider, product, offered))
+
+
+def _refusal(places: Places, provider: str, product: str | None, offered: dict) -> str:
+    if product in offered:
+        return (
+            f"{provider}: several pulse fleet entries for {product} ({', '.join(offered[product])})"
+        )
+    if product is None and offered:
+        return f"{provider}: products {', '.join(offered)} in the pulse fleet: add --product <name>"
+    named = _entries(places).get(provider, {}).get("provider", provider)
+    if named != provider:  # its fleet key typed instead of the name the ask prints
+        return f"{provider}: a pulse fleet key, not the network's name: use {named}"
+    listed = f" (its products: {', '.join(offered)})" if offered else ""
+    return f"{provider}: no pulse fleet entry" + (f" for {product}{listed}" if product else "")
+
+
+def fleet_network(conn, places: Places, network: str) -> tuple:
+    """ASK-EVIDENCE-2: (fleet key, product_id, provider, product) of the network the ask names
+    `network`: its products.provider, "<provider>/<product>" with `--product`
+    (fleet_product; product_id None without a products row). A PauseError when none or
+    several match, so nothing moves."""
+    provider, _, product = network.partition("/")
+    key, product = fleet_product(places, provider, product or None)
+    row = conn.execute(PRODUCT_SQL, (provider, product)).fetchone()
+    return key, row[0] if row else None, provider, product
+
+
+def product_option(places: Places, provider: str, product: str) -> str:
+    """The commands' " --product <product>" unless `product` is the provider's only product in
+    the pulse fleet: without it a command would take that one, maybe another product than the
+    ask's (also when the fleet cannot be read)."""
+    try:
+        alone = set(fleet_products(places, provider)) == {product}
+    except (OSError, ValueError):
+        alone = False
+    return "" if alone else f" --product {product}"
 
 
 def login_test(places: Places, network: str) -> dict:

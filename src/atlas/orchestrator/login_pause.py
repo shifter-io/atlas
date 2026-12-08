@@ -72,18 +72,18 @@ BROWSER_WINDOW = timedelta(hours=1)
 SHOWN = 3  # the latest triggers an ask's message names
 ASK_MESSAGE = (
     "{network}: {refused} of {requests} requests refused at login (HTTP 401, 403 or 407, or "
-    "Chrome auth errors) since {since:%H:%M} UTC. Trigger: {named}.{tested} {state}. {commands}"
+    "Chrome auth errors) since {since}. Trigger: {named}.{tested} {state}. {commands}"
 )
 PAYMENT_ASK = (
     "{network}: payment required. The gateway refuses our account for payment (HTTP 402 on "
-    "{payment} of {requests} requests since {since:%H:%M} UTC). Trigger: {named}.{tested} "
+    "{payment} of {requests} requests since {since}). Trigger: {named}.{tested} "
     "{state}. {commands}"
 )
 STILL = "NOT paused, still awaiting a decision"  # an ask acknowledged by hand, reopened
 SEEN_FOR = timedelta(hours=1)  # a hand acknowledgment holds an ask this long
 COMMANDS = (
-    "To pause: atlas daily pause-network {network}. To keep it running: atlas daily "
-    "keep-network {network}."
+    "To pause: atlas daily pause-network {network}{choice}. To keep it running: atlas daily "
+    "keep-network {network}{choice}."
 )
 _PAUSED = f"SELECT data FROM alerts WHERE kind='{KIND}' AND acknowledged_at IS NULL"
 ASKS_SQL = f"SELECT alert_id,data FROM alerts WHERE kind='{ASK}' AND acknowledged_at IS NULL"
@@ -92,7 +92,7 @@ REOPENED_SQL = (
     "UPDATE alerts SET message=%s,data=%s,acknowledged_at=NULL,first_at=now(),last_at=now(),"
     "occurrences=occurrences+1 WHERE alert_id=%s"
 )
-NAMES_SQL = "SELECT product_id,provider FROM products WHERE product_id=ANY(%s)"
+NAMES_SQL = "SELECT product_id,provider,name FROM products WHERE product_id=ANY(%s)"
 # The network's latest decision: a trigger counts only for refusals after it (the runs of the
 # hour of a decision go on, and their imports or windows can still raise one after it).
 DECIDED = (
@@ -181,7 +181,7 @@ class _Tick:
     paused: set[int]  # networks with an open pause
     asks: dict[int, dict]  # open asks
     seen: dict[int, dict]  # asks acknowledged by hand since the network's latest decision
-    names: dict[int, str]
+    names: dict[int, tuple[str, str]]  # product_id: (provider, product name)
 
 
 async def login_pause(db: Database, root: Path, now: datetime | None = None) -> dict[str, Any]:
@@ -199,12 +199,13 @@ async def login_pause(db: Database, root: Path, now: datetime | None = None) -> 
         rows = await (await conn.execute(SEEN_SQL, params)).fetchall()
         seen = {row["data"]["product_id"]: row for row in rows}
         rows = await (await conn.execute(NAMES_SQL, (list(found),))).fetchall()
-    tick = _Tick(db, root, now, paused, asks, seen, {r["product_id"]: r["provider"] for r in rows})
+    names = {row["product_id"]: (row["provider"], row["name"]) for row in rows}
+    tick = _Tick(db, root, now, paused, asks, seen, names)
     done: dict[str, Any] = {"asked": [], "updated": [], "reopened": []}
     for product, triggers in found.items():
         outcome = await _network(tick, product, triggers)
         if outcome:
-            done[outcome].append(tick.names[product])
+            done[outcome].append(tick.names[product][0])
     async with db.transaction() as conn:
         done["outages_ended"] = await end_outages(conn)
     return done
@@ -222,11 +223,15 @@ async def _network(tick: _Tick, product: int, triggers: list[dict]) -> str | Non
         prior, mode = tick.seen[product], "reopen"
         if tick.now - prior["acknowledged_at"] < SEEN_FOR:
             return None  # seen by a person within the hour: no page yet
-    if prior is None:  # a new ask: its login test first, outside any transaction
-        login = await ask_login.login_test(tick.root, tick.names[product], tick.now)
-        prior, mode = {"data": {"login": login}}, "new"
+    if prior is None:
+        prior, mode = {"data": {}}, "new"
+    if mode != "update":  # a new or reopened ask: a login test first, outside any transaction
+        login = await ask_login.login_test(tick.root, *tick.names[product], tick.now)
+        prior = prior | {"data": prior["data"] | {"login": login}}
+    places = netpause.Places(tick.root)
+    prior = prior | {"mode": mode, "choice": netpause.product_option(places, *tick.names[product])}
     async with tick.db.transaction() as conn:
-        return await _ask(conn, product, triggers, prior | {"mode": mode}, tick.now)
+        return await _ask(conn, product, triggers, prior, tick.now)
 
 
 async def end_outages(conn) -> int:
@@ -257,11 +262,11 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     data |= {"reason": PAYMENT_REASON if paid else REASON, "since": since, "triggers": triggers}
     data |= counts
     message = (PAYMENT_ASK if paid else ASK_MESSAGE).format(
-        **data | {"since": datetime.fromisoformat(since)},
+        **data | {"since": ask_login.moment(since, now)},
         named=_named(triggers),
-        tested=ask_login.words(data["login"], prior["mode"] == "new"),
+        tested=ask_login.words(data["login"], now, prior["mode"] != "update"),
         state=STILL if prior["mode"] == "reopen" else "NOT paused",
-        commands=COMMANDS.format(network=network),
+        commands=COMMANDS.format(network=network, choice=prior["choice"]),
     )
     if prior["mode"] != "new":
         sql = ASKED_SQL if prior["mode"] == "update" else REOPENED_SQL
@@ -306,10 +311,7 @@ async def daily_refused(db: Database, network: dict, counts: dict, since) -> Non
     refused, requests and payment, COUNTS). Minor: the ask posts (login_pause)."""
     async with db.transaction() as conn:
         row = await (
-            await conn.execute(
-                "SELECT product_id FROM products WHERE provider=%s AND name=%s",
-                (network["provider"], network["product"]),
-            )
+            await conn.execute(netpause.PRODUCT_SQL, (network["provider"], network["product"]))
         ).fetchone()
         if row is None:
             return
@@ -333,30 +335,27 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
-    summary = (test or netpause.login_test)(places, network)
+    fleet, product_id, provider, product = netpause.fleet_network(conn, places, network)
+    summary = (test or netpause.login_test)(places, fleet)
     login = {key: summary.get(key) for key in ("completed", "successes")}
     login["refused"] = (summary.get("errors") or {}).get(proxy_login.ERROR, 0)
     if not netpause.passed(summary):
         return {"network": network, "resumed": False, "login": login}
-    found = netpause.entry(places, network)
-    provider, product = found.get("provider", network), found["product"]
-    restored, problems, moved = netpause.resume(places, network, f"{provider}/{product}", now)
-    row = conn.execute(
-        "SELECT product_id FROM products WHERE provider=%s AND name=%s", (provider, product)
-    ).fetchone()
+    restored, problems, moved = netpause.resume(places, fleet, f"{provider}/{product}", now)
     pause = "SELECT count(*) FROM alerts WHERE kind=%s AND acknowledged_at IS NULL "
     pause += "AND data->>'product_id'=%s"
-    was = row is not None and conn.execute(pause, (KIND, str(row[0]))).fetchone()[0]
-    if row is not None and (was or moved):
-        conn.execute(CLEAR_SQL, ([KIND, TRIGGER], str(row[0])))
+    known = product_id is not None  # without a products row the files go back, nothing posts
+    posted = known and bool(conn.execute(pause, (KIND, str(product_id))).fetchone()[0] or moved)
+    if posted:
+        conn.execute(CLEAR_SQL, ([KIND, TRIGGER], str(product_id)))
         message = (
-            f"{network}: the login test passed ({login['successes']} of {login['completed']} "
+            f"{provider}: the login test passed ({login['successes']} of {login['completed']} "
             "requests answered, none refused at login). Its tests are resumed."
         )
-        data = Jsonb({"product_id": row[0], "network": network})
-        key = f"{RESUMED}:{network}:{now:%Y%m%dT%H%M%S}"
+        data = Jsonb({"product_id": product_id, "network": provider})
+        key = f"{RESUMED}:{provider}:{now:%Y%m%dT%H%M%S}"
         conn.execute(RESUMED_SQL, (RESUMED, message, data, key))
-    done = {"network": network, "resumed": True, "posted": bool(was or moved), "login": login}
+    done = {"network": network, "resumed": True, "posted": posted, "login": login}
     return done | {"restored": restored} | ({"problems": problems} if problems else {})
 
 
@@ -383,14 +382,13 @@ def paused_line(cur) -> str:
     return f"; {len(named)} paused: {', '.join(named)}" if named else ""
 
 
-def asked_lines(cur) -> list[str]:
+def asked_lines(cur, now: datetime | None = None) -> list[str]:
     """The hour report's open asks (dict-row cursor): "<network>: login refused, awaiting a
-    decision since HH:MM UTC", oldest first."""
+    decision since HH:MM UTC" (dated when not today, ask_login.moment), oldest first."""
+    now = now or datetime.now(UTC)
     rows = [row["data"] for row in cur.execute(ASKS_SQL + " ORDER BY first_at").fetchall()]
-    return [
-        f"{d['network']}: {d['reason']}, awaiting a decision since {_minute(d['since'])[-5:]} UTC"
-        for d in rows
-    ]
+    awaiting = "{network}: {reason}, awaiting a decision since {at}"
+    return [awaiting.format(**d, at=ask_login.moment(d["since"], now)) for d in rows]
 
 
 def _minute(moment: str) -> str:
