@@ -32,7 +32,6 @@ from .login_pause import (
     KEPT,
     KIND,
     PERSON,
-    PRODUCT_SQL,
     RESUMED,
     RESUMED_SQL,
     TRIGGER,
@@ -40,6 +39,7 @@ from .login_pause import (
 )
 
 PERSON_REASON = "paused by a person"
+PRODUCTS_SQL = "SELECT product_id,name FROM products WHERE provider=%s ORDER BY product_id"
 # The network's ask: its open one, else one acknowledged by hand since its latest decision,
 # while it is not paused.
 ASK_SQL = (
@@ -69,6 +69,8 @@ def pause_network(
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
     fleet, product, provider, name = fleet_network(conn, places, network)
+    if product is None:
+        raise netpause.PauseError(f"{provider}: its product {name} is not in the database")
     browser = f"{provider}/{name}"
     held, problems = netpause.pause(places, fleet, browser, now)
     done = {"network": network, "paused": held, "posted": False}
@@ -117,11 +119,15 @@ def keep_network(conn: psycopg.Connection, network: str, now=None) -> dict[str, 
 
 
 def _named_ask(conn: psycopg.Connection, network: str, product: str) -> dict | None:
-    """The data of the ask of the network named `network`; of its `product` when given."""
-    if not product:
-        return _open_ask(conn, "network", network)
-    row = conn.execute(PRODUCT_SQL, (network, product)).fetchone()
-    return _open_ask(conn, "product_id", str(row[0])) if row else None
+    """The data of the ask of the network named `network` (its provider), of its `product` when
+    given; asks open for several of its products need the product (a PauseError names them)."""
+    rows = conn.execute(PRODUCTS_SQL, (network,)).fetchall()
+    found = [(name, _open_ask(conn, "product_id", str(id_))) for id_, name in rows]
+    found = [(name, data) for name, data in found if data and product in ("", name)]
+    if len(found) > 1:
+        named = ", ".join(name for name, _ in found)
+        raise netpause.PauseError(f"{network}: asks open for products {named}: add --product")
+    return found[0][1] if found else None
 
 
 def _open_ask(conn: psycopg.Connection, field: str, value: str) -> dict | None:

@@ -345,8 +345,9 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     restored, problems, moved = netpause.resume(places, fleet, f"{provider}/{product}", now)
     pause = "SELECT count(*) FROM alerts WHERE kind=%s AND acknowledged_at IS NULL "
     pause += "AND data->>'product_id'=%s"
-    was = conn.execute(pause, (KIND, str(product_id))).fetchone()[0]
-    if was or moved:
+    known = product_id is not None  # without a products row the files go back, nothing posts
+    posted = known and bool(conn.execute(pause, (KIND, str(product_id))).fetchone()[0] or moved)
+    if posted:
         conn.execute(CLEAR_SQL, ([KIND, TRIGGER], str(product_id)))
         message = (
             f"{provider}: the login test passed ({login['successes']} of {login['completed']} "
@@ -355,20 +356,19 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
         data = Jsonb({"product_id": product_id, "network": provider})
         key = f"{RESUMED}:{provider}:{now:%Y%m%dT%H%M%S}"
         conn.execute(RESUMED_SQL, (RESUMED, message, data, key))
-    done = {"network": network, "resumed": True, "posted": bool(was or moved), "login": login}
+    done = {"network": network, "resumed": True, "posted": posted, "login": login}
     return done | {"restored": restored} | ({"problems": problems} if problems else {})
 
 
 def fleet_network(conn: psycopg.Connection, places: netpause.Places, network: str) -> tuple:
     """ASK-EVIDENCE-2: (fleet key, product_id, provider, product) of the network the ask names
     `network`: its products.provider, "<provider>/<product>" with `--product`
-    (netpause.fleet_product). A PauseError when none or several match, so nothing moves."""
+    (netpause.fleet_product; product_id None without a products row). A PauseError when none or
+    several match, so nothing moves."""
     provider, _, product = network.partition("/")
     key, product = netpause.fleet_product(places, provider, product or None)
     row = conn.execute(PRODUCT_SQL, (provider, product)).fetchone()
-    if row is None:
-        raise netpause.PauseError(f"{provider}: its product {product} is not in the database")
-    return key, row[0], provider, product
+    return key, row[0] if row else None, provider, product
 
 
 def reopen(conn: psycopg.Connection, network: str) -> dict[str, Any]:

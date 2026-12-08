@@ -10,6 +10,7 @@ import pytest
 from census_pulse_cases import product
 from orchestrator_cases import prepare, query, set_setting
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from test_login_pause import (
     ASKED,
     ASKS,
@@ -34,6 +35,10 @@ pytest_plugins = ["test_storage", "orchestrator_cases"]
 
 ENTRY = {"provider_config": "c/alpha.toml", "credentials": "s"}
 DIFFERING = {"alpha-pulse": {"provider": "alpha", "product": "residential"}}
+ASK_ROW = (
+    "INSERT INTO alerts(kind,severity,message,data) VALUES ('network_pause_ask','major','m',%s)"
+)
+KEPT_COUNT = "SELECT count(*) FROM alerts WHERE kind='network_kept'"
 TWO = {
     "alpha": {"product": "residential"},
     "alpha-dc": {"provider": "alpha", "product": "datacenter"},
@@ -125,27 +130,39 @@ async def test_two_products_of_one_provider_need_product_and_nothing_moves_witho
     before = files(places)
     refused = "alpha: products residential, datacenter in the pulse fleet: add --product <name>"
     with connect(database) as conn:
-        product(conn, "alpha", "datacenter")
+        datacenter = product(conn, "alpha", "datacenter")
+        conn.execute(ASK_ROW, (Jsonb({"product_id": datacenter, "network": "alpha"}),))
         with pytest.raises(netpause.PauseError, match=refused):
             network_choice.pause_network(conn, places, "alpha", now=NOW)
         with pytest.raises(netpause.PauseError, match=refused):
             login_pause.resume(conn, places, "alpha", passed, NOW)
-    assert files(places) == before
+        both = "alpha: asks open for products residential, datacenter: add --product"
+        with pytest.raises(netpause.PauseError, match=both):  # never keeps one of them blindly
+            network_choice.keep_network(conn, "alpha", NOW)
+    assert files(places) == before and query(database, KEPT_COUNT) == [(0,)]
     monkeypatch.setattr(netpause, "quiet", lambda now: False)
     base = ["--database-file", str(database), "--root", str(places.root)]
     assert main(["daily", "pause-network", "alpha", "--product", "datacenter", *base]) == 0
     assert json.loads(capsys.readouterr().out)["paused"] == ["pulses", "daily"]
-    assert live(places, "alpha-dc")[:2] == (False, False) and live(places, "alpha") == (
-        True,
-        True,
-        True,
-    )
+    assert live(places, "alpha-dc")[:2] == (False, False)
+    assert live(places, "alpha") == (True, True, True)
     assert query(database, PAUSES)[0][3].endswith("resume-network alpha --product datacenter.")
     keep = ["daily", "keep-network", "alpha", "--product", "residential", base[0], base[1]]
     assert main(keep) == 0 and json.loads(capsys.readouterr().out)["kept"]
     assert main(["daily", "resume-network", "alpha", "--product", "datacenter", *base]) == 0
     assert json.loads(capsys.readouterr().out)["restored"] == ["pulses", "daily"]
     assert live(places, "alpha-dc")[:2] == (True, True)
+
+
+async def test_resume_without_a_products_row_puts_the_files_back_and_posts_nothing(
+    database, tmp_path
+):
+    places = manager(tmp_path, names=("zeta",))  # zeta: in the fleet, not in the database
+    held, _ = netpause.pause(places, "zeta", "zeta/residential", NOW)
+    with connect(database) as conn:
+        done = login_pause.resume(conn, places, "zeta", passed, NOW)
+    assert held == ["pulses", "daily"] and done["restored"] == ["pulses", "daily"]
+    assert done["posted"] is False and query(database, "SELECT count(*) FROM alerts") == [(0,)]
 
 
 async def test_a_reopened_ask_from_two_days_ago_shows_dated_times_and_a_fresh_login_test(
