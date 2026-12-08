@@ -180,17 +180,12 @@ func (r *heldRanking) add(w snap.Window, ref scoreRef) {
 }
 
 // rank ranks r when it holds a held window (placeHeld; average: ties share
-// the mean place), its stopped windows after the ranked ones; fewer than
-// least ranked members have no rank, and the stopped ones keep theirs.
+// the mean place), its stopped windows after the ranked ones; with fewer
+// than least ranked members every rank stays as stored, as place() leaves
+// them.
 func (r *heldRanking) rank(average bool, least int) {
-	if !r.held {
-		return
-	}
 	n, of := len(r.members), len(r.members)+len(r.stopped)
-	if n < least {
-		for _, m := range r.members {
-			m.set(nan, nan)
-		}
+	if !r.held || n < least {
 		return
 	}
 	placeHeld(r.members, average, of)

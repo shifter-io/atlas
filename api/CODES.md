@@ -372,7 +372,7 @@ Used in: `* **.naReason`, `* **.naReasons.<id>`, `/v1/coverage fields.<id>.reaso
 | `no_successes` |  | Tries but no success. |
 | `incomplete_targets` |  | A target of the bill has no cost. |
 | `no_cheaper_peer` |  | No cheaper network of the kind with a success rate close enough. |
-| `held` |  | The range is held (not measured now): it has no rank among the measured networks. |
+| `held` |  | No longer served (HELD-RANK-1): a held range is ranked at its last good rank. It was the reason of a held range's null rank. |
 | `no_pulse_fleet` |  | No pulse batch in the published snapshot. |
 | `not_named_by_provider` |  | The provider names no plan or pool. |
 | `methodology_file_unknown` |  | The API holds no rules file for this methodology id. |
@@ -646,7 +646,7 @@ Used in: `* **.successScore.status`, `* **.exclusiveScore.status`, `* **.scores.
 | `too_few_networks` |  | Too few networks of the kind to rank. |
 | `no_ranked_targets` |  | None of its targets is ranked. |
 | `partial_targets` |  | Scored and ranked on the targets with tries: at least one card target had none in the window. |
-| `held` |  | Scored in a held range (not measured now): the held copy's score, shown, not ranked among the measured networks. |
+| `held` |  | No longer served (HELD-RANK-1): a held range's score keeps its own status and is ranked. It was the status of a held range's ranked score. |
 | `partial` |  | Scored on fewer card targets than a ranked score needs (8 by default) and than another network of its kind: shown, not ranked, and not the best its kind's scores are shifted to. |
 | `not_scored` |  | An Atlas Score trend point: the build of that hour or day published no Atlas Score for the network. |
 | `no_history` |  | An Atlas Score trend point: no published build's score is stored for that hour or day (before the history began). |
