@@ -36,7 +36,7 @@ paused automatically; orchestrator.network_choice): pause its pulses, daily test
 small login test through its pulse config passes; it exits 3 while the test does not pass.
 The three take the network as its ask or alert names it (its provider), with `--product` when
 it has several products in the pulse fleet; they find its fleet entry by provider and product
-(login_pause.fleet_network, ASK-EVIDENCE-2), as a fleet key may differ from its provider.
+(netpause.fleet_network, ASK-EVIDENCE-2), as a fleet key may differ from its provider.
 `reopen-outages` undoes the outage ends of a network's latest pause (login_pause.reopen) and
 prints one JSON line.
 """

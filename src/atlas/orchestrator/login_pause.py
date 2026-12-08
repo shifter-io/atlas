@@ -92,7 +92,6 @@ REOPENED_SQL = (
     "UPDATE alerts SET message=%s,data=%s,acknowledged_at=NULL,first_at=now(),last_at=now(),"
     "occurrences=occurrences+1 WHERE alert_id=%s"
 )
-PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
 NAMES_SQL = "SELECT product_id,provider,name FROM products WHERE product_id=ANY(%s)"
 # The network's latest decision: a trigger counts only for refusals after it (the runs of the
 # hour of a decision go on, and their imports or windows can still raise one after it).
@@ -312,7 +311,7 @@ async def daily_refused(db: Database, network: dict, counts: dict, since) -> Non
     refused, requests and payment, COUNTS). Minor: the ask posts (login_pause)."""
     async with db.transaction() as conn:
         row = await (
-            await conn.execute(PRODUCT_SQL, (network["provider"], network["product"]))
+            await conn.execute(netpause.PRODUCT_SQL, (network["provider"], network["product"]))
         ).fetchone()
         if row is None:
             return
@@ -336,7 +335,7 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
-    fleet, product_id, provider, product = fleet_network(conn, places, network)
+    fleet, product_id, provider, product = netpause.fleet_network(conn, places, network)
     summary = (test or netpause.login_test)(places, fleet)
     login = {key: summary.get(key) for key in ("completed", "successes")}
     login["refused"] = (summary.get("errors") or {}).get(proxy_login.ERROR, 0)
@@ -358,17 +357,6 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
         conn.execute(RESUMED_SQL, (RESUMED, message, data, key))
     done = {"network": network, "resumed": True, "posted": posted, "login": login}
     return done | {"restored": restored} | ({"problems": problems} if problems else {})
-
-
-def fleet_network(conn: psycopg.Connection, places: netpause.Places, network: str) -> tuple:
-    """ASK-EVIDENCE-2: (fleet key, product_id, provider, product) of the network the ask names
-    `network`: its products.provider, "<provider>/<product>" with `--product`
-    (netpause.fleet_product; product_id None without a products row). A PauseError when none or
-    several match, so nothing moves."""
-    provider, _, product = network.partition("/")
-    key, product = netpause.fleet_product(places, provider, product or None)
-    row = conn.execute(PRODUCT_SQL, (provider, product)).fetchone()
-    return key, row[0] if row else None, provider, product
 
 
 def reopen(conn: psycopg.Connection, network: str) -> dict[str, Any]:

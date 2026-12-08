@@ -35,7 +35,6 @@ from .login_pause import (
     RESUMED,
     RESUMED_SQL,
     TRIGGER,
-    fleet_network,
 )
 
 PERSON_REASON = "paused by a person"
@@ -63,12 +62,12 @@ def pause_network(
     conn: psycopg.Connection, places: netpause.Places, network: str, reason=None, now=None
 ) -> dict[str, Any]:
     """`atlas daily pause-network`: the network's three parts paused (module docstring);
-    `network` is the name its ask prints (login_pause.fleet_network), `reason` the person's
+    `network` is the name its ask prints (netpause.fleet_network), `reason` the person's
     words, if any."""
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
-    fleet, product, provider, name = fleet_network(conn, places, network)
+    fleet, product, provider, name = netpause.fleet_network(conn, places, network)
     if product is None:
         raise netpause.PauseError(f"{provider}: its product {name} is not in the database")
     browser = f"{provider}/{name}"

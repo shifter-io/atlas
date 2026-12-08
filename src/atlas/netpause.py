@@ -34,6 +34,7 @@ from .errors import UserError
 from .onboarding.files import atomic_json, private_dir, read_json
 
 QUIET = range(54, 59)  # the daily hour reads its formulas at HH:56, the pulse hour at HH:57
+PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
 PAUSED = "paused"  # a paused network's browser entry: "<network>/paused"
 LOGIN_TARGET = "generic_https"
 LOGIN_REQUESTS = 5
@@ -204,6 +205,17 @@ def _refusal(places: Places, provider: str, product: str | None, offered: dict) 
         return f"{provider}: a pulse fleet key, not the network's name: use {named}"
     listed = f" (its products: {', '.join(offered)})" if offered else ""
     return f"{provider}: no pulse fleet entry" + (f" for {product}{listed}" if product else "")
+
+
+def fleet_network(conn, places: Places, network: str) -> tuple:
+    """ASK-EVIDENCE-2: (fleet key, product_id, provider, product) of the network the ask names
+    `network`: its products.provider, "<provider>/<product>" with `--product`
+    (fleet_product; product_id None without a products row). A PauseError when none or
+    several match, so nothing moves."""
+    provider, _, product = network.partition("/")
+    key, product = fleet_product(places, provider, product or None)
+    row = conn.execute(PRODUCT_SQL, (provider, product)).fetchone()
+    return key, row[0] if row else None, provider, product
 
 
 def product_option(places: Places, provider: str, product: str) -> str:
