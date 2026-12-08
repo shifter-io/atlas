@@ -41,7 +41,14 @@ const (
 
 // successScore is a window's overall success score; nil (null) when the
 // snapshot has none.
-func successScore(w snap.Window) *model.SuccessScore { return overallScore(w.SuccessOverall) }
+// It carries filled ([] when none, PARTIAL-FILL-1); challengeScore does not.
+func successScore(w snap.Window) *model.SuccessScore {
+	s := overallScore(w.SuccessOverall)
+	if s != nil {
+		s.Filled = filledTargets(w.SuccessOverall)
+	}
+	return s
+}
 
 // challengeScore is a window's overall challenge score (CHALLENGE-OVERALL-1);
 // nil (null) when the snapshot has none.

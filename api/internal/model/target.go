@@ -143,6 +143,16 @@ type SuccessScore struct {
 	// TargetsScored is how many card targets the score is computed from
 	// (PARTIAL-RANK-1): fewer than the build's minimum makes it partial.
 	TargetsScored int `json:"targetsScored"`
+	// Filled is the card targets whose score was taken from a longer range
+	// (PARTIAL-FILL-1); [] when none, absent on challengeScore.
+	Filled *[]FilledTarget `json:"filled,omitempty"`
+}
+
+// FilledTarget is a card target a window had no score on, filled with its
+// score from range, the network's shortest longer range that has one.
+type FilledTarget struct {
+	Target string `json:"target"`
+	Range  string `json:"range"`
 }
 
 // BrowserOverall is a network's overall browser score for one engine.

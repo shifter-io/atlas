@@ -32,9 +32,11 @@ func partialNetwork(n int, score, rank, previous Num) snap.Product {
 }
 
 // A test network scored on 2 of the 8 targets read 10, rank 1 of 4, and set
-// the kind's best: on its window and its day it is partial, unranked, and
-// the three full networks are shifted so the best of them reads 10 and
-// ranked 1, 2.5 and 2.5 of 3, their gaps and deltas kept.
+// the kind's best: on its window and its day it is partial, and the three
+// full networks are shifted so the best of them reads 10 and ranked 1, 2.5
+// and 2.5, their gaps and deltas kept. With no longer range to fill it from
+// (PARTIAL-FILL-1), its window ranks last, 4 of 4; its day is unranked and
+// the full days are ranked of 3.
 func TestAPartialScoreIsNotRankedAndSetsNoBest(t *testing.T) {
 	t.Parallel()
 	s := &snap.Snapshot{Products: []snap.Product{
@@ -45,10 +47,14 @@ func TestAPartialScoreIsNotRankedAndSetsNoBest(t *testing.T) {
 		score, rank, of Num
 		status          string
 	}
-	wants := []want{{10, nan, nan, scorePartial}, {10, 1, 3, scoreRanked}, {9, 2.5, 3, scoreRanked}, {9, 2.5, 3, scoreRanked}}
+	days := []want{{10, nan, nan, scorePartial}, {10, 1, 3, scoreRanked}, {9, 2.5, 3, scoreRanked}, {9, 2.5, 3, scoreRanked}}
+	windows := []want{{10, 4, 4, scorePartial}, {10, 1, 4, scoreRanked}, {9, 2.5, 4, scoreRanked}, {9, 2.5, 4, scoreRanked}}
 	for i, p := range s.Products {
 		for name, o := range map[string]*snap.SuccessOverall{"24h": p.Windows["24h"].SuccessOverall, "day": p.Days[0].SuccessOverall} {
-			w := wants[i]
+			w := days[i]
+			if name == "24h" {
+				w = windows[i]
+			}
 			if o.Score != w.score || o.Status != w.status || fmt.Sprint(o.Rank, o.RankedOf) != fmt.Sprint(w.rank, w.of) {
 				t.Errorf("network %d %s: %v rank %v of %v %s, want %+v", i, name, o.Score, o.Rank, o.RankedOf, o.Status, w)
 			}
@@ -121,9 +127,10 @@ func TestNoPartialScoreChangesNothing(t *testing.T) {
 }
 
 // In the build's order, the held ranks placed after the partial rule
-// (HELD-RANK-1): a partial score is not ranked again, the full ones are
-// shifted among themselves, and the frozen one, at its kept score and
-// stored rank 2, ranks among them with its kept status.
+// (HELD-RANK-1): the full ones are shifted among themselves, the frozen
+// one, at its kept score and stored rank 2, ranks among them with its kept
+// status, and the partial one, with no longer range to fill it from, ranks
+// last, counted in rankedOf (PARTIAL-FILL-1).
 func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 	t.Parallel()
 	held := partialNetwork(8, 9.5, 2, nan)
@@ -137,7 +144,7 @@ func TestAPartialScoreBesideAHeldOne(t *testing.T) {
 		score, rank, of Num
 		status          string
 	}
-	wants := []want{{9.5, 2, 3, scoreRanked}, {10, nan, nan, scorePartial}, {10, 1, 3, scoreRanked}, {9, 3, 3, scoreRanked}}
+	wants := []want{{9.5, 2, 4, scoreRanked}, {10, 4, 4, scorePartial}, {10, 1, 4, scoreRanked}, {9, 3, 4, scoreRanked}}
 	for i, p := range s.Products {
 		o, w := p.Windows["24h"].SuccessOverall, wants[i]
 		if o.Score != w.score || o.Status != w.status || fmt.Sprint(o.Rank, o.RankedOf) != fmt.Sprint(w.rank, w.of) {
