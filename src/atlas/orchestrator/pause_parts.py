@@ -104,10 +104,9 @@ class Network:
         live, held = self.at(netpause.LIVE), self.at(netpause.HELD)
         gone = self.parts.get("browser") == netpause.ABSENT and bool(live)
         if pause is not None and live:
-            since = moment(pause.get("paused_at") or pause["since"], now)
-            text = (
-                f"paused since {since}, but its {_words(live)} still live: the pause did not take"
-            )
+            at = pause.get("paused_at") or pause.get("since")
+            since = f" since {moment(at, now)}" if at else ""
+            text = f"paused{since}, but its {_words(live)} still live: the pause did not take"
         elif pause is None and (held or gone):
             bits = [f"{_words(held)} paused{self._since()}"] if held else []
             bits += [f"no browser entry {self.browser} in the browser settings"] if gone else []
