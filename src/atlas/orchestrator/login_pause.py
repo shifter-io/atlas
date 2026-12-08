@@ -334,8 +334,9 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     pause acknowledged and network_resumed posted (an acknowledged row: Slack posts it once);
     nothing is posted for a network that was not paused (no open pause, nothing moved back).
     PAUSE-PARTS-1: all or nothing. A part the pause listed (`paused`; all three without that
-    list) still not live afterwards, or a browser edit the settings refuse, is `resumed: false`
-    with the parts named in `still_paused`, and the pause stays open; a retry finishes it."""
+    list), or a browser entry still paused or unreadable, not live afterwards, or a browser
+    edit the settings refuse, is `resumed: false` with the parts named in `still_paused`, and
+    the pause stays open; a retry finishes it."""
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
@@ -349,8 +350,10 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     restored, problems, moved = netpause.resume(places, fleet, browser, now)
     row = None if product_id is None else conn.execute(PAUSE_SQL, (str(product_id),)).fetchone()
     found = netpause.parts(places, fleet, browser)
-    listed = (row[0] if row else {}).get("paused") or netpause.PARTS
-    still = netpause.wrong(found, netpause.LIVE, places.exempted(browser), listed)
+    listed = set((row[0] if row else {}).get("paused") or netpause.PARTS)
+    listed |= {"browser"} if found["browser"] != netpause.ABSENT else set()  # paused or unread
+    listed = [part for part in netpause.PARTS if part in listed]
+    still = netpause.wrong(found, netpause.LIVE, places.skips(browser, found), listed)
     done = {"network": network, "resumed": not (still or problems), "posted": False}
     done |= {"login": login, "restored": restored} | ({"problems": problems} if problems else {})
     if not done["resumed"]:

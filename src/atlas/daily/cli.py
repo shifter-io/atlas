@@ -281,7 +281,8 @@ def _places(conn, root: Path | None):
 
     browser = read_setting(conn, "browser.settings_file")
     exempt = exempt_networks(read_setting(conn, "browser.exempt_networks"))
-    return Places(root or MANAGER_ROOT, Path(browser) if browser else None, exempt)
+    on = bool(read_setting(conn, "browser.enabled"))
+    return Places(root or MANAGER_ROOT, Path(browser) if browser else None, exempt, on)
 
 
 def _pause_network(args) -> int:

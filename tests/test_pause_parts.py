@@ -74,6 +74,7 @@ async def test_a_resume_without_the_browser_path_exits_3_and_the_pause_stays_ope
     # The command: one JSON line, exit 3 while the path is missing; a retry after the fix
     # finishes the job (the moves are idempotent).
     monkeypatch.setattr(netpause, "quiet", lambda now: False)
+    await set_setting(db, "browser.enabled", True)
     await set_setting(db, "browser.settings_file", str(tmp_path / "missing.toml"))
     args = ["daily", "resume-network", "alpha", "--database-file", str(database)]
     assert main([*args, "--root", str(places.root)]) == 3
@@ -97,6 +98,12 @@ async def test_a_pause_names_the_part_it_could_not_pause(database, db, tmp_path)
     ((_, _, data, message),) = query(database, PAUSES)
     assert data["not_paused"] == [NO_BROWSER]
     assert message.endswith(f"Not paused: {NO_BROWSER}.")
+    # The retry with the path pauses the browser entry and refreshes the open pause's parts.
+    with connect(database) as conn:
+        again = network_choice.pause_network(conn, places, "alpha", now=NOW)
+    assert again["paused"] == ["pulses", "daily", "browser"] and "not_paused" not in again
+    ((_, _, data, _),) = query(database, PAUSES)
+    assert (data["paused"], data["not_paused"]) == (again["paused"], [])
     # A network listed in browser.exempt_networks has no browser part to pause.
     exempt = netpause.Places(places.root, places.browser, frozenset({"beta"}))
     products(database, "beta")
@@ -185,3 +192,39 @@ async def test_an_unset_browser_path_has_its_own_alert_and_no_browser_mismatch(
         "mismatched": [],
         "closed": ["network_parts_mismatch:alpha"],
     }
+
+
+async def test_with_the_browser_off_and_no_settings_file_pause_and_resume_skip_it(
+    database, db, tmp_path
+):
+    """A manager whose browser is off plans no browser run: no settings file is no error there,
+    while an unreadable path with the browser on still is (the 18 Nov resume)."""
+    prepare(database, REGIONS)
+    products(database, "alpha")
+    places = manager(tmp_path)
+    off = netpause.Places(places.root, None, browser_on=False)
+    with connect(database) as conn:
+        done = network_choice.pause_network(conn, off, "alpha", now=NOW)
+        assert done["paused"] == ["pulses", "daily"] and "not_paused" not in done
+        resumed = login_pause.resume(conn, off, "alpha", passed, NOW)
+    assert resumed["resumed"] and resumed["restored"] == ["pulses", "daily"]
+    assert query(database, PAUSES)[0][1] is True
+
+
+async def test_a_paused_browser_entry_fails_the_resume_even_when_the_pause_did_not_list_it(
+    database, db, tmp_path
+):
+    """The pause listed pulses and daily only (its browser path was unset); the browser entry
+    was paused by hand later. A resume that cannot read the settings still refuses."""
+    prepare(database, REGIONS)
+    products(database, "alpha")
+    places = manager(tmp_path)
+    with connect(database) as conn:
+        network_choice.pause_network(conn, netpause.Places(places.root), "alpha", now=NOW)
+    netpause.pause(places, "alpha", "alpha/residential", NOW)  # the browser entry, by hand
+    with connect(database) as conn:
+        done = login_pause.resume(conn, netpause.Places(places.root), "alpha", passed, NOW)
+    assert done["resumed"] is False and done["still_paused"] == [NO_BROWSER]
+    with connect(database) as conn:
+        done = login_pause.resume(conn, places, "alpha", passed, NOW)
+    assert done["resumed"] and done["restored"] == ["pulses", "daily", "browser"]

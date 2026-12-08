@@ -59,11 +59,17 @@ class Places:
     root: Path
     browser: Path | None = None
     exempt: frozenset[str] = frozenset()  # browser.exempt_networks: no browser entry on purpose
+    browser_on: bool = True  # browser.enabled
 
     def exempted(self, browser: str) -> bool:
         """Whether the network of the browser entry `browser` ("<network>/<product>") has no
         browser entry on purpose (listed by its network or by that entry)."""
         return bool({browser, browser.split("/")[0]} & self.exempt)
+
+    def skips(self, browser: str, found: dict[str, str]) -> bool:
+        """Whether the browser part is not compared: exempt, or no settings file while the
+        browser is off (nothing plans from it then)."""
+        return self.exempted(browser) or (not self.browser_on and found["browser"] == UNKNOWN)
 
     @property
     def fleet(self) -> Path:

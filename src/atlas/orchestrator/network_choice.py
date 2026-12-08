@@ -57,6 +57,10 @@ OPEN_PAUSE_SQL = (
     f"SELECT 1 FROM alerts WHERE kind='{KIND}' AND acknowledged_at IS NULL "
     "AND data->>'product_id'=%s"
 )
+REFRESH_SQL = (
+    f"UPDATE alerts SET data=data||%s WHERE kind='{KIND}' AND acknowledged_at IS NULL "
+    "AND data->>'product_id'=%s"
+)
 PAUSED_SQL = (
     "INSERT INTO alerts(kind,severity,message,data,dedupe_key) VALUES (%s,'major',%s,%s,%s)"
 )
@@ -81,10 +85,13 @@ def pause_network(
     if not held:
         return done
     found = netpause.parts(places, fleet, browser)
-    left = netpause.wrong(found, netpause.HELD, places.exempted(browser))
+    left = netpause.wrong(found, netpause.HELD, places.skips(browser, found))
     missed = netpause.named(found, left)  # PAUSE-PARTS-1: never dropped
     done |= {"not_paused": missed} if missed else {}
-    if conn.execute(OPEN_PAUSE_SQL, (str(product),)).fetchone() is None:
+    parts = Jsonb({"paused": held, "not_paused": missed})
+    if conn.execute(OPEN_PAUSE_SQL, (str(product),)).fetchone() is not None:
+        conn.execute(REFRESH_SQL, (parts, str(product)))  # a retry: the parts as they are now
+    else:
         asked = _open_ask(conn, "product_id", str(product)) or {}
         since = datetime.fromisoformat(asked["since"]) if asked.get("since") else now
         why = PERSON_REASON + (f": {reason}" if reason else "")
