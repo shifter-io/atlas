@@ -15,7 +15,7 @@ from pulse_cases import evaluated, products, run, tape, window
 from test_login_pause import ASKS, NOW, asked, manager, state
 from test_proxy_login import ALERTS, REGIONS
 
-from atlas import JsonSink, ProxyConfig, RunConfig, RunOptions, proxy_login
+from atlas import JsonSink, ProxyConfig, RunConfig, RunOptions, netpause, proxy_login
 from atlas import run as measure
 from atlas.daily import batches
 from atlas.daily import ingest as daily_ingest
@@ -86,9 +86,13 @@ def test_payment_needs_half_of_the_refused():
     assert proxy_login.payments(None) == proxy_login.payments({"200": 4}) == 0
 
 
-async def test_gateway_402_pulses_pause_the_network_as_payment_required(database, db, tmp_path):
+async def test_gateway_402_pulses_pause_the_network_as_payment_required(
+    database, db, tmp_path, monkeypatch
+):
     """The incident: every pulse request of the network answered 402 by its gateway, in two
     regions, from the first window. Before PAUSE-402-1 that was a pulse_down and no pause."""
+    paid = {"completed": 5, "successes": 0, "errors": {"proxy_auth": 5}, "status_codes": {"402": 5}}
+    monkeypatch.setattr(netpause, "login_test", lambda *_: paid)  # the ask's login test
     prepare(database, REGIONS)
     places = manager(tmp_path)
     await set_setting(db, "browser.settings_file", str(places.browser))
@@ -111,7 +115,7 @@ async def test_gateway_402_pulses_pause_the_network_as_payment_required(database
     assert message.startswith("alpha/residential: payment required. 100% of its pulse requests")
     assert "refused for payment (HTTP 402)" in message
     done = await login_pause.login_pause(db, places.root, NOW)
-    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert (done["asked"], done["updated"], done["outages_ended"]) == (["alpha"], [], 0)
     assert state(places) == (True, True, True)  # PAUSE-ASK-1: a person decides
     ((acknowledged, data, message, _, _),) = query(database, ASKS)
     assert (acknowledged, data["reason"]) == (False, "payment required")
@@ -119,7 +123,8 @@ async def test_gateway_402_pulses_pause_the_network_as_payment_required(database
     assert message == (
         "alpha: payment required. The gateway refuses our account for payment (HTTP 402 on 200 "
         "of 200 requests since 12:00 UTC). Trigger: pulse window 2026-10-05 12:00 UTC (fra1, lon1 "
-        "refused). NOT paused. To pause: atlas daily pause-network alpha. To keep it running: "
+        "refused). Login test now: refused, 0 of 5 answered, 5 refused (5 for payment, HTTP 402). "
+        "NOT paused. To pause: atlas daily pause-network alpha. To keep it running: "
         "atlas daily keep-network alpha."
     )
     with connect(database) as conn:

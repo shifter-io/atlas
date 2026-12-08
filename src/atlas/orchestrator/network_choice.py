@@ -9,7 +9,8 @@
   network_kept, an acknowledged row (for the digest), which is the network's latest decision, so
   only a refusal after it asks again.
 
-Both acknowledge the network's open ask and its proxy_login_refused triggers.
+Both acknowledge the network's open ask and its proxy_login_refused triggers. An ask a person
+only acknowledged by hand (seen, no decision) still counts as the network's ask for both.
 `atlas daily resume-network` (login_pause.resume) ends a pause, as before.
 """
 
@@ -22,13 +23,30 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from .. import netpause
-from .login_pause import ASK, CLEAR_SQL, COUNTS, KEPT, KIND, PERSON, RESUMED_SQL, TRIGGER
+from .login_pause import (
+    ASK,
+    CLEAR_SQL,
+    COUNTS,
+    DECIDED,
+    KEPT,
+    KIND,
+    PERSON,
+    RESUMED,
+    RESUMED_SQL,
+    TRIGGER,
+)
 
 PERSON_REASON = "paused by a person"
 PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
+# The network's ask: its open one, else one acknowledged by hand since its latest decision,
+# while it is not paused.
 ASK_SQL = (
-    f"SELECT data FROM alerts WHERE kind='{ASK}' AND acknowledged_at IS NULL "
-    "AND data->>{}=%s ORDER BY first_at DESC LIMIT 1"
+    f"SELECT a.data FROM alerts a WHERE a.kind='{ASK}' AND a.data->>{{}}=%(value)s "
+    "AND (a.acknowledged_at IS NULL OR a.first_at>"
+    + DECIDED.format("a.data->>'product_id'")
+    + f") AND NOT EXISTS (SELECT 1 FROM alerts p WHERE p.kind='{KIND}' "
+    "AND p.acknowledged_at IS NULL AND p.data->>'product_id'=a.data->>'product_id') "
+    "ORDER BY a.acknowledged_at IS NULL DESC,a.first_at DESC LIMIT 1"
 )
 OPEN_PAUSE_SQL = (
     f"SELECT 1 FROM alerts WHERE kind='{KIND}' AND acknowledged_at IS NULL "
@@ -98,6 +116,7 @@ def keep_network(conn: psycopg.Connection, network: str, now=None) -> dict[str, 
 
 
 def _open_ask(conn: psycopg.Connection, field: str, value: str) -> dict | None:
-    """The data of the network's open ask (by its `field` in the data), or None."""
-    row = conn.execute(ASK_SQL.format(f"'{field}'"), (value,)).fetchone()
+    """The data of the network's ask (by its `field` in the data; ASK_SQL), or None."""
+    params = {"value": value, "decided": [RESUMED, KEPT]}
+    row = conn.execute(ASK_SQL.format(f"'{field}'"), params).fetchone()
     return row[0] if row else None

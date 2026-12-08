@@ -25,11 +25,14 @@ For the hour it compares what was due with what was stored, per network and in t
   record no exit IP and are never enriched, so they do not count, and an hour of browser runs
   only is not applicable;
 - alerts: the open alerts above info, and the jobs that failed since the hour began;
+- asks: the networks whose pause ask (network_pause_ask, PAUSE-ASK-1: never paused by itself)
+  awaits a person's decision, "<network>: login refused, awaiting a decision since HH:MM UTC";
+  a failure until someone runs pause-network or keep-network;
 - coverage: the networks whose coverage alert is open now (orchestrator.coverage,
   COVERAGE-ALERT-1): a browser target, the pulses or the daily tests not run for too long;
 - expected: the countries with low availability (daily.expected), one line, never a failure;
   the pulse plan above leaves them out, as the pulse hour does. The networks paused for a
-  refused login (orchestrator.login_pause, PROXY-AUTH-PAUSE-1) are named on it with their
+  refused login (by a person since PAUSE-ASK-1: orchestrator.login_pause) are named on it with their
   reason; their formulas are out, so none of their tests are due.
 
 A check is ok (True), failed (False) or None: off, or not due yet. Missing results and a
@@ -50,7 +53,7 @@ from psycopg.rows import dict_row
 
 from ..orchestrator import coverage
 from ..orchestrator.control import read_setting
-from ..orchestrator.login_pause import paused_line
+from ..orchestrator.login_pause import asked_lines, paused_line
 from ..storage import connect
 from . import DAILY, MARKER, expected, overtime
 from .planner import HourPlan, load_schedules, plan_hour
@@ -128,10 +131,12 @@ DBIP_SQL = (
     "WHERE e.run_key=t.run_key) "
     "AS built_at FROM test_runs t WHERE t.started_at>=%s AND t.started_at<%s) hour_runs"
 )
-# A network's pause (network_paused) is on the expected line, never an open problem.
+# A network's pause (network_paused) is on the expected line, never an open problem; its pause
+# ask (network_pause_ask) has its own line, `asks`.
 ALERTS_SQL = (
     "SELECT kind,severity,occurrences FROM alerts WHERE acknowledged_at IS NULL "
-    "AND severity<>'info' AND kind<>'network_paused' ORDER BY last_at DESC"
+    "AND severity<>'info' AND kind NOT IN ('network_paused','network_pause_ask') "
+    "ORDER BY last_at DESC"
 )
 FAILED_JOBS_SQL = (
     "SELECT job,count(*) AS failures FROM job_runs WHERE status='failed' AND started_at>=%s "
@@ -394,6 +399,12 @@ def _alerts(cur, hour: Hour) -> list[Check]:
     ]
 
 
+def _asks(cur) -> list[Check]:
+    """PAUSE-ASK-1: the networks whose pause ask awaits a person's decision (a failure)."""
+    asks = asked_lines(cur)
+    return [Check("asks", "total", not asks, f"{len(asks)} awaiting a decision" + listed(asks))]
+
+
 def _coverage(cur) -> list[Check]:
     rows = cur.execute(coverage.OPEN_SQL, (coverage.KIND,)).fetchall()
     named = [coverage.short(row["data"]) for row in rows]
@@ -428,6 +439,7 @@ def report(database_file: Path, formulas: Path, hour: Hour, networks=None) -> Re
             *_events(cur, daily, hour),
             *_enrichment(cur, hour),
             *_alerts(cur, hour),
+            *_asks(cur),
             *_coverage(cur),
         ]
     return Report(hour.start, tuple(checks))

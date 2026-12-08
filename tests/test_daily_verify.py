@@ -211,7 +211,7 @@ def test_an_hour_with_problems_names_the_first_and_exits_3(
     assert verify_hour(monkeypatch, calculated_database, formulas) == 3
     out = capsys.readouterr().out
     assert out.splitlines()[:2] == [
-        "verify-hour 2027-01-01 13:00 UTC: FAIL in 6 of 12 sections",
+        "verify-hour 2027-01-01 13:00 UTC: FAIL in 6 of 13 sections",  # 13 with asks (PAUSE-ASK-1)
         "first problem: daily tests, beta: 0 of 1 stored, 1 missing (DE)",
     ]
     assert "  FAIL pulses, alpha: 3 of 4 stored, 1 failed (CA generic_http), 400 requests" in out
@@ -359,6 +359,29 @@ def test_a_network_paused_for_a_refused_login_is_expected_not_a_failure(
     paused = "; 1 paused: alpha (login refused since 2027-01-01 11:00 UTC)"
     assert lines["expected"].endswith(paused)
     assert "ok   0 open" in lines["alerts"]
+
+
+def test_an_open_pause_ask_is_its_own_failed_line_not_an_alert(
+    calculated_database, formulas, monkeypatch, capsys
+):
+    # PAUSE-ASK-1: alpha's login was refused and no one has decided yet. It is not paused (its
+    # tests stay due), the asks line names it, and the alerts line does not count it twice.
+    stock(calculated_database)
+    with connect(calculated_database) as conn:
+        alpha = conn.execute("SELECT product_id FROM products WHERE provider='alpha'").fetchone()
+        data = {"product_id": alpha[0], "network": "alpha", "reason": "login refused"}
+        conn.execute(
+            "INSERT INTO alerts(kind,severity,message,data) "
+            "VALUES ('network_pause_ask','major','m',%s)",
+            (Jsonb(data | {"since": (H - 2 * HOUR).isoformat()}),),
+        )
+    assert verify_hour(monkeypatch, calculated_database, formulas) == 3
+    out = capsys.readouterr().out.splitlines()
+    asked = "1 awaiting a decision: alpha: login refused, awaiting a decision since 11:00 UTC"
+    assert out[1] == f"first problem: asks: {asked}"  # the only failure
+    lines = {line.split()[0]: line for line in out[3:] if line.strip()}
+    assert lines["asks"] == f"asks          FAIL {asked}"
+    assert "ok   0 open" in lines["alerts"] and "paused" not in lines["expected"]
 
 
 def test_a_young_hour_is_pending_and_flags_runs_without_db_ip(calculated_database, tmp_path):

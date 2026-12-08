@@ -69,7 +69,7 @@ async def test_the_pause_ends_the_open_outages_as_not_measured_at_its_since(data
         network_choice.pause_network(conn, places, "alpha", now=NOW)
     outcome = await login_pause.login_pause(db, places.root, NOW)
 
-    assert outcome == {"asked": [], "updated": [], "outages_ended": 3}
+    assert outcome == {"asked": [], "updated": [], "reopened": [], "outages_ended": 3}
     assert ends(database, before, partly, census) == [
         (SINCE, "not_measured"),
         (SINCE + timedelta(minutes=20), "not_measured"),  # adds no downtime
