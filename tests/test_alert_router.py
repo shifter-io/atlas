@@ -178,6 +178,18 @@ def test_expected_conditions_never_page_and_reach_the_digest(world: World) -> No
     assert world.run(cover, "sweep\tmanager:") == []  # once a day
 
 
+def test_a_pulse_leftover_never_pages_and_reaches_the_digest(world: World) -> None:
+    # POLICY-LEFTOVER-1: the guarded sweep removes the leftovers in the same pass; a record only.
+    leftover = opened("manager:pulse_leftover:20270115T07", kind="pulse_leftover")
+    assert world.run(leftover, "sweep\tmanager:") == []
+    world.later(8 * 60)
+    assert world.run(leftover, "sweep\tmanager:") == []  # past the 15 min of manager:*
+    world.now = T0 + 20 * 3600 + 30
+    [(kind, text, thread)] = world.run(leftover, "sweep\tmanager:")
+    assert kind == "digest" and thread is None and "<!everyone>" not in text
+    assert "- pulse_leftover: 1 time(s), the longest 20 h" in text.splitlines()
+
+
 OLD = "Open for more than 24 hours: "
 DAYS_AGO_10 = T0 - 10 * 86400  # 05 Jan 08:00 UTC
 

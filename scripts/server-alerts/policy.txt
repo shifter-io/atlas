@@ -32,6 +32,8 @@ manager:job_stuck:calculate* | now | 0 | 6 | Read the calculate job's timing lin
 # Expected or budgeted: a gap in data, not an outage.
 manager:pulse_runs_open* | digest | 0 | 6 |
 manager:pulse_cells_lost* | digest | 0 | 6 |
+# Earlier hours' droplets the guarded sweep removes in the same pass (PULSE-COMPACT-1): a record, not a page.
+manager:pulse_leftover* | digest | 0 | 6 |
 manager:pulse_nodes_lost* | page | 15 | 720 | Pulse nodes were lost before the hour's end: check the manager (a reset?) and the hour report.
 manager:coverage_* | digest | 0 | 6 |
 manager:network_resumed* | digest | 0 | 6 |
