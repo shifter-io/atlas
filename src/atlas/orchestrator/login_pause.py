@@ -223,7 +223,7 @@ async def _network(tick: _Tick, product: int, triggers: list[dict]) -> str | Non
         if tick.now - prior["acknowledged_at"] < SEEN_FOR:
             return None  # seen by a person within the hour: no page yet
     if prior is None:  # a new ask: its login test first, outside any transaction
-        login = await ask_login.login_test(tick.root, tick.names[product])
+        login = await ask_login.login_test(tick.root, tick.names[product], tick.now)
         prior, mode = {"data": {"login": login}}, "new"
     async with tick.db.transaction() as conn:
         return await _ask(conn, product, triggers, prior | {"mode": mode}, tick.now)
@@ -259,7 +259,7 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     message = (PAYMENT_ASK if paid else ASK_MESSAGE).format(
         **data | {"since": datetime.fromisoformat(since)},
         named=_named(triggers),
-        login=ask_login.words(data["login"]),
+        login=ask_login.words(data["login"], prior["mode"] == "new"),
         state=STILL if prior["mode"] == "reopen" else "NOT paused",
         commands=COMMANDS.format(network=network),
     )

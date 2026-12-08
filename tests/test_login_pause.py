@@ -493,6 +493,7 @@ async def test_the_ask_shows_a_refused_login_test_once_and_it_decides_nothing(
     assert done == ASKED and state(places) == (True, True, True)  # refused: still not paused
     ((_, data, message, _, _),) = query(database, ASKS)
     assert data["login"] == {
+        "at": NOW.isoformat(),
         "verdict": "refused",
         "completed": 5,
         "successes": 0,
@@ -503,7 +504,8 @@ async def test_the_ask_shows_a_refused_login_test_once_and_it_decides_nothing(
     await refused_pulses(tmp_path, database, db, k=12)
     later = await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1))
     assert later["updated"] == ["alpha"] and login == ["alpha"]  # once per ask, not per trigger
-    assert "Login test now: refused" in query(database, ASKS)[0][2]  # the update keeps it
+    # The update keeps the ask's test, with its time: it is not run again.
+    assert "Login test at 13:10 UTC: refused, 0 of 5 answered" in query(database, ASKS)[0][2]
 
 
 @pytest.mark.parametrize(
@@ -554,13 +556,14 @@ async def test_an_ask_acknowledged_by_hand_pages_again_only_after_an_hour(
     assert done == NOTHING | {"reopened": ["alpha"]}
     ((acknowledged, _, message, _, occurrences),) = query(database, ASKS)
     assert not acknowledged and occurrences == 2
-    assert f"{PASSED_WORDS} NOT paused, still awaiting a decision. To pause:" in message
+    reopened = "Login test at 13:10 UTC: passed, 5 of 5 answered, 0 refused. NOT paused, still "
+    assert reopened + "awaiting a decision. To pause:" in message
     assert login == ["alpha"]  # the reopened ask keeps its login test
     assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=61)) == NOTHING
     assert state(places) == (True, True, True)
 
 
-async def test_keep_network_after_a_hand_acknowledgment_ends_the_ask(database, db, tmp_path):
+async def test_keep_network_after_a_hand_acknowledgment_ends_the_ask(database, db, tmp_path, login):
     places, alpha, _ = await asked(database, db, tmp_path)
     with connect(database) as conn:
         conn.execute(SEEN, (NOW,))
@@ -569,3 +572,10 @@ async def test_keep_network_after_a_hand_acknowledgment_ends_the_ask(database, d
     assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=60)) == NOTHING
     assert [row[0] for row in query(database, ASKS)] == [True]
     assert query(database, TRIGGERS) == [(True,)]
+    # A refusal after the keep is a new ask, with its own login test, not the old one reopened.
+    later = datetime.now(UTC) + timedelta(minutes=5)
+    await browser_trigger(tmp_path, database, alpha, refused=8, finished=later)
+    tick = await login_pause.login_pause(db, places.root, later + timedelta(minutes=1))
+    assert tick == ASKED and login == ["alpha", "alpha"]
+    asks = query(database, ASKS)
+    assert [row[0] for row in asks] == [True, False] and PASSED_WORDS in asks[1][2]
