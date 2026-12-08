@@ -94,7 +94,7 @@ func TestAMissingTargetIsFilledFromALongerRange(t *testing.T) {
 	for _, label := range []string{"24h", "7d"} {
 		for i, p := range s.Products {
 			o, w := p.Windows[label].SuccessOverall, wants[i]
-			if !near(o.Score, w.score) || o.Rank != w.rank || o.RankedOf != 4 || o.Status != scoreRanked {
+			if !near(o.Score, w.score.F()) || o.Rank != w.rank || o.RankedOf != 4 || o.Status != scoreRanked {
 				t.Errorf("%s %s: %v rank %v of %v %s, want %v rank %v of 4 ranked", label, p.Provider, o.Score, o.Rank, o.RankedOf, o.Status, w.score, w.rank)
 			}
 		}
