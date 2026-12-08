@@ -4,8 +4,11 @@
 # burst twice, each on a fresh database: "before" serves origin/main's code (imports on
 # asyncio's default executor, min(32, CPUs + 4) threads, backlog 128, no per-network limit),
 # "after" this checkout's with UPLOAD-PEAK-2 turned on (results.ingest_per_network 2,
-# ATLAS_INGEST_THREADS=48, ATLAS_LISTEN_BACKLOG=1024). The lines also go to burst-out.txt.
+# ATLAS_INGEST_THREADS=48, ATLAS_LISTEN_BACKLOG=1024). With `offload` first (LOOP-IO-1), the same
+# burst before (origin/main) and after with the same arguments, each served through
+# tests/loop_probe_server.py (--probe). The lines also go to burst-out.txt.
 #   sh tests/upload_burst.sh compare [--uploads 2000 --spread 120 ...]
+#   sh tests/upload_burst.sh offload --uploads 1500 --spread 5 --env ATLAS_INGEST_THREADS=20
 set -eu
 if [ "$(id -u)" = 0 ]; then  # initdb refuses root: the same job as an unprivileged user
   id burst >/dev/null 2>&1 || useradd -m burst
@@ -32,6 +35,13 @@ if [ "${1:-}" = compare ]; then
   uv run --no-editable python tests/upload_burst.py --label before --server-src "$before/src" "$@"
   uv run --no-editable python tests/upload_burst.py --label after --per-network 2 \
     --env ATLAS_INGEST_THREADS=48 --env ATLAS_LISTEN_BACKLOG=1024 "$@"
+elif [ "${1:-}" = offload ]; then  # LOOP-IO-1: the same burst and settings, before and after
+  shift
+  before="$HOME/before"
+  rm -rf "$before"
+  git -c safe.directory="$PWD" worktree add --detach "$before" origin/main >/dev/null 2>&1
+  uv run --no-editable python tests/upload_burst.py --label before --probe --server-src "$before/src" "$@"
+  uv run --no-editable python tests/upload_burst.py --label after --probe "$@"
 else
   uv run --no-editable python tests/upload_burst.py "$@"
 fi

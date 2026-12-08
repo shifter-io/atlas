@@ -119,11 +119,11 @@ async def test_a_busy_or_failed_pool_answers_retry_and_a_second_failure_refuses(
         PoolFailed("it died", True),
     ]
 
-    async def failing(directory, key=None):
+    async def failing(job, key=None):
         assert key == batch_id
         raise failures.pop(0)
 
-    pool.reenrich = failing
+    pool.prepare = failing  # LOOP-IO-1: the upload's one pool call
     url = f"/v1/results?batch_id={batch_id}"
     for _ in range(2):  # busy, then the first failure: the node retries
         with caplog.at_level(logging.INFO, logger="atlas.orchestrator.api"):

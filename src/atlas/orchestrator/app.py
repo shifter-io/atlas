@@ -32,7 +32,8 @@ default as before. It is a systemd drop-in and a restart, like the settings abov
 
 PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in a process pool of
 ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads; 0 turns
-the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1).
+the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1). LOOP-IO-1: with the pool,
+each census and pulse upload is prepared (extracted, checked, re-enriched) in one of its tasks.
 """
 
 from __future__ import annotations

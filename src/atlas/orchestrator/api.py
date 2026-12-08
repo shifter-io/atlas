@@ -23,7 +23,6 @@ import json
 import logging
 import re
 import ssl
-import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -43,8 +42,9 @@ from . import (
     pulse_enrich,
     results_watch,
     upload_expect,
+    upload_prep,
 )
-from .archive import ArchiveError, check_rows, unpack
+from .archive import ArchiveError
 from .db import DEFAULTS, Database, setting
 from .events import raise_alert
 from .nodes import token_hash
@@ -360,12 +360,6 @@ def _check_sha256(sent: str | None, digests: dict[str, Any]) -> None:
         raise _error(web.HTTPBadRequest, ERROR_CHECKSUM_MISMATCH)
 
 
-def _open_upload(archive: Path, directory: Path, limit: int) -> Any:
-    directory.mkdir(mode=0o700)
-    unpack(archive, directory, max_bytes=limit)
-    return json.loads((directory / "summary.json").read_text())
-
-
 async def _reject(request: web.Request, batch_id: int, reason: str, kind: str) -> None:
     """A run whose upload cannot be ingested fails now rather than waiting for the reaper."""
     db, node = request.app[DB_KEY], request[NODE_KEY]
@@ -436,22 +430,20 @@ async def _upload(
     limits, bounds, spool_dir, (limit, wait) = await _upload_settings(db)
     early, off = upload_expect.expects(request), (None, wait, None)
     held = (limit, wait, wait if early else None)  # early: refused at once past the wait
-    with tempfile.TemporaryDirectory(prefix="atlas-upload-") as temporary:
-        archive, directory = Path(temporary, "run.tar.gz"), Path(temporary, "run")
+    pool, pulse = request.app.get(cpu_pool.CPU_POOL_KEY), run["kind"] == "pulse"
+    small = pool is not None and upload_prep.small(request.content_length, limits[0])
+    async with upload_prep.temporary_folder("atlas-upload-", make=not small) as folder:
+        upload = upload_prep.Upload(folder, sent, limits, bounds, pool, small)
         async with _admitted(request, network, held if early else off, batch_id):
             await upload_expect.send_continue(request)
-            _check_sha256(sent, await _receive(request, archive, *limits))
-            summary = await _summary(request, run, archive, directory, bounds)
-            pulse = run["kind"] == "pulse"
-            if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
-                await _enrich(request, batch_id, directory, summary)
+            summary = await _prepared(request, run, upload)
             async with _admitted(request, network, off if early else held, batch_id):
                 imported = await _ingest(
-                    request, batch_id, directory, ip_rows=not pulse, counters=pulse
+                    request, batch_id, folder / upload_prep.RUN, ip_rows=not pulse, counters=pulse
                 )
         request.app[ADMISSION_KEY].stored(batch_id)
         if spool_dir:  # the raw file this update used (ARCHIVE-1: 30 days here, then Spaces)
-            await _spool(db, spool_dir, run, summary, archive)
+            await _spool(db, spool_dir, run, summary, folder / upload_prep.ARCHIVE)
     status = await nodework.finish_run(db, node, batch_id, summary, imported["run_key"])
     return web.json_response(
         {
@@ -513,58 +505,84 @@ def _answered(run: dict[str, Any]) -> web.Response | None:
     return None
 
 
-async def _summary(
-    request: web.Request,
-    run: dict[str, Any],
-    archive: Path,
-    directory: Path,
-    bounds: tuple[int, int],
-) -> dict[str, Any]:
-    """Extract the upload and check its summary.json is this node's run, within `bounds`
-    (extracted bytes, declared artifact rows): 400 and a failed run when it is not."""
-    extracted, rows = bounds
+async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_prep.Upload) -> dict:
+    """The upload received, extracted, checked as this node's run within its bounds (else 400 and
+    a failed run) and, for a pulse run, re-enriched: its summary. With the CPU pool all but the
+    receiving is one pool call (LOOP-IO-1); without it, on threads as before."""
+    job = await _received(request, run, upload)
+    db, batch_id, pulse = request.app[DB_KEY], run["batch_id"], run["kind"] == "pulse"
+    if upload.pool is None:
+        prepared = await _checked(request, run, asyncio.to_thread(upload_prep.prepare, job))
+        if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
+            enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
+            await pulse_enrich.enrich(
+                db, enricher, batch_id, upload.folder / upload_prep.RUN, prepared["summary"]
+            )
+        return prepared["summary"]
+    async with _pool_errors(request, batch_id, pulse):
+        prepared = await _checked(request, run, upload.pool.prepare(job, key=batch_id))
+    if prepared["summary"] is None:  # the body is not the sha256 sent: nothing was extracted
+        _check_sha256(upload.sent, prepared["digests"])
+    await pulse_enrich.report(db, batch_id, prepared["enrichment"])
+    return prepared["summary"]
+
+
+async def _received(
+    request: web.Request, run: dict[str, Any], upload: upload_prep.Upload
+) -> upload_prep.Job:
+    """The upload's body received (a small one in memory, else streamed to its folder and its
+    sha256 checked): its upload_prep.Job."""
+    body = None
+    if upload.small:
+        body = await _read(request, upload.limits[1])
+    else:
+        archive = upload.folder / upload_prep.ARCHIVE
+        _check_sha256(upload.sent, await _receive(request, archive, *upload.limits))
+    return upload.job(body, request[NODE_KEY], run)
+
+
+async def _read(request: web.Request, seconds: float) -> bytes:
+    """A small upload's whole body; 408 when not received within `seconds`."""
     try:
-        summary = await asyncio.to_thread(_open_upload, archive, directory, extracted)
-        _check_summary(summary, request[NODE_KEY], run)
-        check_rows(summary, rows)
+        async with asyncio.timeout(seconds):
+            return await request.read()
+    except TimeoutError:
+        raise _error(web.HTTPRequestTimeout, "upload_timeout") from None
+
+
+async def _checked(request: web.Request, run: dict[str, Any], work: Awaitable[dict]) -> dict:
+    """`work`'s upload_prep.prepare result: 400 and a failed run when it refused the archive."""
+    try:
+        return await work
     except (ArchiveError, json.JSONDecodeError, UnicodeDecodeError, AttributeError) as exc:
         reason = str(exc) if isinstance(exc, ArchiveError) else "unreadable summary.json"
         await _reject(request, run["batch_id"], f"bad archive: {reason}", "results_rejected")
         raise _error(web.HTTPBadRequest, reason) from None
-    return summary
 
 
-async def _enrich(request: web.Request, batch_id: int, directory: Path, summary: dict) -> None:
-    """pulse_enrich.enrich, in the app's CPU pool if set (PROC-OFFLOAD-1): 503 ingest_busy when
-    it has no worker free or lost the call (the node retries), 422 and a failed run when it lost
-    this batch's call before (a run that hangs or kills its worker is not retried for ever)."""
-    enricher = pulse_enrich.for_app(request.app)
+@contextlib.asynccontextmanager
+async def _pool_errors(request: web.Request, batch_id: int, pulse: bool) -> AsyncIterator[None]:
+    """The CPU pool's refusals (PROC-OFFLOAD-1): 503 ingest_busy when it has no worker free or
+    lost the call (the node retries), 422 and a failed run when it lost this batch's call before
+    (a run that hangs or kills its worker is not retried for ever); a census run's error names
+    the preparation."""
     try:
-        await pulse_enrich.enrich(request.app[DB_KEY], enricher, batch_id, directory, summary)
+        yield
     except cpu_pool.PoolBusy as exc:
         log.info(
             "upload CPU pool busy: batch %s (%s) %s", batch_id, request[NODE_KEY]["provider"], exc
         )
         raise _ingest_busy() from None
     except cpu_pool.PoolFailed as exc:
-        log.warning("enrichment of batch %s failed: %s", batch_id, exc)
+        what = "enrichment" if pulse else "upload preparation"
+        log.warning("%s of batch %s failed: %s", what, batch_id, exc)
         if not exc.repeated:
             raise _ingest_busy() from None
-        await _reject(request, batch_id, f"enrichment failed twice: {exc}", "ingest_failed")
+        await _reject(request, batch_id, f"{what} failed twice: {exc}", "ingest_failed")
         raise web.HTTPUnprocessableEntity(
             text=json.dumps({"error": "ingest_rejected", "reason": "enrichment_failed"}),
             content_type="application/json",
         ) from None
-
-
-def _check_summary(summary: Any, node: dict[str, Any], run: dict[str, Any]) -> None:
-    if not isinstance(summary, dict):
-        raise ArchiveError("summary.json must be an object")
-    config, target = summary.get("config") or {}, summary.get("target") or {}
-    if (config.get("provider"), config.get("product")) != (node["provider"], node["product"]):
-        raise ArchiveError("results belong to another provider or product")
-    if target.get("id") != run["target_id"]:
-        raise ArchiveError("results are for another target")
 
 
 def _ingest_busy(retry_after: int | None = None) -> web.HTTPException:

@@ -258,6 +258,8 @@ def start_server(args, work: Path, database: Path) -> tuple[subprocess.Popen, st
     if args.server_src:
         env["PYTHONPATH"] = str(Path(args.server_src).resolve())
     argv = [sys.executable, "-c", "from atlas.cli import main; raise SystemExit(main())"]
+    if args.probe:  # LOOP-IO-1: the loop's pauses, thread hops and pool tasks
+        argv = [sys.executable, str(ROOT / "tests" / "loop_probe_server.py")]
     argv += ["orchestrator", "--host", "127.0.0.1", "--port", str(args.port)]
     argv += ["--database-file", str(database), "--tls-cert", str(cert), "--tls-key", str(key)]
     log = (work / "orchestrator.log").open("w")
@@ -304,14 +306,31 @@ async def main_async(args) -> None:
         names = ("label", "uploads", "networks", "spread", "requests", "per_network")
         head = {n: getattr(args, n) for n in names}
         print(json.dumps(head | {"env": args.env, "server_src": args.server_src}), flush=True)
-        print(json.dumps(await burst(args, database, url, runs, bodies), indent=1), flush=True)
+        result = await burst(args, database, url, runs, bodies)
+        print(json.dumps(result, indent=1), flush=True)
     finally:
         server.terminate()
         server.wait(60)
         lines = (work / "orchestrator.log").read_text().splitlines()
-        marks = ("listen backlog", "import threads")
+        marks = ("listen backlog", "import threads", "upload CPU pool")
         started = [line for line in lines if any(mark in line for mark in marks)]
         print("\n".join(started + lines[-5:]), file=sys.stderr)
+    if args.probe:
+        print(json.dumps(probed(lines, result), indent=1), flush=True)
+
+
+def probed(lines: list[str], result: dict) -> dict:
+    """tests/loop_probe_server.py's LOOP-PROBE line, with its counts per upload answered."""
+    found = [line.split("LOOP-PROBE ", 1)[1] for line in lines if "LOOP-PROBE " in line]
+    if not found:
+        return {"probe": "no LOOP-PROBE line in orchestrator.log"}
+    probe, answers = json.loads(found[-1]), max(result["answers"], 1)
+    hops = sum(probe["executor_calls"].values()) + sum(probe["cpu_pool"]["tasks"].values())
+    probe["thread_and_pool_hops_per_upload"] = round(hops / answers, 2)
+    probe["loop_fs_calls_per_upload"] = round(
+        sum(probe["loop_thread_fs_calls"].values()) / answers, 2
+    )
+    return {"probe": probe}
 
 
 def main() -> None:
@@ -326,6 +345,7 @@ def main() -> None:
     parser.add_argument("--env", action="append", default=[], help="NAME=value for the server")
     parser.add_argument("--server-src", help="the src/ directory of the code to serve")
     parser.add_argument("--per-network", type=int, help="results.ingest_per_network to set")
+    parser.add_argument("--probe", action="store_true", help="serve through loop_probe_server")
     asyncio.run(main_async(parser.parse_args()))
 
 

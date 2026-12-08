@@ -6,12 +6,14 @@ the process shares one GIL. So the CPU-bound part of an upload, the manager's DB
 rewrite of each exit IP (enrichment.SharedEnricher.reenrich, PULSE-ENRICH-1), runs in worker
 processes: a ProcessPoolExecutor using spawn, ATLAS_UPLOAD_CPU_WORKERS processes (default
 max(2, CPUs / 4)), each opening the DB-IP file once (its initializer) and none a database
-connection. Extraction and the import stay in threads: they mostly wait on zlib and the
-database, which release the GIL.
+connection. The import stays in threads: it mostly waits on the database, which releases the
+GIL. LOOP-IO-1: an upload's whole preparation (upload_prep.prepare: a small body written and
+hashed, extracted, its summary checked, re-enriched) is one call, so its tar and JSON work
+leaves the orchestrator's threads too.
 
-Only a run directory's path goes in and a plain dict comes out; the run's own errors
-(Unavailable, ValueError, OSError ...) come back as they are and take today's branches. The pool
-never wedges an upload:
+Only plain values (a run directory's path, an upload_prep.Job) go in and a plain dict comes
+out; the run's own errors (Unavailable, ValueError, OSError ...) come back as they are and take
+today's branches. The pool never wedges an upload:
 - a call waits at most QUEUE_WAIT_S for a free worker, else PoolBusy (the upload's 503
   ingest_busy, which the node retries);
 - a call running past RUN_TIMEOUT_S, one whose worker died or one that ran out of the memory
@@ -47,6 +49,7 @@ from typing import Any
 from aiohttp import web
 
 from ..enrichment import SharedEnricher, Unavailable
+from . import upload_prep
 
 log = logging.getLogger(__name__)
 
@@ -126,6 +129,11 @@ def _reenrich(directory: str) -> dict[str, Any]:
     return _enricher.reenrich(directory)
 
 
+def _prepare(job: upload_prep.Job) -> dict[str, Any]:
+    """In a worker: a whole upload's preparation (LOOP-IO-1) with the worker's own reader."""
+    return upload_prep.prepare(job, _enricher)
+
+
 def _ready() -> None:
     """In a worker: nothing; submitted at start so the workers spawn before the first upload."""
 
@@ -159,6 +167,9 @@ class CpuPool:
 
     async def reenrich(self, directory: str | Path, key: Any = None) -> dict[str, Any]:
         return await self.call(key, _reenrich, str(directory))
+
+    async def prepare(self, job: upload_prep.Job, key: Any = None) -> dict[str, Any]:
+        return await self.call(key, _prepare, job)
 
     async def call(self, key: Any, function: Any, *args: Any) -> Any:
         """function(*args) in a worker; `key` (a batch id) names the call for repeated

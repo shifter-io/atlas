@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +57,7 @@ from .api import (
 from .archive import MAX_MEMBERS, check_rows, unpack
 from .db import Database, session, setting
 from .events import raise_alert
+from .upload_prep import temporary_folder
 
 # The errors of a run the reaper failed: an upload for it is late data, not a conflict.
 REAPED = ("stale", "not_started", "deadline")
@@ -179,8 +179,7 @@ async def _receive_and_lock(
 ) -> web.Response:
     size = int(config["results.max_upload_bytes"])
     seconds = float(config["results.upload_timeout_seconds"])
-    with tempfile.TemporaryDirectory(prefix="atlas-browser-") as temporary:
-        work = Path(temporary)
+    async with temporary_folder("atlas-browser-") as work:  # made and removed off the loop
         digests = await _receive(request, work / "bundle.tar.gz", size, seconds)
         _check_sha256(sent, digests)
         try:
