@@ -1,6 +1,7 @@
 """scripts/chrome-update.sh (CHROME-CURRENT-1), the browser mini's Chrome update by hand, against
-fake curl, hdiutil, codesign, plutil, ditto, pgrep and sleep on PATH, a fake /Applications and a
-fake browser node log. It runs under the Linux bash of CI; the script keeps to bash 3.2 (macOS)."""
+fake curl, hdiutil, codesign, spctl, plutil, ditto, pgrep and sleep on PATH, a fake /Applications
+and a fake browser node log. It runs under the Linux bash of CI; the script keeps to bash 3.2
+(macOS)."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="GNU tools")
 FAKE = r"""
 import json, os, shutil, sys
 from pathlib import Path
+FINDER_INFO = "finder-info-xattr"
 fake = Path(os.environ["FAKE"])
 tool, args = Path(sys.argv[0]).name, sys.argv[1:]
 with open(fake / "argv.jsonl", "a") as log:
@@ -40,15 +42,24 @@ elif tool == "hdiutil" and args[0] == "attach":
     info = Path(args[args.index("-mountpoint") + 1]) / "Google Chrome.app" / "Contents"
     info.mkdir(parents=True)
     (info / "Info.plist").write_text(text("offered", "158.0.8127.37"))
+    # Chrome 159's installer app carries com.apple.FinderInfo xattrs; this file stands for them.
+    (info / FINDER_INFO).write_text("xattr")
 elif tool == "codesign":
     if args[0] == "--verify":
-        sys.exit(1 if (fake / "badsig").exists() else 0)
+        detritus = "--strict" in args and (Path(args[-1]) / "Contents" / FINDER_INFO).exists()
+        sys.exit(1 if (fake / "badsig").exists() or detritus else 0)
     print(f"Identifier=com.google.Chrome\nTeamIdentifier={text('team', 'EQHXZ8M8AV')}",
           file=sys.stderr)
+elif tool == "spctl":
+    refused = (fake / "spctl_refuses").exists()
+    print(f"{args[-1]}: {'rejected' if refused else 'accepted'}", file=sys.stderr)
+    print(f"source={text('spctl_source', 'Notarized Developer ID')}", file=sys.stderr)
+    sys.exit(3 if refused else 0)
 elif tool == "plutil":
     print(Path(args[-1]).read_text())
 elif tool == "ditto":
-    shutil.copytree(args[0], args[1])
+    ignore = shutil.ignore_patterns(FINDER_INFO) if "--noextattr" in args else None
+    shutil.copytree(args[-2], args[-1], ignore=ignore)
 elif tool == "pgrep":
     left = int(text("busy", "0"))
     if left:
@@ -65,7 +76,7 @@ class Mini:
         self.apps = tmp / "Applications"
         for d in (self.fake, self.bin, self.tmp, self.apps):
             d.mkdir()
-        for tool in ("curl", "hdiutil", "codesign", "plutil", "ditto", "pgrep", "sleep"):
+        for tool in ("curl", "hdiutil", "codesign", "spctl", "plutil", "ditto", "pgrep", "sleep"):
             path = self.bin / tool
             path.write_text(f"#!{sys.executable}\n{FAKE}")
             path.chmod(0o755)
@@ -137,6 +148,24 @@ def test_an_older_chrome_is_replaced_by_the_signed_current_stable(mini):
     assert mini.calls("curl")[0][-1].startswith("https://dl.google.com/chrome/mac/")
 
 
+def test_the_checks_run_on_the_xattr_free_staged_copy_never_on_the_mount(mini):
+    """CHROME-UPDATE-FIX-1: the 159 installer's app carries Finder xattrs that --strict refuses;
+    the copy without them passes, and it is the copy that is checked and installed."""
+    mini.install("158.0.8127.37")
+    mini.set("offered", "159.0.8154.1")
+    result = mini.run()
+    assert result.returncode == 0, result.stderr
+    assert "updated Chrome 158.0.8127.37 to 159.0.8154.1" in result.stdout
+    stage = str(mini.apps / ".atlas-chrome-new.app")
+    [ditto] = mini.calls("ditto")
+    assert ditto[:2] == ["--norsrc", "--noextattr"] and ditto[-1] == stage
+    assert ditto[-2].endswith("/mnt/Google Chrome.app")
+    assert mini.calls("codesign") == [["--verify", "--deep", "--strict", stage], ["-dv", stage]]
+    assert mini.calls("spctl") == [["--assess", "--type", "execute", "-v", stage]]
+    assert not (mini.app / "Contents" / "finder-info-xattr").exists()
+    assert mini.leftovers() == []
+
+
 def test_a_missing_chrome_is_installed(mini):
     result = mini.run()
     assert result.returncode == 0, result.stderr
@@ -152,14 +181,48 @@ def test_a_current_or_newer_chrome_is_left_alone(mini, version):
     assert f"current: Chrome {version} (Stable offers 158.0.8127.37)" in result.stdout
     assert mini.version() == version and (mini.app / "Contents" / "old-only").exists()
     assert mini.calls("ditto") == [] and mini.leftovers() == []
+    assert mini.calls("codesign") == [] and mini.calls("spctl") == []  # nothing staged or checked
 
 
-def test_a_dry_run_changes_nothing(mini):
+def test_a_dry_run_stages_and_checks_under_its_temporary_folder_only(mini):
     mini.install("157.0.8103.79")
     result = mini.run("--dry-run")
     assert result.returncode == 0, result.stderr
     assert "would update Chrome 157.0.8103.79 to 158.0.8127.37" in result.stdout
-    assert mini.version() == "157.0.8103.79" and mini.calls("ditto") == []
+    assert mini.version() == "157.0.8103.79" and (mini.app / "Contents" / "old-only").exists()
+    [ditto] = mini.calls("ditto")
+    staged = ditto[-1]
+    assert staged.startswith(f"{mini.tmp}/atlas-chrome.")
+    assert staged.endswith("/stage/Google Chrome.app")
+    assert mini.calls("spctl")[0][-1] == staged and mini.calls("codesign")[0][-1] == staged
+    assert mini.leftovers() == [] and not mini.previous.exists()
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "error"),
+    [
+        ("spctl_refuses", "", "spctl refuses the new app: "),
+        ("spctl_source", "Developer ID", "not notarized (spctl source Developer ID)"),
+    ],
+)
+def test_an_app_spctl_does_not_accept_as_notarized_changes_nothing(mini, flag, value, error):
+    mini.install("157.0.8103.79")
+    mini.set(flag, value)
+    result = mini.run()
+    assert result.returncode == 1 and error in result.stderr
+    assert mini.version() == "157.0.8103.79" and mini.leftovers() == []
+    assert mini.calls("spctl")[0][-1] == str(mini.apps / ".atlas-chrome-new.app")
+
+
+def test_a_copy_that_keeps_the_xattrs_fails_the_strict_check_and_changes_nothing(mini):
+    """The 159 regression itself: had the stage kept the Finder xattrs, --strict refuses it."""
+    mini.install("157.0.8103.79")
+    fake = mini.bin / "ditto"
+    fake.write_text(fake.read_text().replace('"--noextattr" in args', "False"))
+    result = mini.run()
+    assert result.returncode == 1 and "fails its signature check (codesign)" in result.stderr
+    assert mini.version() == "157.0.8103.79" and mini.leftovers() == []
+    assert mini.calls("spctl") == []
 
 
 @pytest.mark.parametrize(
