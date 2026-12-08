@@ -139,8 +139,6 @@ RESUMED_SQL = (
 )
 
 
-
-
 def _triggers(rows: list[dict]) -> dict[int, list[dict]]:
     """The open triggers per product, each its detail with its counts and `since` (JSON)."""
     found: dict[int, list[dict]] = {}

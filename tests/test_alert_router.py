@@ -460,7 +460,7 @@ def test_every_pause_reason_pages_at_once(world: World, why: str) -> None:
     [(kind, text, _)] = world.run(ask, "sweep\tmanager:")
     assert kind == "page" and why in text and "did not heal" not in text  # no grace
     paused = opened("manager:network_paused:7:20270115T081000", kind="network_paused", text=why)
-    assert world.run(paused, "sweep\tmanager:") == []  # a person's pause: the digest only
+    assert world.run(ask, paused, "sweep\tmanager:") == []  # a person's pause: the digest only
 
 
 def test_a_lost_node_row_closes_after_the_next_hour_and_never_reminds(world) -> None:
