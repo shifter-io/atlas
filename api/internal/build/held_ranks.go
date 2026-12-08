@@ -2,42 +2,54 @@ package build
 
 import (
 	"slices"
-	"strings"
+	"sort"
 
 	"github.com/shifter-io/atlas/api/internal/model"
 	"github.com/shifter-io/atlas/api/internal/snap"
 	"github.com/shifter-io/atlas/api/internal/store"
 )
 
-// Held ranks (FREEZE-HELD-2). A held window (snap.Window.Held: a network not
-// measured, STANDING-FREEZE-1) keeps the ranks of the build its values are
-// from, and the calculation ranks each frozen score among the measured ones
-// (calculated/standing.py rerank()): a measured network below it moves one
-// place down, and a frozen one kept at its rank at the stop can share a
-// number with a measured one. The API never ranks a held value among current
-// ones: it ranks the measured networks among themselves, as if no network
-// were held, and serves a held window's ranks of held values as null (na
-// reason held), the network listed after the ranked ones (rankingLess,
-// rankLess). Re-ranked here, in the snapshot, before any answer reads it:
-// the balanced Atlas Score by its rule (calculated/window_scoring.py rank():
-// ready or retained scores, ties share the better rank, none with fewer than
-// two) and the Success x/10, challenge and browser overalls by theirs
-// (target_scores.py _rank(): every score, ties share the average place,
-// rankedOf how many); a held window's target scores lose their ranks too.
-// The answers' own ranks of held values (uptime, value, the targets' cells,
-// latency) leave it out where they rank. Its current values (currentFields)
-// rank with the current windows like any other network's (rankPeriod). A
-// kind and range with no held window is left as published.
+// Held ranks (HELD-RANK-1). A held window (snap.Window.Held: a network not
+// measured, STANDING-FREEZE-1) is ranked with the measured ones, never left
+// without a rank. A frozen window ranks by its kept score, the held copy's,
+// by the calculation's rule (calculated/standing.py rerank() and place()):
+// the measured networks in score order, each frozen one after every better
+// score and never above its stored rank. That rank is the build's own, which
+// starts at the rank of the build its values are from and only falls when a
+// measured network passes it, so a frozen network never moves up while held.
+// The calculation then lifts a frozen rank back to that floor, which can put
+// two networks on one number; here the order is numbered again by place,
+// 1..N, only adjacent equal scores sharing, by each ranking's tie rule: the
+// balanced Atlas Score (window_scoring.py rank(): ready or retained scores,
+// ties share the better rank, none with fewer than two), and the Success
+// x/10, challenge and browser overalls and each target's scores
+// (target_scores.py _rank(): ties share the average place, rankedOf how
+// many). A stopped window (no kept values) ranks last, every stopped one on
+// the place after the ranked ones, counted in rankedOf. A held window's
+// statuses are its kept ones. Re-ranked here, in the snapshot, before any
+// answer reads it and after the partial rule (rankPartialScores: a partial
+// score stays unranked). The published value rank is placed by the same
+// rule (placeHeldValueRanks); the answers' own ranks (uptime, the targets'
+// cells, latency) rank a held value among the current ones, with no floor.
+// Each network keeps its stored previous rank: the calculation's ranks are
+// this order, so a network that kept its place is not shown moving. A kind,
+// cohort and range with no held window is left as published.
 
-// NAHeld is the reason of a held network's null rank (answer_na.go).
+// NAHeld was the reason of a held range's null rank (FREEZE-HELD-2). Since
+// HELD-RANK-1 no rank is null for being held; the code stays in /v1/codes.
 const NAHeld = "held"
+
+// scoreHeld was the status of a held range's ranked score
+// (API-HELD-STATUS-1). Since HELD-RANK-1 a held score keeps its own status;
+// the code stays in /v1/codes.
+const scoreHeld = "held"
 
 // heldGroup is the windows ranked together: one kind, cohort and range.
 type heldGroup struct{ kind, cohort, label string }
 
-// unmixHeldRanks re-ranks, in place, every kind, cohort and range of s that
-// holds a held window.
-func unmixHeldRanks(s *snap.Snapshot) {
+// rankHeld ranks, in place, every kind, cohort and range of s that holds a
+// held window.
+func rankHeld(s *snap.Snapshot) {
 	if s == nil {
 		return
 	}
@@ -49,198 +61,217 @@ func unmixHeldRanks(s *snap.Snapshot) {
 		}
 	}
 	for _, ws := range groups {
-		if !slices.ContainsFunc(ws, snap.Window.Held) {
-			continue
-		}
-		measured, before := []snap.Window{}, []Num{}
-		for _, w := range ws {
-			if w.Held() {
-				before = append(before, w.Scores[RankingProfile].PreviousRank)
-				unrankHeld(w)
-			} else {
-				measured = append(measured, w)
-			}
-		}
-		rankBalanced(measured, before)
-		for _, found := range overallsByKey(measured) {
-			rankOveralls(found)
+		if slices.ContainsFunc(ws, snap.Window.Held) {
+			rankHeldGroup(ws)
 		}
 	}
 }
 
-// rankBalanced ranks the measured windows' balanced scores, and gives each
-// its previous rank as if no network had been held in the previous build
-// either: minus the held windows' previous ranks above it (heldBefore), so a
-// network that kept its place is not shown moving.
-func rankBalanced(measured []snap.Window, heldBefore []Num) {
-	eligible := []snap.Window{}
-	for _, w := range measured {
+// rankHeldGroup ranks one group's balanced scores, overalls and target
+// scores; a ranking without a held member keeps the calculation's ranks.
+func rankHeldGroup(ws []snap.Window) {
+	balanced, others := &heldRanking{}, map[string]*heldRanking{}
+	for _, w := range ws {
 		if s, ok := w.Scores[RankingProfile]; ok {
-			s.Rank, s.PreviousRank = nan, unmixedPrevious(s.PreviousRank, heldBefore)
-			w.Scores[RankingProfile] = s
-			if s.Score.OK() && (s.State == "ready" || s.State == "retained") {
-				eligible = append(eligible, w)
+			balanced.add(w, scoreRef{s.Score, s.Rank, s.State == "ready" || s.State == "retained", true, balancedSetter(w)})
+		}
+		for key, ref := range scoreRefs(w) {
+			if others[key] == nil {
+				others[key] = &heldRanking{}
 			}
+			others[key].add(w, ref)
 		}
 	}
-	if len(eligible) < 2 {
-		return
+	balanced.rank(false, 2)
+	for _, r := range others {
+		r.rank(true, 1)
 	}
-	for _, w := range eligible {
+}
+
+// balancedSetter sets window w's balanced rank. A frozen window's previous
+// rank is at most its rank: a frozen network never moves up, and its stored
+// previous rank is the calculation's, which a tie or a floor past the last
+// place can leave one worse than this numbering.
+func balancedSetter(w snap.Window) func(rank, of Num) {
+	return func(rank, _ Num) {
 		s := w.Scores[RankingProfile]
-		rank := 1
-		for _, o := range eligible {
-			if o.Scores[RankingProfile].Score > s.Score {
-				rank++
-			}
+		s.Rank = rank
+		if w.Held() && s.PreviousRank > rank {
+			s.PreviousRank = rank
 		}
-		s.Rank = Num(rank)
 		w.Scores[RankingProfile] = s
 	}
 }
 
-// unmixedPrevious is previous minus the held previous ranks better than it;
-// NaN stays NaN.
-func unmixedPrevious(previous Num, heldBefore []Num) Num {
-	if !previous.OK() {
-		return previous
-	}
-	out := previous
-	for _, h := range heldBefore {
-		if h.OK() && h < previous {
-			out--
-		}
-	}
-	return out
+// scoreRef is one ranked score of a window: its score and stored rank,
+// whether a measured one is ranked (a frozen one is when it has a stored
+// rank), whether a stopped window ranks last on it (the Atlas Score and the
+// overalls; a target score of a stopped window has no value to rank), and
+// how to set its rank and rankedOf.
+type scoreRef struct {
+	score, rank    Num
+	eligible, last bool
+	set            func(rank, of Num)
 }
 
-// overallRef is one ranked overall score of a window and how to set its rank
-// and rankedOf.
-type overallRef struct {
-	score Num
-	set   func(rank, of Num)
-}
-
-// overallsByKey is the measured windows' overall scores with a score, by
-// overall (success, challenge, each browser engine's).
-func overallsByKey(measured []snap.Window) map[string][]overallRef {
-	out := map[string][]overallRef{}
-	for _, w := range measured {
-		for key, ref := range overallRefs(w) {
-			if ref.score.OK() {
-				out[key] = append(out[key], ref)
-			}
-		}
-	}
-	return out
-}
-
-// overallRefs is window w's overall scores by key.
-func overallRefs(w snap.Window) map[string]overallRef {
-	out := map[string]overallRef{}
+// scoreRefs is window w's overall and target scores by ranking: an overall
+// is ranked unless partial (PARTIAL-RANK-1), a target score when the
+// calculation ranked it.
+func scoreRefs(w snap.Window) map[string]scoreRef {
+	out := map[string]scoreRef{}
 	for key, o := range map[string]*snap.SuccessOverall{"success": w.SuccessOverall, "challenge": w.ChallengeOverall} {
 		if o != nil {
-			out[key] = overallRef{o.Score, func(rank, of Num) { o.Rank, o.RankedOf = rank, of }}
+			out[key] = scoreRef{o.Score, o.Rank, o.Status != scorePartial, true, func(rank, of Num) { o.Rank, o.RankedOf = rank, of }}
 		}
 	}
 	for engine, b := range w.BrowserOverall {
-		out["browser|"+engine] = overallRef{b.Success.Score, func(rank, of Num) {
+		out["browser|"+engine] = scoreRef{b.Success.Score, b.Success.Rank, b.Success.Status != scorePartial, true, func(rank, of Num) {
+			b := w.BrowserOverall[engine]
 			b.Success.Rank, b.Success.RankedOf = rank, of
 			w.BrowserOverall[engine] = b
 		}}
 	}
-	return out
-}
-
-// rankOveralls ranks found by score, ties sharing the average place.
-func rankOveralls(found []overallRef) {
-	values := make([]float64, len(found))
-	for i, ref := range found {
-		values[i] = ref.score.F()
-	}
-	for i, rank := range averageRanks(values) {
-		found[i].set(Num(rank), Num(len(found)))
-	}
-}
-
-// scoreHeld is the status of a held window's score that was ranked
-// (API-HELD-STATUS-1): shown, the held copy's, and not ranked among the
-// measured networks, so its status no longer says ranked.
-const scoreHeld = "held"
-
-// heldStatus is a held window's score status: held for one that claims a
-// rank (ranked, partial_targets), any other kept (it says why no rank).
-func heldStatus(status string) string {
-	if status == scoreRanked || status == scorePartialTargets {
-		return scoreHeld
-	}
-	return status
-}
-
-// unrankHeld nulls a held window's ranks: its balanced rank and previous
-// rank, its overalls' and its target scores', and marks their statuses held.
-func unrankHeld(w snap.Window) {
-	if s, ok := w.Scores[RankingProfile]; ok {
-		s.Rank, s.PreviousRank = nan, nan
-		w.Scores[RankingProfile] = s
-	}
-	for _, ref := range overallRefs(w) {
-		ref.set(nan, nan)
-	}
-	for _, o := range []*snap.SuccessOverall{w.SuccessOverall, w.ChallengeOverall} {
-		if o != nil {
-			o.Status = heldStatus(o.Status)
-		}
-	}
-	for engine, b := range w.BrowserOverall {
-		b.Success.Status = heldStatus(b.Success.Status)
-		w.BrowserOverall[engine] = b
-	}
-	for _, t := range w.Targets { // the scores are pointers: set in place
-		unrankScores(t.Scores)
+	for id, t := range w.Targets { // the scores are pointers: set in place
+		targetRefs(out, "target|"+id, t.Scores)
 		if br := t.Browser; br != nil {
-			unrankScores(br.Scores)
-			for _, e := range br.Engines {
-				unrankScores(e.Scores)
+			targetRefs(out, "browser-target|"+id, br.Scores)
+			for engine, e := range br.Engines {
+				targetRefs(out, "engine-target|"+id+"|"+engine, e.Scores)
 			}
 		}
 	}
+	return out
 }
 
-func unrankScores(s *snap.TargetScores) {
+// targetRefs adds a target's success, challenge and block scores under key.
+func targetRefs(out map[string]scoreRef, key string, s *snap.TargetScores) {
 	if s == nil {
 		return
 	}
-	for _, m := range []*snap.MetricScore{&s.Success, &s.Challenge, &s.Block} {
-		m.Rank, m.RankedOf, m.Status = nan, nan, heldStatus(m.Status)
+	for metric, m := range map[string]*snap.MetricScore{"success": &s.Success, "challenge": &s.Challenge, "block": &s.Block} {
+		out[key+"|"+metric] = scoreRef{m.Score, m.Rank, m.Rank.OK(), false, func(rank, of Num) { m.Rank, m.RankedOf = rank, of }}
 	}
 }
 
-// heldCode is the reason of an N/A path under f: NAHeld for a held range's
-// null rank of a held value, "" for any other path (a current value's rank
-// keeps its own reason).
-func (f naFacts) heldCode(p string) string {
-	if !f.held || currentRank(p) {
-		return ""
-	}
-	switch p[strings.LastIndexByte(p, '.')+1:] {
-	case "rank", "rankedOf", "previousRank", "valueRankAllTargets":
-		return NAHeld
-	}
-	return ""
+// heldRanking is one ranking of a held group: its ranked members and the
+// rank setters of its stopped windows.
+type heldRanking struct {
+	members []member
+	stopped []func(rank, of Num)
+	held    bool
 }
 
-// currentRank is whether path p is a rank of a current value, which a held
-// range ranks with the current windows: a coverage tile's, the datacenter
-// share's, the price's, the exclusive score's.
-func currentRank(p string) bool {
-	for _, part := range []string{".uniqueIps.", ".countries.", ".regions.", ".cities.", ".asns.", "datacenterAsnShare.",
-		"listRate.", "exclusiveScore."} {
-		if strings.Contains("."+p, part) {
-			return true
+// add adds window w's score ref to r: a stopped window last, a frozen one
+// with a stored rank at its floor, a measured eligible one by its score.
+func (r *heldRanking) add(w snap.Window, ref scoreRef) {
+	switch {
+	case w.Standing != nil && w.Standing.Status == snap.StandingStopped:
+		if ref.last {
+			r.stopped, r.held = append(r.stopped, ref.set), true
+		}
+	case !ref.score.OK():
+	case w.Held():
+		if ref.rank.OK() && ref.rank >= 1 {
+			r.members, r.held = append(r.members, member{ref.score.F(), ref.rank.F(), ref.set}), true
+		}
+	case ref.eligible:
+		r.members = append(r.members, member{ref.score.F(), 0, ref.set})
+	}
+}
+
+// rank ranks r when it holds a held window (placeHeld; average: ties share
+// the mean place), its stopped windows after the ranked ones; with fewer
+// than least ranked members every rank stays as stored, as place() leaves
+// them.
+func (r *heldRanking) rank(average bool, least int) {
+	n, of := len(r.members), len(r.members)+len(r.stopped)
+	if !r.held || n < least {
+		return
+	}
+	placeHeld(r.members, average, of)
+	for _, set := range r.stopped {
+		set(Num(n+1), Num(of))
+	}
+}
+
+// member is one score of a held ranking: its value (higher is better), the
+// stored rank of a frozen one (floor; 0 for a measured one), and how to set
+// its rank and rankedOf.
+type member struct {
+	value, floor float64
+	set          func(rank, of Num)
+}
+
+// placeHeld ranks members by place() of the calculation: the measured ones
+// by value, then each frozen one, lowest floor first, after every better
+// value and never above its floor (at most last). Then each is numbered by
+// its place, adjacent equal values sharing the best place (average: their
+// mean place), and of is its rankedOf.
+func placeHeld(members []member, average bool, of int) {
+	var order, kept []member
+	for _, m := range members {
+		if m.floor > 0 {
+			kept = append(kept, m)
+		} else {
+			order = append(order, m)
 		}
 	}
-	return false
+	sort.SliceStable(order, func(i, j int) bool { return order[i].value > order[j].value })
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].floor < kept[j].floor })
+	for _, k := range kept {
+		above := 0
+		for _, o := range order {
+			if o.value > k.value {
+				above++
+			}
+		}
+		order = slices.Insert(order, min(max(int(k.floor)-1, above), len(order)), k)
+	}
+	for start := 0; start < len(order); {
+		end := start
+		for end+1 < len(order) && order[end+1].value == order[start].value {
+			end++
+		}
+		rank := float64(start + 1)
+		if average {
+			rank = float64(start+end)/2 + 1
+		}
+		for _, m := range order[start : end+1] {
+			m.set(Num(rank), Num(of))
+		}
+		start = end + 1
+	}
+}
+
+// placeHeldValueRanks places, in each kind of rows holding a frozen network
+// with a published valueRankAllTargets (the value component's: the measured
+// networks ranked among themselves, a frozen one at its rank of the build
+// its values are from), the frozen ones by placeHeld: cheapest first, ties
+// sharing the better rank, valueRanked how many.
+func placeHeldValueRanks(rows []RankingRow) {
+	byKind := map[string]*heldRanking{}
+	for i := range rows {
+		r := &rows[i]
+		if r.ValueRankAllTargets == nil || r.valueRanked == 0 || !r.CostPer1kAllTargets.OK() {
+			continue
+		}
+		if byKind[r.Kind] == nil {
+			byKind[r.Kind] = &heldRanking{}
+		}
+		k, floor := byKind[r.Kind], 0.0
+		if r.MeasurementState.held() {
+			k.held, floor = true, float64(*r.ValueRankAllTargets)
+		}
+		k.members = append(k.members, member{-r.CostPer1kAllTargets.F(), floor, func(rank, of Num) {
+			v := int(rank)
+			r.ValueRankAllTargets, r.valueRanked = &v, int(of)
+		}})
+	}
+	for _, k := range byKind {
+		if k.held {
+			placeHeld(k.members, false, len(k.members))
+		}
+	}
 }
 
 // The groups of fields a held range serves from the current window, not
@@ -302,18 +333,28 @@ func rankPeriod(periods map[periodKey]snap.Period, kind string, p *snap.Product,
 	return w.Period
 }
 
-// unmixedRank is row's rank as if no network had been held in its build:
-// minus the held networks of its kind ranked above it there (rows: that
-// build's and the others'); NaN when it was held itself (FREEZE-HELD-2).
-func unmixedRank(row store.RankRow, rows []store.RankRow) Num {
-	if row.Held {
-		return nan
-	}
-	rank := row.Rank
+// placedRank is row's rank in its build (rows: that build's and the
+// others') as the API ranks it: in a build with a held network of its kind,
+// that kind's ranks placed again by placeHeld from their scores, a held one
+// at its stored rank (ties share the better rank); else its stored rank.
+func placedRank(row store.RankRow, rows []store.RankRow) Num {
+	r, mine := &heldRanking{}, Num(row.Rank)
 	for _, o := range rows {
-		if o.Held && o.Kind == row.Kind && o.AsOf.Equal(row.AsOf) && o.Rank < row.Rank {
-			rank--
+		if o.Kind != row.Kind || !o.AsOf.Equal(row.AsOf) || !(o.Held || Num(o.Score).OK()) {
+			continue
 		}
+		floor, self := 0.0, o.Network == row.Network
+		if o.Held {
+			r.held, floor = true, float64(o.Rank)
+		}
+		r.members = append(r.members, member{o.Score, floor, func(rank, _ Num) {
+			if self {
+				mine = rank
+			}
+		}})
 	}
-	return Num(rank)
+	if r.held {
+		placeHeld(r.members, false, len(r.members))
+	}
+	return mine
 }

@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -13,7 +14,8 @@ import (
 	"github.com/shifter-io/atlas/api/internal/testscale"
 )
 
-// FREEZE-HELD-2: a held window's ranks are not mixed with the measured ones.
+// HELD-RANK-1: a held window is ranked with the measured ones, at its last
+// good rank, never shown without one.
 
 // heldTestWindow is a 7d window with a balanced score, its three overalls
 // and one target score at the given values and ranks among ranked of them.
@@ -54,107 +56,370 @@ func heldTestSnapshot(windows map[string]snap.Window) *snap.Snapshot {
 	return s
 }
 
-// The measured windows are ranked as if the held one were absent, and the
-// held one has no rank: the calculation's ranks (b frozen at 2, c pushed to
-// 3 and d sharing it) give way to the measured networks' own 1, 2, 3.
-func TestHeldRanksAreTheMeasuredNetworksOwn(t *testing.T) {
-	t.Parallel()
-	// The previous build was mixed the same way: b 2nd, c and d pushed down
-	// to 3rd and 4th. Among the measured ones c and d kept their places (2nd
-	// and 3rd): no move is shown.
-	held := heldTestSnapshot(map[string]snap.Window{
-		"a": withPrevious(heldTestWindow(90, "ready", 1, 10, 1, 4, snap.StandingMeasured), 1),
-		"b": withPrevious(heldTestWindow(80, "ready", 2, 9.5, 2, 4, snap.StandingFrozen), 2),
-		"c": withPrevious(heldTestWindow(70, "retained", 3, 9, 3, 4, snap.StandingMeasured), 3),
-		"d": withPrevious(heldTestWindow(60, "ready", 3, 9, 3.5, 4, snap.StandingMeasured), 4),
-		"e": withPrevious(heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured), nan),
-	})
-	absent := heldTestSnapshot(map[string]snap.Window{
-		"a": withPrevious(heldTestWindow(90, "ready", 1, 10, 1, 3, snap.StandingMeasured), 1),
-		"c": withPrevious(heldTestWindow(70, "retained", 2, 9, 2.5, 3, snap.StandingMeasured), 2),
-		"d": withPrevious(heldTestWindow(60, "ready", 3, 9, 2.5, 3, snap.StandingMeasured), 3),
-		"e": withPrevious(heldTestWindow(50, "expired", nan, nan, nan, nan, snap.StandingMeasured), nan),
-	})
-	before, _ := json.Marshal(held.Products[0].Windows["24h"])
-	unmixHeldRanks(held)
-	unmixHeldRanks(absent) // no held window: as published
-	unmixHeldRanks(nil)
-	got := map[string]snap.Product{}
-	for _, p := range held.Products {
-		got[p.Provider] = p
-	}
-	for _, p := range absent.Products {
-		x, _ := json.Marshal(got[p.Provider].Windows)
-		y, _ := json.Marshal(p.Windows)
-		if string(x) != string(y) {
-			t.Errorf("%s:\n%s\nwant (the held network absent)\n%s", p.Provider, x, y)
+// eighteen is a 7d group of 17 measured networks m00 to m16 with the Atlas
+// Scores values (their overalls a tenth of them), ranked 1 to 15, 17 and 18
+// as the calculation ranks them beside a frozen network "held" with kept
+// score kept and stored rank 16, and every previous rank its rank: nothing
+// moved since the build before.
+func eighteen(values []Num, kept Num) *snap.Snapshot {
+	windows := map[string]snap.Window{}
+	for i, v := range values {
+		rank := Num(i + 1)
+		if i >= 15 {
+			rank++
 		}
+		windows[fmt.Sprintf("m%02d", i)] = withPrevious(heldTestWindow(v, "ready", rank, v/10, rank, 18, snap.StandingMeasured), rank)
 	}
-	if after, _ := json.Marshal(held.Products[0].Windows["24h"]); string(after) != string(before) {
-		t.Errorf("a range without a held window moved:\n%s\nwas\n%s", after, before)
-	}
-	b := got["b"].Windows["7d"]
-	balanced, target := b.Scores[RankingProfile], b.Targets["generic_http"].Scores.Success
-	if balanced.Score != 80 || balanced.Rank.OK() || balanced.PreviousRank.OK() || b.SuccessOverall.Score != 9.5 ||
-		b.SuccessOverall.Rank.OK() || b.SuccessOverall.RankedOf.OK() || b.ChallengeOverall.Rank.OK() ||
-		b.BrowserOverall["chrome"].Success.Rank.OK() || target.Rank.OK() || target.RankedOf.OK() || target.Score != 5 {
-		t.Errorf("held window keeps its scores without a rank: %+v %+v %+v %+v", balanced, *b.SuccessOverall, b.BrowserOverall, target)
-	}
-	// API-HELD-STATUS-1: a held score that was ranked says held; a status
-	// that already says why there is no rank is kept.
-	challenge := b.Targets["generic_http"].Scores.Challenge
-	if b.SuccessOverall.Status != scoreHeld || b.ChallengeOverall.Status != scoreHeld ||
-		b.BrowserOverall["chrome"].Success.Status != scoreHeld || target.Status != scoreHeld || challenge.Status != notEnoughData {
-		t.Errorf("held statuses: success %q, challenge %q, browser %q, target %q/%q", b.SuccessOverall.Status,
-			b.ChallengeOverall.Status, b.BrowserOverall["chrome"].Success.Status, target.Status, challenge.Status)
-	}
-	if c := got["c"].Windows["7d"]; c.SuccessOverall.Status != scoreRanked || c.Targets["generic_http"].Scores.Success.Status != scoreRanked {
-		t.Errorf("measured statuses: %q %q", c.SuccessOverall.Status, c.Targets["generic_http"].Scores.Success.Status)
-	}
+	windows["held"] = withPrevious(heldTestWindow(kept, "ready", 16, kept/10, 16, 18, snap.StandingFrozen), 16)
+	return heldTestSnapshot(windows)
 }
 
-// heldStatus marks held only a status that claims a rank.
-func TestAHeldScoreIsNotRanked(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{scoreRanked: scoreHeld, scorePartialTargets: scoreHeld, notEnoughData: notEnoughData,
-		scoreTooFewNetworks: scoreTooFewNetworks, scoreNoRankedTargets: scoreNoRankedTargets, "": ""} {
-		if got := heldStatus(in); got != want {
-			t.Errorf("heldStatus(%q) = %q, want %q", in, got, want)
+// descending is n scores from 100 down in steps of 2.
+func descending(n int) []Num {
+	out := make([]Num, n)
+	for i := range out {
+		out[i] = Num(100 - 2*i)
+	}
+	return out
+}
+
+// servedRank is a 7d window's balanced rank and previous rank, and its
+// success, challenge and browser overalls' rank, rankedOf and status.
+type servedRank struct {
+	rank, previous, success, of, challenge, browser Num
+	status                                          string
+}
+
+func servedRanks(s *snap.Snapshot) map[string]servedRank {
+	out := map[string]servedRank{}
+	for _, p := range s.Products {
+		w := p.Windows["7d"]
+		b := w.Scores[RankingProfile]
+		out[p.Provider] = servedRank{b.Rank, b.PreviousRank, w.SuccessOverall.Rank, w.SuccessOverall.RankedOf, w.ChallengeOverall.Rank,
+			w.BrowserOverall["chrome"].Success.Rank, w.SuccessOverall.Status}
+	}
+	return out
+}
+
+// checkNumbered fails unless the balanced ranks and the success overall's
+// ranks of got are each 1 to n, no number shared or skipped.
+func checkNumbered(t *testing.T, got map[string]servedRank, n int) {
+	t.Helper()
+	var balanced, success []Num
+	for _, r := range got {
+		balanced, success = append(balanced, r.rank), append(success, r.success)
+	}
+	slices.Sort(balanced)
+	slices.Sort(success)
+	for i := range n {
+		if balanced[i] != Num(i+1) || success[i] != Num(i+1) {
+			t.Fatalf("ranks %v and %v, want 1 to %d", balanced, success, n)
 		}
 	}
 }
 
-// One measured network beside a held one is alone: no Atlas Score rank, as
-// the calculation gives a network alone in its kind.
-func TestAMeasuredNetworkAloneBesideAHeldOneHasNoAtlasRank(t *testing.T) {
+// The card's case: 18 networks, one frozen at its last good rank 16 while
+// its kept score is the 4th best, nothing else changed. It is served 16 of
+// 18 on the Atlas Score and every overall, with its kept status; the 17
+// measured networks take 1 to 15, 17 and 18 in their order; nobody shows a
+// move; the ranked peers count it (18). The 24h range, with no held window,
+// is left as published.
+func TestAFrozenNetworkKeepsItsLastGoodRank(t *testing.T) {
+	t.Parallel()
+	s := eighteen(descending(17), 93)
+	day, _ := json.Marshal(s.Products[0].Windows["24h"])
+	rankHeld(s)
+	setRankedPeers(s)
+	got := servedRanks(s)
+	if h := got["held"]; h.rank != 16 || h.previous != 16 || h.success != 16 || h.of != 18 || h.challenge != 16 || h.browser != 16 ||
+		h.status != scoreRanked {
+		t.Errorf("held %+v, want 16 of 18, ranked, no move", h)
+	}
+	for i := range 17 {
+		want := Num(i + 1)
+		if i >= 15 {
+			want++
+		}
+		if m := got[fmt.Sprintf("m%02d", i)]; m.rank != want || m.success != want || m.of != 18 || m.previous != m.rank {
+			t.Errorf("m%02d %+v, want %v of 18, no move", i, m, want)
+		}
+	}
+	checkNumbered(t, got, 18)
+	for _, p := range s.Products {
+		if p.Provider == "held" && rankedPeers(p.Windows["7d"].Scores[RankingProfile]) != 18 {
+			t.Errorf("held ranked peers %v, want 18", p.Windows["7d"].Scores[RankingProfile].RankedPeers)
+		}
+	}
+	if after, _ := json.Marshal(s.Products[0].Windows["24h"]); string(after) != string(day) {
+		t.Errorf("a range without a held window moved:\n%s\nwas\n%s", after, day)
+	}
+}
+
+// A measured network that now beats the kept score passes it: 16 networks
+// score above 69, so the frozen one moves down to 17 and shows that move
+// (its previous rank 16 stays), the last measured network to 18.
+func TestAMeasuredNetworkThatBeatsTheKeptScorePassesIt(t *testing.T) {
+	t.Parallel()
+	s := eighteen(descending(17), 69)
+	rankHeld(s)
+	got := servedRanks(s)
+	if h := got["held"]; h.rank != 17 || h.previous != 16 || h.success != 17 || h.of != 18 {
+		t.Errorf("held %+v, want 17 of 18, previous 16", h)
+	}
+	if m := got["m16"]; m.rank != 18 || m.previous != 18 {
+		t.Errorf("m16 %+v, want 18", m)
+	}
+	checkNumbered(t, got, 18)
+}
+
+// The floor binds: m02 falls from 96 to 95, below the kept 95.5, but the
+// frozen network never ranks above its stored 16 and m02 stays 3rd: nobody
+// shows a move.
+func TestTheFloorHoldsWhenTheNetworksAboveFallBelowTheKeptScore(t *testing.T) {
+	t.Parallel()
+	values := descending(17)
+	values[2] = 95
+	s := eighteen(values, 95.5)
+	rankHeld(s)
+	for name, r := range servedRanks(s) {
+		if r.previous != r.rank {
+			t.Errorf("%s shows a move: %+v", name, r)
+		}
+	}
+	if h := servedRanks(s)["held"]; h.rank != 16 {
+		t.Errorf("held %+v, want 16", h)
+	}
+}
+
+// Two frozen networks: a (kept 99, stored 5) never ranks above 5, b (kept
+// 80.5, stored 10) after the 11 better scores, a's among them: 12th.
+func TestTwoFrozenNetworks(t *testing.T) {
+	t.Parallel()
+	windows := map[string]snap.Window{}
+	for i, v := range descending(16) {
+		windows[fmt.Sprintf("m%02d", i)] = heldTestWindow(v, "ready", Num(i+1), v/10, Num(i+1), 16, snap.StandingMeasured)
+	}
+	windows["a"] = heldTestWindow(99, "ready", 5, 9.9, 5, 17, snap.StandingFrozen)
+	windows["b"] = heldTestWindow(80.5, "ready", 10, 8.05, 10, 17, snap.StandingFrozen)
+	s := heldTestSnapshot(windows)
+	rankHeld(s)
+	got := servedRanks(s)
+	if got["a"].rank != 5 || got["a"].success != 5 || got["b"].rank != 12 || got["b"].success != 12 || got["b"].of != 18 {
+		t.Errorf("a %+v, b %+v, want 5 and 12 of 18", got["a"], got["b"])
+	}
+	if got["m04"].rank != 6 || got["m10"].rank != 13 {
+		t.Errorf("m04 %+v, m10 %+v, want 6 and 13", got["m04"], got["m10"])
+	}
+	checkNumbered(t, got, 18)
+}
+
+// A stopped window (no kept values) ranks last, every stopped one on the
+// same place, counted in rankedOf; the frozen one ranks among the measured.
+func TestAStoppedNetworkRanksLast(t *testing.T) {
+	t.Parallel()
+	stopped := func() snap.Window { return heldTestWindow(nan, "", nan, nan, nan, nan, snap.StandingStopped) }
+	s := heldTestSnapshot(map[string]snap.Window{
+		"a": heldTestWindow(90, "ready", 1, 9, 1, 4, snap.StandingMeasured),
+		"b": heldTestWindow(80, "ready", 3, 8, 3, 4, snap.StandingMeasured),
+		"c": heldTestWindow(70, "ready", 4, 7, 4, 4, snap.StandingMeasured),
+		"f": heldTestWindow(85, "ready", 2, 8.5, 2, 4, snap.StandingFrozen),
+		"x": stopped(), "y": stopped(),
+	})
+	rankHeld(s)
+	got := servedRanks(s)
+	for name, want := range map[string]Num{"a": 1, "f": 2, "b": 3, "c": 4, "x": 5, "y": 5} {
+		if r := got[name]; r.rank != want || r.success != want || r.challenge != want || r.of != 6 {
+			t.Errorf("%s %+v, want %v of 6", name, r, want)
+		}
+	}
+	for _, p := range s.Products {
+		if p.Provider == "x" && p.Windows["7d"].Targets["generic_http"].Scores.Success.Rank != 2 {
+			t.Errorf("a stopped window's target score ranks last: %+v", p.Windows["7d"].Targets["generic_http"].Scores.Success)
+		}
+	}
+}
+
+// A frozen network shows no move where the calculation's numbering and this
+// one differ: a tie run it joins below its floor (the calculation keeps it
+// at 4 beside two measured 3rds; here the three share 3), and a floor past
+// the last place (stored 5 among 4: here 4th).
+func TestAFrozenNetworkShowsNoMoveFromTheNumbering(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		measured   []Num
+		kept, want Num
+	}{"tie run": {[]Num{100, 90, 80, 80}, 80, 3}, "floor past the last place": {[]Num{100, 90, 80}, 50, 4}} {
+		windows := map[string]snap.Window{}
+		for i, v := range c.measured {
+			rank := Num(min(i+1, 3))
+			windows[fmt.Sprintf("m%d", i)] = withPrevious(heldTestWindow(v, "ready", rank, v/10, rank, 5, snap.StandingMeasured), rank)
+		}
+		stored := Num(len(c.measured) + 2)
+		if name == "tie run" {
+			stored = 4
+		}
+		windows["held"] = withPrevious(heldTestWindow(c.kept, "ready", stored, c.kept/10, stored, 5, snap.StandingFrozen), stored)
+		s := heldTestSnapshot(windows)
+		rankHeld(s)
+		for slug, r := range servedRanks(s) {
+			if r.previous != r.rank || slug == "held" && r.rank != c.want {
+				t.Errorf("%s: %s %+v, want no move (held at %v)", name, slug, r, c.want)
+			}
+		}
+	}
+}
+
+// A frozen window's target scores rank among the measured ones by their
+// kept score, never above their stored rank; a status that says why there
+// is no rank (not_enough_data) is kept, unranked.
+func TestAFrozenTargetScoreRanksAmongTheMeasuredOnes(t *testing.T) {
+	t.Parallel()
+	windows := map[string]snap.Window{}
+	for i, v := range []Num{6, 5, 4} {
+		w := heldTestWindow(90-Num(i), "ready", Num(i+1), 9, Num(i+1), 3, snap.StandingMeasured)
+		w.Targets["generic_http"].Scores.Success = snap.MetricScore{Score: v, Rank: Num(i + 1), RankedOf: 3, Status: scoreRanked}
+		w.Targets["generic_http"].Scores.Challenge = snap.MetricScore{Score: nan, Rank: nan, RankedOf: nan, Status: notEnoughData}
+		windows[fmt.Sprintf("m%d", i)] = w
+	}
+	held := heldTestWindow(80, "ready", 4, 8, 4, 4, snap.StandingFrozen)
+	held.Targets["generic_http"].Scores.Success = snap.MetricScore{Score: 5.5, Rank: 2, RankedOf: 4, Status: scoreRanked}
+	held.Targets["generic_http"].Scores.Challenge = snap.MetricScore{Score: nan, Rank: nan, RankedOf: nan, Status: notEnoughData}
+	windows["held"] = held
+	s := heldTestSnapshot(windows)
+	rankHeld(s)
+	for _, p := range s.Products {
+		scores := p.Windows["7d"].Targets["generic_http"].Scores
+		want := map[string]Num{"m0": 1, "held": 2, "m1": 3, "m2": 4}[p.Provider]
+		if scores.Success.Rank != want || scores.Success.RankedOf != 4 || scores.Success.Status != scoreRanked {
+			t.Errorf("%s target success %+v, want %v of 4", p.Provider, scores.Success, want)
+		}
+		if scores.Challenge.Rank.OK() || scores.Challenge.Status != notEnoughData {
+			t.Errorf("%s target challenge %+v", p.Provider, scores.Challenge)
+		}
+	}
+}
+
+// A snapshot without a held window is left exactly as published.
+func TestRanksWithoutAHeldWindowAreLeftAsPublished(t *testing.T) {
 	t.Parallel()
 	s := heldTestSnapshot(map[string]snap.Window{
-		"a": heldTestWindow(90, "ready", 1, 10, 1, 2, snap.StandingMeasured),
-		"b": heldTestWindow(95, "ready", 1, 9.5, 2, 2, snap.StandingStopped),
+		"a": heldTestWindow(90, "ready", 2, 9, 3, 7, snap.StandingMeasured),
+		"b": heldTestWindow(80, "ready", 1, 8, 1, 7, snap.StandingMeasured),
 	})
-	unmixHeldRanks(s)
-	a := s.Products[0].Windows["7d"]
-	if a.Scores[RankingProfile].Rank.OK() || a.SuccessOverall.Rank != 1 || a.SuccessOverall.RankedOf != 1 {
-		t.Errorf("alone: %+v %+v", a.Scores[RankingProfile], *a.SuccessOverall)
+	before, _ := json.Marshal(s)
+	rankHeld(s)
+	rankHeld(nil)
+	if after, _ := json.Marshal(s); string(after) != string(before) {
+		t.Errorf("moved:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// The published value rank: the measured networks ranked among themselves,
+// the frozen one at its stored 3rd; placed again, the frozen one (cost 1.5)
+// is 3rd of 4 and the most expensive measured network 4th. A kind without a
+// held network keeps its published ranks.
+func TestTheValueRankPlacesAFrozenNetwork(t *testing.T) {
+	t.Parallel()
+	rank := func(n int) *int { return &n }
+	frozen := Measurement{Status: model.S(snap.StandingFrozen)}
+	rows := []RankingRow{
+		{Slug: "a", Kind: "residential", CostPer1kAllTargets: 1, ValueRankAllTargets: rank(1), valueRanked: 3},
+		{Slug: "b", Kind: "residential", CostPer1kAllTargets: 2, ValueRankAllTargets: rank(2), valueRanked: 3},
+		{Slug: "c", Kind: "residential", CostPer1kAllTargets: 3, ValueRankAllTargets: rank(3), valueRanked: 3},
+		{Slug: "held", Kind: "residential", CostPer1kAllTargets: 1.5, ValueRankAllTargets: rank(3), valueRanked: 4, MeasurementState: frozen},
+		{Slug: "m", Kind: "mobile", CostPer1kAllTargets: 9, ValueRankAllTargets: rank(2), valueRanked: 5},
+	}
+	placeHeldValueRanks(rows)
+	for i, want := range []int{1, 2, 4, 3, 2} {
+		if r := rows[i]; *r.ValueRankAllTargets != want || r.Kind == "residential" && r.valueRanked != 4 {
+			t.Errorf("%s: %d of %d, want %d", r.Slug, *r.ValueRankAllTargets, r.valueRanked, want)
+		}
+	}
+	if rows[4].valueRanked != 5 {
+		t.Errorf("mobile ranked of %d, want 5 (as published)", rows[4].valueRanked)
+	}
+}
+
+// The movers' earlier rank is placed again by the held rule: in a build
+// where a network of its kind was frozen at a stored 1st above a better
+// measured score, that one was 1st, as it is now (no move); the frozen one
+// 2nd. A held network of another kind or build does not count, and a build
+// without one keeps its stored ranks.
+func TestTheMoversEarlierRankIsPlacedByTheHeldRule(t *testing.T) {
+	t.Parallel()
+	then := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	rows := []store.RankRow{
+		{AsOf: then, Network: "held", Kind: "residential", Rank: 1, Score: 80, Held: true},
+		{AsOf: then, Network: "other-kind", Kind: "mobile", Rank: 1, Score: 99, Held: true},
+		{AsOf: then, Network: "a", Kind: "residential", Rank: 2, Score: 90},
+		{AsOf: then.Add(time.Hour), Network: "later", Kind: "residential", Rank: 1, Score: 99, Held: true},
+		{AsOf: then.Add(-time.Hour), Network: "a", Kind: "residential", Rank: 3, Score: 90},
+	}
+	for i, want := range map[int]Num{0: 2, 2: 1, 4: 3} {
+		if got := placedRank(rows[i], rows); got != want {
+			t.Errorf("%s at %s: %v, want %v", rows[i].Network, rows[i].AsOf, got, want)
+		}
+	}
+	c := &Context{GeneratedAt: snap.JSISO(then.Add(24 * time.Hour)), Inputs: &store.Inputs{Ranks: rows[:4]},
+		Entries: []*entry{{P: &model.Provider{Slug: "a", PrimaryKind: "residential", Score: model.ScoreView{Rank: 1}},
+			Snap: map[string]*snap.Product{"residential": {ID: "a"}}}}}
+	if m := movers(c, rangeMeta("7d"), nil); len(m) != 0 {
+		t.Errorf("movers %+v", m)
+	}
+}
+
+// The success chart of a held 30d window: its days run from valuesAsOf to
+// valuesAsOf (11:05), so none is filed under the stop date; that date shows
+// the held copy's last day, its window, score and rank. A measured window,
+// and a held one whose last day is filed under its end date, are unchanged.
+func TestAHeldWindowsStopDateShowsItsLastDay(t *testing.T) {
+	t.Parallel()
+	day := func(start string, score, rank Num) snap.Day {
+		return snap.Day{Start: start, SuccessOverall: &snap.SuccessOverall{Score: score, Rank: rank, RankedOf: 18, Status: scoreRanked}}
+	}
+	days := []snap.Day{day("2026-12-05T11:05:00+00:00", 7.27, 17), day("2026-12-06T11:05:00+00:00", 7.26, 16)}
+	answer := func(days []snap.Day, end string, held bool) *NetworkAnswer {
+		a := &NetworkAnswer{Days: []DayRow{{Day: "2026-12-05"}, {Day: "2026-12-06"}, {Day: "2026-12-07"}}}
+		a.setDayScores(days, end, held)
+		return a
+	}
+	a := answer(days, "2026-12-07T11:05:00+00:00", true)
+	last, stop := a.Days[1].SuccessScore, a.Days[2].SuccessScore
+	if last == nil || stop == nil || stop.Score != 7.26 || stop.Rank != 16 || stop.ScoreWindow != last.ScoreWindow ||
+		stop.ScoreWindow.End != "2026-12-07T11:05:00.000Z" {
+		t.Fatalf("stop date %+v, last day %+v", stop, last)
+	}
+	if a := answer(days, "2026-12-07T11:05:00+00:00", false); a.Days[2].SuccessScore != nil {
+		t.Errorf("a measured window's stop date %+v", a.Days[2].SuccessScore)
+	}
+	late := []snap.Day{day("2026-12-05T12:15:00+00:00", 7.27, 17), day("2026-12-06T12:15:00+00:00", 7.26, 16)}
+	a = answer(late, "2026-12-07T12:15:00+00:00", true)
+	if a.Days[0].SuccessScore != nil || a.Days[1].SuccessScore.Score != 7.27 || a.Days[2].SuccessScore.Score != 7.26 {
+		t.Errorf("filed under its own dates: %+v %+v %+v", a.Days[0].SuccessScore, a.Days[1].SuccessScore, a.Days[2].SuccessScore)
 	}
 }
 
 // heldShape is four networks with success scores (net00 to net03 ranked
 // 1 to 4 on every overall); heldEdit sets their 7d Atlas Scores and holds
-// net01's 7d window, frozen at its values of 4 days before, the calculation
-// ranking it 2nd and pushing net02 and net03 down (both 3rd).
+// net01's 7d window, frozen at its values of 4 days before at a stored rank
+// of 2.
 var heldShape = testscale.Shape{Networks: 4, Countries: 1, Exits: 3, Tail: 5, SuccessScores: true}
 
 func heldEdit(doc map[string]any) {
-	for slug, score := range map[string]float64{"net00": 90, "net01": 80, "net02": 70, "net03": 60} {
-		setScore(doc, slug, "7d", score)
-	}
+	heldScores(doc)
 	editWindow(doc, "net01", "7d", func(w map[string]any) {
 		w["scores"].(map[string]any)["balanced"].(map[string]any)["rank"] = 2
 		w["period"] = map[string]any{"start": "2026-09-15T14:25:00+00:00", "end": "2026-09-22T14:25:00+00:00", "hours": 168}
 		w["standing"] = map[string]any{"status": "frozen", "last_measured": "2026-09-22T14:20:00+00:00",
 			"frozen_since": "2026-09-22T17:25:00+00:00", "values_from": "2026-09-22T14:25:00+00:00", "bests": map[string]any{}}
 	})
+}
+
+// heldScores sets heldEdit's 7d Atlas Scores, holding no window.
+func heldScores(doc map[string]any) {
+	for slug, score := range map[string]float64{"net00": 90, "net01": 80, "net02": 70, "net03": 60} {
+		setScore(doc, slug, "7d", score)
+	}
 }
 
 // editWindow edits a network's window label in every group.
@@ -175,63 +440,56 @@ func heldPages(t *testing.T, edits ...func(map[string]any)) *Pages {
 	})
 }
 
-// A held network is listed after the ranked ones, without a rank (reason
-// held), and the measured networks rank 1, 2, 3 among themselves: no two
-// share a rank the calculation gave them around the held one.
-func TestAHeldNetworkIsListedAfterTheRankedOnesWithoutARank(t *testing.T) {
+// A held network is ranked and listed at its rank, not where its kept score
+// would put it (HELD-RANK-1): net01, frozen at a stored 3rd with the best
+// kept score (95), is served 3rd of 4 with its kept status, no rank is null
+// for being held, and its uptime, latency and target cell ranks count it.
+func TestAHeldNetworkIsListedAtItsRank(t *testing.T) {
 	t.Parallel()
-	pg := heldPages(t, heldEdit)
+	pg := heldPages(t, heldEdit, func(doc map[string]any) {
+		editWindow(doc, "net01", "7d", func(w map[string]any) {
+			balanced := w["scores"].(map[string]any)["balanced"].(map[string]any)
+			balanced["score"], balanced["rank"] = 95.0, 3
+		})
+	})
 	r7 := pg.Rankings["7d"]
 	var order []string
 	for _, r := range r7.Networks {
 		order = append(order, r.Slug)
 	}
-	if !slices.Equal(order, []string{"net00", "net02", "net03", "net01"}) {
+	if !slices.Equal(order, []string{"net00", "net02", "net01", "net03"}) {
 		t.Fatalf("7d order %v", order)
 	}
-	for i, slug := range []string{"net00", "net02", "net03"} {
+	for i, slug := range order {
 		r := rowOf(t, r7, slug)
-		if r.Rank != Num(i+1) || r.SuccessScore.Rank != Num(i+1) || r.SuccessScore.RankedOf != 3 || r.MeasurementState.CurrentFields != nil {
-			t.Errorf("%s: rank %v, success %+v, state %+v", slug, r.Rank, r.SuccessScore.MetricScore, r.MeasurementState)
+		if r.Rank != Num(i+1) || r.Position != i+1 || r.Standing.Rank != Num(i+1) || r.Standing.Peers != 4 || r.SuccessScore.RankedOf != 4 {
+			t.Errorf("%s: rank %v, position %d, standing %+v, success %+v", slug, r.Rank, r.Position, r.Standing, r.SuccessScore.MetricScore)
 		}
 	}
 	h := rowOf(t, r7, "net01")
-	if h.Rank.OK() || h.Standing.Rank.OK() || h.PreviousRank.OK() || h.SuccessScore.Rank.OK() || h.ValueRankAllTargets != nil ||
-		!slices.Equal(h.MeasurementState.CurrentFields, heldCurrentFields) || h.Score != 80 {
+	if h.Score != 95 || !h.SuccessScore.Rank.OK() || h.SuccessScore.Status != scoreRanked ||
+		!slices.Equal(h.MeasurementState.CurrentFields, heldCurrentFields) || h.CostPer1kAllTargets.OK() && h.ValueRankAllTargets == nil {
 		t.Errorf("held row %+v", h)
 	}
-	for _, p := range []string{"rank", "successScore.rank", "successScore.rankedOf", "previousRank"} {
-		if !slices.Contains(h.NA, p) || h.ReasonOf(p) != NAHeld {
-			t.Errorf("%s: na %v, reason %q", p, h.NA, h.ReasonOf(p))
+	for _, p := range []string{"rank", "standing.rank", "successScore.rank", "successScore.rankedOf"} {
+		if slices.Contains(h.NA, p) {
+			t.Errorf("%s is null (%q)", p, h.ReasonOf(p))
 		}
 	}
-	if h.SuccessScore.Status != scoreHeld || rowOf(t, r7, "net00").SuccessScore.Status != scoreRanked {
-		t.Errorf("success status: held %q, measured %q", h.SuccessScore.Status, rowOf(t, r7, "net00").SuccessScore.Status)
-	}
 	heldTargetCells(t, pg)
-	// The network answer: no uptime rank, its tiles ranked with the
-	// current windows (its pool is theirs), not "1 of 1"; its latency, the
-	// held copy's, not ranked.
 	ans := pg.Network["net01/residential"]
 	st, tiles := ans.Stats["7d"], ans.Profile.TileRanks["7d"]
-	if st.Ranks.UptimePct.Rank.OK() || st.SuccessScore.Rank.OK() || tiles.UniqueIps.Peers != 4 || !tiles.UniqueIps.Rank.OK() ||
-		tiles.Latency.Rank.OK() || tiles.Latency.Peers != 3 {
-		t.Errorf("held stats ranks %+v, success %+v, tiles %+v", st.Ranks, st.SuccessScore.MetricScore, tiles)
+	if !st.Ranks.UptimePct.Rank.OK() || st.Ranks.UptimePct.Peers != 4 || !tiles.Latency.Rank.OK() || tiles.Latency.Peers != 4 ||
+		st.SuccessScore.Status != scoreRanked || st.ChallengeScore == nil || st.ChallengeScore.Status == scoreHeld {
+		t.Errorf("held stats ranks %+v, success %+v, challenge %+v, tiles %+v", st.Ranks, st.SuccessScore.MetricScore, st.ChallengeScore, tiles)
 	}
-	if st.NAList.ReasonOf("ranks.uptimePct.rank") != NAHeld || ans.Profile.ReasonOf("tileRanks.7d.latency.rank") != NAHeld {
-		t.Errorf("held reasons: stats %v %v, profile %v %v", st.NA, st.Reasons, ans.Profile.NA, ans.Profile.Reasons)
-	}
-	if up := pg.Network["net00/residential"].Stats["7d"].Ranks.UptimePct; up.Peers != 3 {
-		t.Errorf("measured uptime rank %+v: the held network is no peer", up)
-	}
-	if st.SuccessScore.Status != scoreHeld || st.ChallengeScore == nil || st.ChallengeScore.Status != scoreHeld {
-		t.Errorf("held stats statuses: success %+v, challenge %+v", st.SuccessScore.MetricScore, st.ChallengeScore)
+	if up := pg.Network["net00/residential"].Stats["7d"].Ranks.UptimePct; up.Peers != 4 {
+		t.Errorf("measured uptime rank %+v: the held network is a peer", up)
 	}
 }
 
-// heldTargetCells checks the 7d /v1/targets body: the held network's cells
-// say held, the measured ones' ranked, and every target's shared status is
-// the measured networks' (API-HELD-STATUS-1).
+// heldTargetCells checks the 7d /v1/targets body: the held network is listed
+// 3rd, its cells keep their own statuses and rank with the measured ones.
 func heldTargetCells(t *testing.T, pg *Pages) {
 	t.Helper()
 	ans, ok := pg.Registered[targetsPath("residential", "7d", "")].(*TargetsAnswer)
@@ -240,48 +498,40 @@ func heldTargetCells(t *testing.T, pg *Pages) {
 	}
 	cells := 0
 	for _, n := range ans.Networks {
-		want := scoreRanked
-		if n.Slug == "net01" {
-			want = scoreHeld
+		if n.Slug == "net01" && n.Position != 3 {
+			t.Errorf("held network at position %d, want 3", n.Position)
 		}
 		for id, c := range n.Cells {
-			if c.Scores != nil && c.Scores.Success.Status != "" {
-				cells++
-				if c.Scores.Success.Status != want {
-					t.Errorf("%s %s: status %q, want %q", n.Slug, id, c.Scores.Success.Status, want)
-				}
+			if c.Scores != nil && c.Scores.Success.Status == scoreHeld || c.SuccessRate.OK() && !c.SuccessRank.Rank.OK() {
+				t.Errorf("%s %s: status %+v, success rank %+v", n.Slug, id, c.Scores, c.SuccessRank)
 			}
-		}
-	}
-	for _, te := range ans.Targets {
-		for engine, st := range te.ScoreStatus {
-			if st.Status == scoreHeld {
-				t.Errorf("target %s %s: shared status %+v", te.ID, engine, st)
+			if n.Slug == "net01" && c.SuccessRate.OK() {
+				cells++
 			}
 		}
 	}
 	if cells == 0 {
-		t.Error("no scored cell: the test proves nothing")
+		t.Error("no held cell with a success rate: the test proves nothing")
 	}
 }
 
 // The held copy is served unchanged from build to build: the held network's
 // figures, ranks and row are the same when its current pool and overlap
-// change and a measured network passes its score. Only the current fields
-// (measurementState.currentFields) move.
+// change and a measured network below it passes another one. Only the
+// current fields (measurementState.currentFields) move.
 func TestAHeldWindowIsServedTheSameInTwoBuilds(t *testing.T) {
 	t.Parallel()
 	first := heldPages(t, heldEdit)
 	second := heldPages(t, heldEdit, func(doc map[string]any) {
-		setScore(doc, "net02", "7d", 95)
+		setScore(doc, "net03", "7d", 75)
 		editWindow(doc, "net01", "7d", func(w map[string]any) {
 			pool := w["pool"].(map[string]any)
 			pool["unique_ips"] = pool["unique_ips"].(float64) - 1
 			w["overlap"].(map[string]any)["exclusive_share"], w["overlap"].(map[string]any)["shared_share"] = 0.5, 0.5
 		})
 	})
-	if r := rowOf(t, second.Rankings["7d"], "net02"); r.Rank != 1 {
-		t.Fatalf("net02 passes net00 in the second build: rank %v", r.Rank)
+	if r := rowOf(t, second.Rankings["7d"], "net03"); r.Rank != 3 {
+		t.Fatalf("net03 passes net02 in the second build: rank %v", r.Rank)
 	}
 	for name, pair := range map[string][2]any{
 		"stats":       {first.Network["net01/residential"].Stats["7d"], second.Network["net01/residential"].Stats["7d"]},
@@ -292,8 +542,72 @@ func TestAHeldWindowIsServedTheSameInTwoBuilds(t *testing.T) {
 			t.Errorf("%s moved:\n%s\nthen\n%s", name, a, b)
 		}
 	}
+	if r := rowOf(t, first.Rankings["7d"], "net01"); r.Rank != 2 {
+		t.Errorf("held rank %v, want its stored 2", r.Rank)
+	}
 	if a, b := first.Network["net01/residential"].Stats["7d"].ExclusiveShare, second.Network["net01/residential"].Stats["7d"].ExclusiveShare; a == b {
 		t.Errorf("the current overlap did not move (%v): the test proves nothing", a)
+	}
+}
+
+// keyPaths adds v's object key paths under prefix to out (array items as
+// []), leaving out the subtrees of the keys in skip.
+func keyPaths(v any, prefix string, out map[string]bool, skip map[string]bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, c := range x {
+			if !skip[k] {
+				out[prefix+"."+k] = true
+				keyPaths(c, prefix+"."+k, out, skip)
+			}
+		}
+	case []any:
+		for _, c := range x {
+			keyPaths(c, prefix+"[]", out, skip)
+		}
+	}
+}
+
+// answerKeys is the key paths of every registered answer of pg, by path.
+func answerKeys(t *testing.T, pg *Pages, skip map[string]bool) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	for path, body := range pg.Registered {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		out[path] = map[string]bool{}
+		keyPaths(v, "", out[path], skip)
+	}
+	return out
+}
+
+// Ranking a held network changes values only: every answer has the key
+// paths it has when no network is held, besides FREEZE-HELD-2's
+// currentFields (null-reason maps are keyed by the null paths, so left out).
+func TestHeldRanksKeepEveryAnswersKeys(t *testing.T) {
+	t.Parallel()
+	skip := map[string]bool{"naReasons": true, "currentFields": true}
+	held, measured := answerKeys(t, heldPages(t, heldEdit), skip), answerKeys(t, heldPages(t, heldScores), skip)
+	if len(held) != len(measured) {
+		t.Errorf("%d answers, %d without a held network", len(held), len(measured))
+	}
+	for path, keys := range held {
+		for k := range keys {
+			if !measured[path][k] {
+				t.Errorf("%s: %s is new", path, k)
+			}
+		}
+		for k := range measured[path] {
+			if !keys[k] {
+				t.Errorf("%s: %s is gone", path, k)
+			}
+		}
 	}
 }
 
@@ -324,31 +638,4 @@ func heldCopy(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(out)
-}
-
-// The movers' earlier ranks are unmixed too: a network ranked below a held
-// one of its kind in an earlier build counts one place better, a held one
-// has none, and a held network of another kind or build does not count.
-func TestTheMoversEarlierRankLeavesTheHeldNetworksOut(t *testing.T) {
-	t.Parallel()
-	then := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	rows := []store.RankRow{
-		{AsOf: then, Network: "held", Kind: "residential", Rank: 1, Held: true},
-		{AsOf: then, Network: "other-kind", Kind: "mobile", Rank: 1, Held: true},
-		{AsOf: then, Network: "a", Kind: "residential", Rank: 2},
-		{AsOf: then.Add(time.Hour), Network: "later", Kind: "residential", Rank: 1, Held: true},
-	}
-	if got := unmixedRank(rows[2], rows); got != 1 {
-		t.Errorf("a: %v, want 1", got)
-	}
-	if got := unmixedRank(rows[0], rows); got.OK() {
-		t.Errorf("held: %v, want none", got)
-	}
-	// a was 2nd behind a held network then and is 1st now: no move.
-	c := &Context{GeneratedAt: snap.JSISO(then.Add(24 * time.Hour)), Inputs: &store.Inputs{Ranks: rows},
-		Entries: []*entry{{P: &model.Provider{Slug: "a", PrimaryKind: "residential", Score: model.ScoreView{Rank: 1}},
-			Snap: map[string]*snap.Product{"residential": {ID: "a"}}}}}
-	if m := movers(c, rangeMeta("7d"), nil); len(m) != 0 {
-		t.Errorf("movers %+v", m)
-	}
 }

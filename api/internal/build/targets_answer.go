@@ -278,9 +278,14 @@ func targetNetworks(entries []*entry, targets []model.TargetMeta, kind, rangeID 
 		}
 		net := TargetNetwork{Slug: e.P.Slug, Name: e.P.Name, Rank: score.Rank, BrowserOverall: browserOverall(w), SuccessScore: rowSuccessScore(w),
 			Cells: targetCells(w, sp.Window("24h"), targets, price), MeasurementState: measurement(sp, rangeID), tried: triedTargets(sp), price: price}
-		list = append(list, ranked{RankingRow{Name: e.P.Name, Score: score.Score, MeasurementState: net.MeasurementState}, net})
+		list = append(list, ranked{RankingRow{Name: e.P.Name, Kind: kind, Score: score.Score, Rank: score.Rank, MeasurementState: net.MeasurementState}, net})
 	}
-	sort.SliceStable(list, func(i, j int) bool { return rankingLess(list[i].row, list[j].row) })
+	rows := make([]RankingRow, len(list))
+	for i := range list {
+		rows[i] = list[i].row
+	}
+	byRank := rankOrdered(rows)
+	sort.SliceStable(list, func(i, j int) bool { return rankingLess(list[i].row, list[j].row, byRank) })
 	out := make([]TargetNetwork, len(list))
 	for i := range list {
 		out[i] = list[i].net
@@ -326,9 +331,6 @@ func rankCells(nets []TargetNetwork, id string) {
 	success, cost := map[string][]Num{}, map[string][]Num{}
 	for _, n := range nets {
 		c, engine := n.Cells[id], cellEngine(n.Cells[id])
-		if n.MeasurementState.held() { // no peer and no rank (held_ranks.go)
-			continue
-		}
 		if c.SuccessRate.OK() {
 			success[engine] = append(success[engine], c.SuccessRate)
 		}
@@ -340,9 +342,6 @@ func rankCells(nets []TargetNetwork, id string) {
 		c, engine := n.Cells[id], cellEngine(n.Cells[id])
 		c.SuccessRank = rankOf(c.SuccessRate, success[engine], true)
 		c.CostRank = rankOf(c.CostPer1kSuccess, cost[engine], false)
-		if n.MeasurementState.held() {
-			c.SuccessRank.Rank, c.CostRank.Rank = nan, nan
-		}
 	}
 }
 
@@ -414,10 +413,9 @@ func fleetOf(id string, nets []TargetNetwork) (map[string]FleetMean, map[string]
 // shareStatus keeps an engine's target-level status: the first network's,
 // replaced by the first one ranked for the target (a status that is not
 // not_enough_data, which every such network shares).
-// Scores nil (a snapshot without scores) and a held network's (held, its own,
-// API-HELD-STATUS-1) leave it unchanged.
+// Scores nil (a snapshot without scores) leaves it unchanged.
 func shareStatus(status map[string]ScoreStatus, engine string, scores *model.TargetScores) {
-	if scores == nil || scores.Success.Status == scoreHeld {
+	if scores == nil {
 		return
 	}
 	m := scores.Success

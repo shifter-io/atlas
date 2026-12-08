@@ -89,33 +89,60 @@ build. `currentFields` is absent on a measured range, so a measured range's answ
 unchanged. The price is the catalog's, as for every network. The exact held copy of the pool,
 places and overlap would need the framework to keep them, which it does not.
 
-**Ranks of a held range (FREEZE-HELD-2).** A held value is never ranked among current ones.
-The framework ranks a frozen score among the measured ones and keeps it at its rank at the
-stop, so a measured network below it lost a place and two networks could share a rank. The
-API instead ranks the measured networks among themselves, as if no network were held, by
-each ranking's own rule. That covers the Atlas Score (`rank`; ready or retained scores, ties
-share the better rank), the Success x/10, challenge and browser overalls (`rank`, `rankedOf`;
-ties share the average place), `ranks.uptimePct`, `valueRankAllTargets`, the targets' success,
-challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, and the
-`latency` tile rank. A held range has these ranks null, with
-the reason `held`, and no `previousRank`. Its scores' `status` says so too (API-HELD-STATUS-1):
-a held score that was `ranked` or `partial_targets` has `status` `held` (`score_status`): the
-`successScore` and `challengeScore`, `browserOverall.<engine>.success` and every target score's
-`success`, `challenge` and `block` (`/v1/targets` cells' `scores`). The score is the held copy's,
-shown; any other status (`not_enough_data`, `no_ranked_targets`, ...) is kept, as it already says
-why there is no rank. A `/v1/targets` target's `scoreStatus` is the measured networks' shared one,
-never `held`. So a site that reads `status` never shows a held score as ranked. It is listed after every ranked network: last on
-`/v1/rankings`, `/v1/home` `networks[]` and `/v1/targets` (then by score and name), and, with no
-rank, last on `/v1/networks`. It is no `alternative` of a measured network. The ranks of the
-current groups stay current ranks, the held network among them like any other, because its
-values there are current too: the `uniqueIps`, `countries`, `regions`, `cities` and `asns` tile
-ranks (in the current windows' group, not "1 of 1"), `ranks.datacenterAsnShare`,
-`ranks.listRate`, `exclusiveScore` (`/v1/overlap` "Held networks") and the per-country latency
-ranks (its country rows are the current window's lists, part of `places`). Each measured
-network's `previousRank`, and the rank history the changelog's movers compare with, are
-unmixed the same way: the held networks ranked above it in that build do not count, so a
-network that kept its place among the measured ones is not shown moving. A kind and range without a
-held network keeps the framework's ranks unchanged.
+**Ranks of a held range (HELD-RANK-1).** A held network is ranked, never shown without a
+rank: the rank and the headline numbers never read N/A only because a network's recent data
+failed. Each ranking (one kind, cohort and range) ranks every network together, by the
+framework's rule for a frozen score (`calculated/standing.py` `rerank()`): the measured
+networks by their current scores, and each frozen one by its kept score (the held copy's, as of
+`valuesAsOf`), placed after every better score and never above its last good rank. That rank
+is the one the framework stores for it: in the first held build its rank in the build its
+values are from, then one place lower each time a measured network passes it, so a frozen
+network keeps exactly its rank while nothing around it changes, moves down one place for each
+measured network that now beats its kept score, and never moves up while held. The framework
+then lifts a frozen rank back to that floor, which could leave two networks on one number or
+skip one; the API numbers the order again by place, 1 to N, with no gap and no shared number
+but a true tie under the ranking's own rule: the Atlas Score (`rank`, `standing.rank`; ready
+or retained scores, ties share the better rank), the Success x/10, challenge and browser
+overalls (`rank`, `rankedOf`; ties share the average place) and the targets' success,
+challenge and block scores (`/v1/targets` cells' `scores` too). `rankedOf`, `peers` and
+`standing.peers` count the frozen networks. The published `valueRankAllTargets` is placed by
+the same rule (cheapest first, ties share the better rank). The ranks the API computes itself,
+which have no stored last good rank, rank a frozen network's kept value among the current
+values with no floor: `ranks.successRate`, `ranks.uptimePct`, a `valueRankAllTargets` the
+framework did not publish, `/v1/targets` cells' `successRank` and `costRank`, and the
+`latency` tile rank. A frozen score keeps its own `status` (`ranked`, `partial_targets`, ...);
+the `held` status and null reason of FREEZE-HELD-2 and API-HELD-STATUS-1 stay in `/v1/codes`
+and are no longer served. A stopped range (no last good values: `measurementState.status`
+`stopped`) has no score to show: on the Atlas Score and the overalls it ranks last, every
+stopped network on the place after the ranked ones, and `rankedOf` counts it; its other ranks,
+of values it never had (uptime, value, cells, latency), are null with their usual reason.
+
+Every list shows a held network at its rank: `/v1/rankings`, `/v1/home` `networks[]` and
+`/v1/targets` list a kind with a held network by rank (unranked rows last, by score and name;
+a list of one kind without a held network, and the all-kinds list, keep the score order), and
+`/v1/networks` by its 30d rank. A held network is no `alternative` of a measured one. The ranks
+of the current groups are current ranks, the held network among them like any other: the
+`uniqueIps`, `countries`, `regions`, `cities` and `asns` tile ranks (in the current windows'
+group), `ranks.datacenterAsnShare`, `ranks.listRate`, `exclusiveScore` (`/v1/overlap` "Held
+networks") and the per-country latency ranks.
+
+`previousRank` is the framework's stored previous rank: the previous build's rank by the same
+order, so a network that kept its place is not shown moving. The previous build itself is not
+kept (retention keeps one build a day), so it cannot be numbered again; where the two
+numberings differ, the frozen network is the only one affected, and its `previousRank` is at
+most its `rank` (a frozen network never moves up, so a better number can only come from the
+numbering: a tie run it joins below its floor, or a floor past the last place). A frozen
+network that was passed keeps its better `previousRank` and shows the move. The rank history
+the `/v1/changelog` movers compare with keeps one build a day with each network's 30d Atlas
+Score, so a build with a held network is placed again by the same rule. A kind, cohort and
+range without a held network keeps the framework's ranks unchanged.
+
+**The success chart of a held range.** A day's success score is filed under the date holding
+most of its 24 hours ("Day scores"); a held 30d window's days run from `valuesAsOf` to
+`valuesAsOf`, so when `valuesAsOf` is before noon UTC no day is filed under the stop date and
+the chart would end on a null that no later build fills. That date shows the held copy's last
+day instead: the 24 hours to `valuesAsOf`, with its `scoreWindow` (the same as the day
+before's), score and stored rank (HELD-RANK-1). A measured network's current day is unchanged.
 
 Row fields, from that range's `windowStats` (see "Window statistics of a
 measured provider"): `latencyP50`, `latencyP90`,

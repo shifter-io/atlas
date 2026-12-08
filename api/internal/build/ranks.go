@@ -64,7 +64,7 @@ func addRanks(entries []*entry) {
 // measuredWindows collects an entry's product windows and gives it empty
 // rank maps for them to fill. A held window is ranked with the current
 // windows (periods): its coverage counts are the current window's, its
-// latency the held copy's, which is no peer and has no rank (held_ranks.go).
+// latency the held copy's, ranked among the current ones (HELD-RANK-1).
 func measuredWindows(e *entry, periods map[periodKey]snap.Period) []rankedWindow {
 	var out []rankedWindow
 	e.P.TileRanks = map[string]map[string]model.TileRanks{}
@@ -73,13 +73,10 @@ func measuredWindows(e *entry, periods map[periodKey]snap.Period) []rankedWindow
 		e.P.TileRanks[kind] = tiles
 		for _, r := range Ranges {
 			w := p.Window(r.ID)
-			period, values := rankPeriod(periods, kind, p, r.ID), tileValues(w)
-			if w.Held() {
-				values[tileLatency] = nan
-			}
+			period := rankPeriod(periods, kind, p, r.ID)
 			out = append(out, rankedWindow{
 				group: rankGroup{kind, p.Cohort, r.ID, period.Start, period.End},
-				tiles: values,
+				tiles: tileValues(w),
 				setT:  func(v model.TileRanks) { tiles[r.ID] = v },
 			})
 		}
@@ -188,18 +185,16 @@ type Alternative struct {
 const AlternativeSlack = 0.02
 
 // rankedFigures are the figures RangeRanks ranks, in its field order, and
-// whether a higher value is better.
-// kept: a held range serves it from its held copy, so a held row is no peer
-// and has no rank (held_ranks.go); the others are current (the pool's
-// datacenter share, the catalog's price).
+// whether a higher value is better. A held row's kept figures rank among
+// the current ones (HELD-RANK-1).
 var rankedFigures = [...]struct {
-	of           func(RankingRow) Num
-	higher, kept bool
+	of     func(RankingRow) Num
+	higher bool
 }{
-	{func(r RankingRow) Num { return r.SuccessRate }, true, true},
-	{func(r RankingRow) Num { return r.UptimePct }, true, true},
-	{func(r RankingRow) Num { return r.DatacenterAsnShare }, false, false},
-	{func(r RankingRow) Num { return r.ListRate }, false, false},
+	{func(r RankingRow) Num { return r.SuccessRate }, true},
+	{func(r RankingRow) Num { return r.UptimePct }, true},
+	{func(r RankingRow) Num { return r.DatacenterAsnShare }, false},
+	{func(r RankingRow) Num { return r.ListRate }, false},
 }
 
 func noRanks() RangeRanks {
@@ -231,7 +226,7 @@ func rowRanks(rows []RankingRow) map[string]RangeRanks {
 	valued := 0
 	for _, r := range rows {
 		for i, f := range rankedFigures {
-			if v := f.of(r); v.OK() && !(f.kept && r.MeasurementState.held()) {
+			if v := f.of(r); v.OK() {
 				peers[i] = append(peers[i], v)
 			}
 		}
@@ -244,9 +239,6 @@ func rowRanks(rows []RankingRow) map[string]RangeRanks {
 		var got [len(rankedFigures)]model.Rank
 		for i, f := range rankedFigures {
 			got[i] = rankOf(f.of(r), peers[i], f.higher)
-			if f.kept && r.MeasurementState.held() {
-				got[i].Rank = nan
-			}
 		}
 		value := model.Rank{Rank: nan, Peers: valued}
 		if r.valueRanked > 0 { // the published rank's count (publishedValueRank)

@@ -7,17 +7,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RankRow is one network's 30d balanced rank in a kept published build
-// older than the current one: the changelog's movers compare a network's
-// rank now with its rank at the start of each range (api/answers/changelog.md).
+// RankRow is one network's 30d balanced rank and score in a kept published
+// build older than the current one: the changelog's movers compare a
+// network's rank now with its rank at the start of each range
+// (api/answers/changelog.md).
 type RankRow struct {
 	AsOf    time.Time
 	Network string // the head network's id, the snapshot product's ID
 	Rank    int32
+	Score   float64 // NaN when the payload has none
 	// Kind is the network's kind, and Held whether its 30d window was held
-	// in that build (STANDING-FREEZE-1): the build ranks a held window's
-	// kept score among the measured ones, which the API leaves out
-	// (FREEZE-HELD-2, build/held_ranks.go).
+	// in that build (STANDING-FREEZE-1): the build's ranks are placed again
+	// by the API's rule for a held window, from the scores (HELD-RANK-1,
+	// build/held_ranks.go).
 	Kind string
 	Held bool
 }
@@ -29,6 +31,7 @@ const RankHistoryDays = 30
 // RankHistoryDays before the build $1, oldest first. The calculator keeps one
 // published build a day for 30 days (calculated/store_retention.py).
 const rankHistorySQL = `SELECT b.as_of, n->>'id', (n->'windows'->'30d'->'scores'->'balanced'->>'rank')::integer,
+ coalesce((n->'windows'->'30d'->'scores'->'balanced'->>'score')::float8, 'NaN'::float8),
  coalesce(n->>'kind', ''), coalesce(n->'windows'->'30d'->'standing'->>'status' IN ('frozen', 'stopped'), false)
  FROM public.calculation_builds b JOIN public.calculated_snapshots s ON s.build_id = b.build_id
  CROSS JOIN public.calculation_builds cur
@@ -46,7 +49,7 @@ func (in *Inputs) loadRanks(ctx context.Context, tx pgx.Tx) (err error) {
 		return nil
 	}
 	in.Ranks, err = collect(ctx, tx, rankHistorySQL, func(r pgx.Rows, v *RankRow) error {
-		return r.Scan(&v.AsOf, &v.Network, &v.Rank, &v.Kind, &v.Held)
+		return r.Scan(&v.AsOf, &v.Network, &v.Rank, &v.Score, &v.Kind, &v.Held)
 	}, in.Snapshot.BuildID, RankHistoryDays)
 	return err
 }

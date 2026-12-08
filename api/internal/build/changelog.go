@@ -221,8 +221,8 @@ func movers(c *Context, r RangeMeta, entries []ChangeEntry) []Mover {
 // rankBefore is e's network's rank in the oldest kept build within range r
 // before the build that ranked it (store.Inputs.Ranks), NaN without one. The
 // snapshot's own previous_rank is the build just before, minutes older, so
-// it would show almost no move. Its rank among that build's measured
-// networks, as the API ranks now (unmixedRank); NaN when it was held there.
+// it would show almost no move. Its rank in that build placed by the held
+// rule, as the API ranks now (placedRank, HELD-RANK-1).
 func rankBefore(c *Context, e *entry, r RangeMeta) Num {
 	sp := e.Snap[e.P.PrimaryKind]
 	if sp == nil || c.Inputs == nil {
@@ -231,7 +231,7 @@ func rankBefore(c *Context, e *entry, r RangeMeta) Num {
 	from := snap.Ms(c.GeneratedAt) - float64(r.Days)*dayMs
 	for _, row := range c.Inputs.Ranks {
 		if row.Network == sp.ID && float64(row.AsOf.UnixMilli()) >= from {
-			return unmixedRank(row, c.Inputs.Ranks)
+			return placedRank(row, c.Inputs.Ranks)
 		}
 	}
 	return nan
