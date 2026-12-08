@@ -384,19 +384,20 @@ def test_live_a_problem_that_heals_within_its_grace_posts_nothing(server: Server
     assert text.startswith("Atlas production on canada-test: disk: recovered at ")
 
 
-def test_live_login_refused_pages_at_once_and_a_budgeted_gap_never(server: Server) -> None:
+def test_live_a_pause_ask_pages_at_once_and_a_budgeted_gap_never(server: Server) -> None:
+    """PAUSE-ASK-1: a network refusing our login is never paused by itself; its ask pages."""
     live(server)
     manager(server)
     rows = (
-        f"proxy_login_refused:proxyempire\tproxy_login_refused\t2\t{T0 - 60}\t"
-        "proxyempire refused our login (HTTP 407)\n"
+        f"network_pause_ask:7:20270115T075900\tnetwork_pause_ask\t2\t{T0 - 60}\t"
+        "proxyempire: 94 of 100 requests refused at login\n"
         f"pulse_runs_open:20261116T22:proxy-cheap/lon1\tpulse_runs_open\t2\t{T0 - 3600}\t"
         "1 country pulse of proxy-cheap in London was not measured\n"
     )
     server.set("open-alerts", rows)
     [text] = server.check()
-    assert text.startswith(HEAD + "manager alert: proxyempire refused our login (HTTP 407)")
-    server.set("open-alerts", "")  # acknowledged: the network was resumed
+    assert text.startswith(HEAD + "manager alert: proxyempire: 94 of 100 requests refused")
+    server.set("open-alerts", "")  # acknowledged: a person paused it or kept it running
     [text] = server.check()
     assert "manager alert: recovered at " in text
 

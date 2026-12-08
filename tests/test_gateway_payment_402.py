@@ -12,7 +12,7 @@ from helpers import Gateway, server
 from orchestrator_cases import prepare, query, set_setting
 from psycopg.types.json import Jsonb
 from pulse_cases import evaluated, products, run, tape, window
-from test_login_pause import NOW, PAUSES, manager, paused, state
+from test_login_pause import ASKS, NOW, asked, manager, state
 from test_proxy_login import ALERTS, REGIONS
 
 from atlas import JsonSink, ProxyConfig, RunConfig, RunOptions, proxy_login
@@ -20,7 +20,7 @@ from atlas import run as measure
 from atlas.daily import batches
 from atlas.daily import ingest as daily_ingest
 from atlas.netpause import passed
-from atlas.orchestrator import login_pause
+from atlas.orchestrator import login_pause, network_choice
 from atlas.storage import connect
 from atlas.targets import Assessment, EchoIpTarget, RequestSpec, TargetRegistry
 
@@ -111,17 +111,20 @@ async def test_gateway_402_pulses_pause_the_network_as_payment_required(database
     assert message.startswith("alpha/residential: payment required. 100% of its pulse requests")
     assert "refused for payment (HTTP 402)" in message
     done = await login_pause.login_pause(db, places.root, NOW)
-    assert done == {"paused": ["alpha"], "nothing_to_pause": [], "outages_ended": 0}
-    assert state(places) == (False, False, False)
-    ((severity, acknowledged, data, message),) = query(database, PAUSES)
-    assert (severity, acknowledged, data["reason"]) == ("major", False, "payment required")
+    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert state(places) == (True, True, True)  # PAUSE-ASK-1: a person decides
+    ((acknowledged, data, message, _, _),) = query(database, ASKS)
+    assert (acknowledged, data["reason"]) == (False, "payment required")
     assert (data["payment"], data["refused"], data["requests"]) == (200, 200, 200)
     assert message == (
         "alpha: payment required. The gateway refuses our account for payment (HTTP 402 on 200 "
-        "of 200 requests since 12:00 UTC). Its tests are paused and its open outages end, not "
-        "measured, at 12:00 UTC. Top up or renew the account, then resume after a one-request "
-        "login test passes."
+        "of 200 requests since 12:00 UTC). Trigger: pulse window 2026-10-05 12:00 UTC (fra1, lon1 "
+        "refused). NOT paused. To pause: atlas daily pause-network alpha. To keep it running: "
+        "atlas daily keep-network alpha."
     )
+    with connect(database) as conn:
+        assert network_choice.pause_network(conn, places, "alpha", now=NOW)["posted"]
+    assert state(places) == (False, False, False)
     # The resume stays refused while the gateway answers 402.
     login = (await refused_402(tmp_path, "generic_https", "https://localhost:9/", 5)).to_dict()
     with connect(database) as conn:
@@ -130,12 +133,12 @@ async def test_gateway_402_pulses_pause_the_network_as_payment_required(database
     assert state(places) == (False, False, False)
 
 
-async def test_a_login_pause_still_says_login(database, db, tmp_path):
+async def test_a_login_ask_still_says_login(database, db, tmp_path):
     """407s (no 402 among them) keep the login wording and reason."""
-    _, _, done = await paused(database, db, tmp_path)
-    ((_, _, data, message),) = query(database, PAUSES)
-    assert done["paused"] == ["alpha"] and data["reason"] == "login refused"
-    assert data["payment"] == 0 and "credentials no longer work" in message
+    _, _, done = await asked(database, db, tmp_path)
+    ((_, data, message, _, _),) = query(database, ASKS)
+    assert done["asked"] == ["alpha"] and data["reason"] == "login refused"
+    assert data["payment"] == 0 and "refused at login" in message
 
 
 async def test_a_daily_test_refused_for_payment_raises_a_payment_trigger(database, db):

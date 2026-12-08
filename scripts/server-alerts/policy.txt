@@ -14,10 +14,14 @@
 set | max_pages_per_hour | 6
 set | digest_hour_utc | 4
 
-# The account no longer works (login refused, or payment required: HTTP 402, PAUSE-402-1): always at
-# once (PROXY-AUTH-PAUSE-1 keeps the network paused).
-manager:proxy_login_refused* | now | 0 | 6 | Renew the network's account login (on "payment required", HTTP 402: top up or renew the account), then run atlas daily resume-network <net>.
-manager:network_paused* | now | 0 | 6 | Renew the network's account login (on "payment required", HTTP 402: top up or renew the account), then run atlas daily resume-network <net>.
+# A network's login refused, or payment required (HTTP 402, PAUSE-402-1): PAUSE-ASK-1 (owner order,
+# 8 Dec 2026) never pauses it automatically. Its pause ask pages at once and every hour until a person
+# decides; the ask carries its triggers' evidence, so the triggers themselves and a person's pause go to
+# the digest (one event pages once).
+manager:network_pause_ask* | now | 0 | 1 | Read the evidence, then decide on the manager: pause it with atlas daily pause-network <net>, or keep it running with atlas daily keep-network <net>.
+manager:proxy_login_refused* | digest | 0 | 6 |
+manager:network_paused* | digest | 0 | 6 |
+manager:network_kept* | digest | 0 | 6 |
 manager:operator_test* | now | 0 | 6 | Nothing: an operator tested the alert path.
 # The database server restarted (CALC-DBRESTART-2): when, for the digest; a build running then fails and
 # its own retry covers it.

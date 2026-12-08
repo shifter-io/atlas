@@ -11,7 +11,7 @@ from helpers import Gateway, server
 from orchestrator_cases import prepare, query, set_setting
 from psycopg.types.json import Jsonb
 from pulse_cases import evaluated, products, run, tape, window
-from test_login_pause import NOW, PAUSES, manager, state
+from test_login_pause import ASKS, NOW, files, manager, state
 from test_proxy_login import REGIONS
 
 from atlas import JsonSink, ProxyConfig, RunConfig, RunOptions
@@ -113,9 +113,10 @@ async def test_a_site_targets_401_over_plain_http_is_the_targets(tmp_path):
     assert result.errors == {"http_status": 1}
 
 
-async def test_gateway_401_pulses_pause_the_network_and_open_no_outage(database, db, tmp_path):
+async def test_gateway_401_pulses_ask_about_the_network_and_open_no_outage(database, db, tmp_path):
     """The incident: every pulse request of the network answered 401 by its gateway, in two
-    regions. Before PROXY-AUTH-PAUSE-2 that was http_status: a pulse_down and no pause."""
+    regions. Before PROXY-AUTH-PAUSE-2 that was http_status: a pulse_down and no pause. Since
+    PAUSE-ASK-1 the job asks a person and pauses nothing."""
     prepare(database, REGIONS)
     places = manager(tmp_path)
     await set_setting(db, "browser.settings_file", str(places.browser))
@@ -132,15 +133,15 @@ async def test_gateway_401_pulses_pause_the_network_and_open_no_outage(database,
             )
     assert (await evaluated(db, 0))["opened"] == 0
     assert tape(database, "pulse_down") == []
+    before = files(places)
     assert await login_pause.login_pause(db, places.root, NOW) == {
-        "paused": ["alpha"],
-        "nothing_to_pause": [],
+        "asked": ["alpha"],
+        "updated": [],
         "outages_ended": 0,
     }
-    assert state(places) == (False, False, False)
-    ((severity, acknowledged, data, message),) = query(database, PAUSES)
-    assert (severity, acknowledged, data["reason"]) == ("major", False, "login refused")
+    assert state(places) == (True, True, True) and files(places) == before
+    ((acknowledged, data, message, _, _),) = query(database, ASKS)
+    assert (acknowledged, data["reason"]) == (False, "login refused")
     assert message.startswith(
-        "alpha: the account credentials no longer work, or the account is refused the IP-check "
-        "host (HTTP 401, 403 or 407 on 200 of 200 requests"
+        "alpha: 200 of 200 requests refused at login (HTTP 401, 403 or 407, or Chrome auth errors)"
     )

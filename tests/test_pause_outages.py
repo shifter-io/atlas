@@ -1,7 +1,8 @@
 """PROXY-AUTH-PAUSE-2 (#1413): a network paused for refused credentials gets no verdict that
 would end its open outages, so the pause ends them as not measured at its `since` (the first
 refused window; 12:00 here), never before their own start, and lists them on the pause; the
-undo, `atlas daily reopen-outages`, reopens them and keeps them open."""
+undo, `atlas daily reopen-outages`, reopens them and keeps them open. Since PAUSE-ASK-1 only a
+person pauses (`atlas daily pause-network`, after the job's ask): an ask alone ends nothing."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ from test_login_pause import NOW, PASSED, PAUSES, manager, refused_pulses
 from test_proxy_login import REGIONS
 
 from atlas.cli import main
-from atlas.orchestrator import login_pause
+from atlas.orchestrator import login_pause, network_choice
 from atlas.storage import connect
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -45,6 +46,14 @@ async def refused(database, db, tmp_path):
     return places, alpha, beta
 
 
+async def pause(database, db, places, now=NOW):
+    """The job's tick (an ask), a person's pause, then the next tick; that tick's outcome."""
+    await login_pause.login_pause(db, places.root, now)
+    with connect(database) as conn:
+        network_choice.pause_network(conn, places, "alpha", now=now)
+    return await login_pause.login_pause(db, places.root, now)
+
+
 async def test_the_pause_ends_the_open_outages_as_not_measured_at_its_since(database, db, tmp_path):
     places, alpha, beta = await refused(database, db, tmp_path)
     before = outage(database, alpha, "DE", SINCE - timedelta(hours=2))  # a real one, ends at 12:00
@@ -54,9 +63,13 @@ async def test_the_pause_ends_the_open_outages_as_not_measured_at_its_since(data
     done = outage(database, alpha, "DE", SINCE - timedelta(hours=3), ended=ended)
     other = outage(database, beta, "DE", SINCE - timedelta(hours=2))  # beta is not paused
 
+    asked = await login_pause.login_pause(db, places.root, NOW)
+    assert asked["outages_ended"] == 0  # an ask alone ends nothing
+    with connect(database) as conn:
+        network_choice.pause_network(conn, places, "alpha", now=NOW)
     outcome = await login_pause.login_pause(db, places.root, NOW)
 
-    assert outcome == {"paused": ["alpha"], "nothing_to_pause": [], "outages_ended": 3}
+    assert outcome == {"asked": [], "updated": [], "outages_ended": 3}
     assert ends(database, before, partly, census) == [
         (SINCE, "not_measured"),
         (SINCE + timedelta(minutes=20), "not_measured"),  # adds no downtime
@@ -73,7 +86,7 @@ async def test_an_outage_opened_while_paused_ends_at_the_next_tick_until_the_res
 ):
     places, alpha, _ = await refused(database, db, tmp_path)
     first = outage(database, alpha, "DE", SINCE - timedelta(hours=1))
-    await login_pause.login_pause(db, places.root, NOW)
+    await pause(database, db, places)
     late = outage(database, alpha, "GB", NOW + timedelta(minutes=5))  # a pulse of the paused hour
     tick = await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=6))
     assert tick["outages_ended"] == 1
@@ -92,7 +105,7 @@ async def test_the_undo_reopens_the_ended_outages_and_keeps_them_open(database, 
     places, alpha, _ = await refused(database, db, tmp_path)
     real = outage(database, alpha, "DE", SINCE - timedelta(hours=1))
     taken = outage(database, alpha, "GB", SINCE - timedelta(hours=1))
-    await login_pause.login_pause(db, places.root, NOW)
+    await pause(database, db, places)
     newer = outage(database, alpha, "GB", NOW + timedelta(minutes=1))  # GB has an open one again
     with connect(database) as conn:
         undone = login_pause.reopen(conn, "alpha")
@@ -113,7 +126,7 @@ async def test_the_undo_command_prints_one_line_and_exits_3_without_a_pause(
 ):
     places, alpha, _ = await refused(database, db, tmp_path)
     ended = outage(database, alpha, "DE", SINCE - timedelta(hours=1))
-    await login_pause.login_pause(db, places.root, NOW)
+    await pause(database, db, places)
     args = ["daily", "reopen-outages", "--database-file", str(database)]
     assert main([*args, "beta"]) == 3
     assert json.loads(capsys.readouterr().out) == {

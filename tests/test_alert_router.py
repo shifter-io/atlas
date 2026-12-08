@@ -20,7 +20,8 @@ SPEC.loader.exec_module(router)
 T0 = 1_800_000_000  # 2027-01-15 08:00 UTC
 MIN = 60
 TITLE = "Atlas production on canada-test"
-LOGIN = "manager:proxy_login_refused:proxyempire"
+LOGIN = "manager:network_pause_ask:7:20270115T075900"  # PAUSE-ASK-1: pages at once
+STUCK = "manager:job_stuck:calculate:4242"  # at once, again after 6 hours
 
 
 class FakeSlack:
@@ -110,24 +111,40 @@ def test_a_restart_that_worked_is_digest_only(world: World) -> None:
 def test_login_refused_pages_at_once_even_past_the_hourly_limit(world: World) -> None:
     flood = [opened(f"mini browser-{n}", text="x", since=str(T0 - 3600)) for n in range(6)]
     assert len(world.run(*flood)) == 6  # the hour's 6 pages are used
-    login = opened(LOGIN, kind="proxy_login_refused", text="proxyempire refused our login (407)")
+    login = opened(LOGIN, kind="network_pause_ask", text="proxyempire refused our login (407)")
     [(kind, text, _)] = world.run(login)
     assert kind == "page"
     assert text.startswith(f"<!everyone> {TITLE}: manager alert: proxyempire refused our login")
-    assert "It did not heal" not in text and "resume-network" in text
+    assert "It did not heal" not in text and "pause-network" in text and "keep-network" in text
 
 
 def test_the_same_open_problem_repeats_after_6_hours_or_when_it_gets_worse(world: World) -> None:
-    world.run(opened(LOGIN, kind="proxy_login_refused"))
+    world.run(opened(STUCK, kind="job_stuck"))
     world.later(60)
-    assert world.run(opened(LOGIN, kind="proxy_login_refused")) == []
-    [(_, _, thread)] = world.run(opened(LOGIN, kind="proxy_login_refused", level=3))
+    assert world.run(opened(STUCK, kind="job_stuck")) == []
+    [(_, _, thread)] = world.run(opened(STUCK, kind="job_stuck", level=3))
     assert thread == "ts-1"  # worse: paged again, in the same thread
     world.later(5 * 60 + 59)
-    assert world.run(opened(LOGIN, kind="proxy_login_refused", level=3)) == []
+    assert world.run(opened(STUCK, kind="job_stuck", level=3)) == []
     world.later(1)
-    [(_, _, thread)] = world.run(opened(LOGIN, kind="proxy_login_refused", level=3))
+    [(_, _, thread)] = world.run(opened(STUCK, kind="job_stuck", level=3))
     assert thread == "ts-1"
+
+
+def test_a_pause_ask_repeats_every_hour_until_acknowledged(world: World) -> None:
+    """PAUSE-ASK-1: no network is paused automatically; the ask pages until a person decides."""
+    ask = opened(LOGIN, kind="network_pause_ask", text="alpha: 94 of 100 requests refused")
+    assert [kind for kind, _, _ in world.run(ask)] == ["page"]
+    world.later(59)
+    assert world.run(ask) == []
+    world.later(1)
+    [(kind, text, thread)] = world.run(ask)
+    assert (kind, thread) == ("page", "ts-1") and "atlas daily keep-network" in text
+    world.later(10)
+    [(kind, _, _)] = world.run(f"ok\t{LOGIN}")  # acknowledged: the page's follow-up, no more
+    assert kind == "followup"
+    world.later(60)
+    assert world.run() == []
 
 
 def test_more_pages_than_the_hourly_limit_fold_into_one_summary(world: World) -> None:
@@ -224,7 +241,7 @@ def test_an_empty_digest_says_all_good_or_is_quiet_on_a_mini(world: World) -> No
 
 
 def test_a_failed_post_is_kept_and_sent_by_the_next_run(world: World) -> None:
-    world.run(opened(LOGIN, kind="proxy_login_refused"))  # paged
+    world.run(opened(LOGIN, kind="network_pause_ask"))  # paged
     world.slack.down = True
     world.run(opened("disk", since=str(T0 - 3600)), f"ok\t{LOGIN}")
     assert world.code == router.POST_FAILED
@@ -234,7 +251,7 @@ def test_a_failed_post_is_kept_and_sent_by_the_next_run(world: World) -> None:
 
 
 def test_silence_holds_pages_until_it_ends(world: World) -> None:
-    assert world.run(opened(LOGIN, kind="proxy_login_refused"), silenced=True) == []
+    assert world.run(opened(LOGIN, kind="network_pause_ask"), silenced=True) == []
     [(kind, _, _)] = world.run()
     assert kind == "page"
 
@@ -243,8 +260,11 @@ def test_the_policy_table(tmp_path: Path) -> None:
     rules, settings = router.load_policy()
     assert settings == {"max_pages_per_hour": 6, "digest_hour_utc": 4}
     expect = {
-        "manager:proxy_login_refused:proxyempire": ("now", 0),
-        "manager:network_paused:x": ("now", 0),
+        # PAUSE-ASK-1: the ask pages; the triggers, a person's pause and a keep are digest lines.
+        "manager:network_pause_ask:7:20261128T100000": ("now", 0),
+        "manager:proxy_login_refused:proxyempire": ("digest", 0),
+        "manager:network_paused:x": ("digest", 0),
+        "manager:network_kept:7:20261128T103000": ("digest", 0),
         "manager:pulse_runs_open:20261116T22:proxy-cheap/lon1": ("digest", 0),
         "manager:coverage_summary": ("digest", 0),
         "manager:job_failed:raw_upload:reset:20261116T17": ("page", 180 * MIN),
@@ -272,9 +292,9 @@ def test_the_policy_table(tmp_path: Path) -> None:
         # A database restart is a digest line, never a page (CALC-DBRESTART-2).
         "manager:db_restarted:2026-12-03T06:44:00.123456+00:00": ("digest", 0),
         # Every pause reason (407 login, 402 payment, forbidden host) has the same key forms.
-        "manager:network_paused:7:20261128T103000": ("now", 0),
-        "manager:proxy_login_refused:7:20261128T10": ("now", 0),
-        "manager:proxy_login_refused:7:daily:20261128T10": ("now", 0),
+        "manager:network_paused:7:20261128T103000": ("digest", 0),
+        "manager:proxy_login_refused:7:20261128T10": ("digest", 0),
+        "manager:proxy_login_refused:7:daily:20261128T10": ("digest", 0),
     }
     for name, (action, grace) in expect.items():
         rule = router.rule_for(rules, name)
@@ -322,7 +342,7 @@ def config(tmp_path: Path, monkeypatch) -> Path:
 
 
 def test_dry_run_records_what_it_would_post_and_posts_nothing(tmp_path, monkeypatch, config):
-    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="proxy_login_refused"), T0) == 0
+    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="network_pause_ask"), T0) == 0
     assert main_run(tmp_path, monkeypatch, f"ok\t{LOGIN}\n", T0 + 600) == 0
     lines = (tmp_path / "state/router-dry-run.jsonl").read_text().splitlines()
     page, follow = (json.loads(line) for line in lines)
@@ -333,7 +353,7 @@ def test_dry_run_records_what_it_would_post_and_posts_nothing(tmp_path, monkeypa
 
 def test_live_with_the_webhook_names_the_page_in_its_follow_up(tmp_path, monkeypatch, config):
     (config / "alert-router").write_text("live\n")
-    main_run(tmp_path, monkeypatch, opened(LOGIN, kind="proxy_login_refused", text="407"), T0)
+    main_run(tmp_path, monkeypatch, opened(LOGIN, kind="network_pause_ask", text="407"), T0)
     main_run(tmp_path, monkeypatch, f"ok\t{LOGIN}\n", T0 + 600)
     calls = [json.loads(line) for line in (tmp_path / "curl.jsonl").read_text().splitlines()]
     assert all("T0KEN" not in " ".join(c["argv"]) for c in calls)  # the URL is on stdin only
@@ -345,7 +365,7 @@ def test_live_with_the_webhook_names_the_page_in_its_follow_up(tmp_path, monkeyp
 def test_live_with_a_bot_replies_in_the_pages_thread(tmp_path, monkeypatch, config):
     (config / "alert-router").write_text("live\n")
     (config / "slack-bot").write_text("bot-secret-placeholder\nC0CHANNEL\n")
-    main_run(tmp_path, monkeypatch, opened(LOGIN, kind="proxy_login_refused"), T0)
+    main_run(tmp_path, monkeypatch, opened(LOGIN, kind="network_pause_ask"), T0)
     main_run(tmp_path, monkeypatch, f"ok\t{LOGIN}\n", T0 + 600)
     calls = [json.loads(line) for line in (tmp_path / "curl.jsonl").read_text().splitlines()]
     assert "Authorization: Bearer bot-secret-placeholder" in calls[0]["config"]
@@ -358,14 +378,14 @@ def test_live_with_a_bot_replies_in_the_pages_thread(tmp_path, monkeypatch, conf
 def test_live_slack_down_exits_3_and_retries(tmp_path, monkeypatch, config):
     (config / "alert-router").write_text("live\n")
     (tmp_path / "slack-down").write_text("")
-    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="proxy_login_refused"), T0) == 3
+    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="network_pause_ask"), T0) == 3
     (tmp_path / "slack-down").unlink()
     assert main_run(tmp_path, monkeypatch, "", T0 + 120) == 0
     assert len((tmp_path / "curl.jsonl").read_text().splitlines()) == 2
 
 
 def test_the_digest_leaves_out_what_was_paged(world: World) -> None:
-    world.run(opened(LOGIN, kind="proxy_login_refused"), opened("load", since=str(T0)))
+    world.run(opened(LOGIN, kind="network_pause_ask"), opened("load", since=str(T0)))
     world.later(10)
     world.run(f"ok\t{LOGIN}", "ok\tload")
     world.now = T0 + 20 * 3600
@@ -391,7 +411,7 @@ def test_a_job_row_that_fails_again_after_healing_gets_its_grace_again(world: Wo
 def test_a_bot_file_without_a_channel_is_a_failed_post(tmp_path, monkeypatch, config):
     (config / "alert-router").write_text("live\n")
     (config / "slack-bot").write_text("bot-secret-only\n")
-    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="proxy_login_refused"), T0) == 3
+    assert main_run(tmp_path, monkeypatch, opened(LOGIN, kind="network_pause_ask"), T0) == 3
 
 
 NODES_LOST = "manager:pulse_nodes_lost:20270115T07"
@@ -436,9 +456,11 @@ def test_a_failed_hour_unit_or_create_failed_pages_at_once_with_its_unit(world) 
     ],
 )
 def test_every_pause_reason_pages_at_once(world: World, why: str) -> None:
-    pause = opened("manager:network_paused:7:20270115T075900", kind="network_paused", text=why)
-    [(kind, text, _)] = world.run(pause, "sweep\tmanager:")
+    ask = opened(LOGIN, kind="network_pause_ask", text=why)
+    [(kind, text, _)] = world.run(ask, "sweep\tmanager:")
     assert kind == "page" and why in text and "did not heal" not in text  # no grace
+    paused = opened("manager:network_paused:7:20270115T081000", kind="network_paused", text=why)
+    assert world.run(ask, paused, "sweep\tmanager:") == []  # a person's pause: the digest only
 
 
 def test_a_lost_node_row_closes_after_the_next_hour_and_never_reminds(world) -> None:
@@ -471,9 +493,11 @@ def test_one_off_rules_repeat_after_30_days_and_the_others_after_6_hours() -> No
         "event:test machines",
     }
     daily = {"manager:browser_run_abandoned*"}  # one alert per host and UTC day (ALERT-ABANDONED-1)
+    hourly = {"manager:network_pause_ask*"}  # until a person decides (PAUSE-ASK-1)
+    assert {r.name for r in rules if r.repeat == 3600} == hourly
     assert {r.name for r in rules if r.repeat == 720 * 3600} == one_off
     assert {r.name for r in rules if r.repeat == 24 * 3600} == daily
-    assert all(r.repeat == 6 * 3600 for r in rules if r.name not in one_off | daily)
+    assert all(r.repeat == 6 * 3600 for r in rules if r.name not in one_off | daily | hourly)
 
 
 def test_a_failed_hour_unit_pages_once_in_30_days(world) -> None:
@@ -540,6 +564,6 @@ def test_a_failed_calculation_whose_retry_fails_too_pages_once_after_100_minutes
 
 def test_a_login_refused_during_a_failed_calculation_still_pages_at_once(world) -> None:
     world.now = MIDNIGHT + 6 * MIN + 36
-    login = opened(LOGIN, kind="proxy_login_refused", text="proxyempire refused our login (407)")
+    login = opened(LOGIN, kind="network_pause_ask", text="proxyempire refused our login (407)")
     [(kind, text, _)] = world.run(login, opened(CALC, kind="job_failed", text="calculate failed"))
     assert kind == "page" and "refused our login (407)" in text

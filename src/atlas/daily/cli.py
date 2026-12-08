@@ -1,6 +1,7 @@
 """`atlas daily plan|pulse-plan|pulse-hour|pulse-backfill|run|ingest|hour|check|audits|tape|
-verify-hour|droplets|image|resume-network|reopen-outages` (operator; `hour`, `pulse-hour`,
-`pulse-switch`, `pulse-backfill`, `check`, `resume-network` and `reopen-outages` on the manager).
+verify-hour|droplets|image|pause-network|keep-network|resume-network|reopen-outages` (operator;
+`hour`, `pulse-hour`, `pulse-switch`, `pulse-backfill`, `check`, `pause-network`, `keep-network`,
+`resume-network` and `reopen-outages` on the manager).
 
 `plan` prints the hour's droplet plan and writes nothing (a dry run). `pulse-plan` prints the
 hour's on-demand pulse droplets (daily.pulses, a dry run) and exits 3 when they are over the
@@ -28,7 +29,10 @@ unless everything due is there. `droplets` lists the test and pulse droplets, re
 Slack alerts (MONITOR-1): one `<subject>\t<ok|failed>\t<detail>` line per tag's orphans and for
 the count against `--cap`, exit 3 when one failed. `image` checks the worker image against the
 code (daily.image_check: its locked dependencies and its DB-IP release's age), in the same form.
-`resume-network` resumes a network paused for a refused login (orchestrator.login_pause) once a
+`pause-network` and `keep-network` answer a network's pause ask (PAUSE-ASK-1: no network is
+paused automatically; orchestrator.network_choice): pause its pulses, daily tests and browser entry
+(exit 3 when none is on this manager), or keep it running (exit 3 without an open ask).
+`resume-network` resumes a paused network (orchestrator.login_pause) once a
 small login test through its pulse config passes; it exits 3 while the test does not pass.
 `reopen-outages` undoes the outage ends of a network's latest pause (login_pause.reopen) and
 prints one JSON line.
@@ -112,6 +116,7 @@ def register(commands) -> None:
     hour.add_argument("--start", default="next-hour", help="next-hour, now-hour or an ISO hour")
     _register_verify(actions)
     _register_audits(actions)
+    _register_choice(actions)
     resume = actions.add_parser("resume-network", help="Manager: login test, then resume a network")
     resume.add_argument("network", help="the network paused for a refused login (fleet name)")
     resume.add_argument("--database-file", type=Path, required=True)
@@ -119,6 +124,18 @@ def register(commands) -> None:
     reopen = actions.add_parser("reopen-outages", help="Manager: undo a pause's outage ends")
     reopen.add_argument("network", help="the network as its network_paused alert names it")
     reopen.add_argument("--database-file", type=Path, required=True)
+
+
+def _register_choice(actions) -> None:
+    """PAUSE-ASK-1: the person's answers to a network's pause ask."""
+    pause = actions.add_parser("pause-network", help="Manager: pause a network's tests")
+    pause.add_argument("network", help="the network as its pause ask names it (fleet name)")
+    pause.add_argument("--reason", help="why, in the person's words (on the pause alert)")
+    pause.add_argument("--root", type=Path, help="the manager root (default $ATLAS_MANAGER_ROOT)")
+    keep = actions.add_parser("keep-network", help="Manager: keep an asked network running")
+    keep.add_argument("network", help="the network as its pause ask names it")
+    for parser in (pause, keep):
+        parser.add_argument("--database-file", type=Path, required=True)
 
 
 def _moment(value: str) -> datetime:
@@ -241,18 +258,45 @@ def _pulse_switch(args) -> int:
     return 0
 
 
-def _resume_network(args) -> int:
-    """PROXY-AUTH-PAUSE-1: one JSON line; exit 3 when the login test refused the resume."""
+def _places(conn, root: Path | None):
+    """The manager's pause places: its root and the browser settings file the setting names."""
     from ..campaign.collector import MANAGER_ROOT
     from ..netpause import Places
     from ..orchestrator.control import read_setting
+
+    browser = read_setting(conn, "browser.settings_file")
+    return Places(root or MANAGER_ROOT, Path(browser) if browser else None)
+
+
+def _pause_network(args) -> int:
+    """PAUSE-ASK-1: one JSON line; exit 3 when nothing of the network is on this manager."""
+    from ..orchestrator.network_choice import pause_network
+    from ..storage import connect
+
+    with connect(args.database_file) as conn:
+        outcome = pause_network(conn, _places(conn, args.root), args.network, args.reason)
+    print(json.dumps(outcome, separators=(",", ":")))
+    return 0 if outcome["paused"] else 3
+
+
+def _keep_network(args) -> int:
+    """PAUSE-ASK-1: one JSON line; exit 3 when the network has no open pause ask."""
+    from ..orchestrator.network_choice import keep_network
+    from ..storage import connect
+
+    with connect(args.database_file) as conn:
+        outcome = keep_network(conn, args.network)
+    print(json.dumps(outcome, separators=(",", ":")))
+    return 0 if outcome["kept"] else 3
+
+
+def _resume_network(args) -> int:
+    """PROXY-AUTH-PAUSE-1: one JSON line; exit 3 when the login test refused the resume."""
     from ..orchestrator.login_pause import resume
     from ..storage import connect
 
     with connect(args.database_file) as conn:
-        browser = read_setting(conn, "browser.settings_file")
-        places = Places(args.root or MANAGER_ROOT, Path(browser) if browser else None)
-        outcome = resume(conn, places, args.network)
+        outcome = resume(conn, _places(conn, args.root), args.network)
     print(json.dumps(outcome, separators=(",", ":")))
     return 0 if outcome["resumed"] else 3
 
@@ -449,6 +493,8 @@ HANDLERS = {
     "pulse-hour": _pulse_hour,
     "pulse-switch": _pulse_switch,
     "pulse-backfill": _pulse_backfill,
+    "pause-network": _pause_network,
+    "keep-network": _keep_network,
     "resume-network": _resume_network,
     "reopen-outages": _reopen_outages,
     "run": _run,
