@@ -219,13 +219,14 @@ def fleet_network(conn, places: Places, network: str) -> tuple:
 
 
 def product_option(places: Places, provider: str, product: str) -> str:
-    """The commands' " --product <product>" when the provider has several products in the pulse
-    fleet, else "" (also when the fleet cannot be read: a command then names the choices)."""
+    """The commands' " --product <product>" unless `product` is the provider's only product in
+    the pulse fleet: without it a command would take that one, maybe another product than the
+    ask's (also when the fleet cannot be read)."""
     try:
-        several = len(fleet_products(places, provider)) > 1
+        alone = set(fleet_products(places, provider)) == {product}
     except (OSError, ValueError):
-        return ""
-    return f" --product {product}" if several else ""
+        alone = False
+    return "" if alone else f" --product {product}"
 
 
 def login_test(places: Places, network: str) -> dict:

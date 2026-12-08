@@ -154,6 +154,27 @@ async def test_two_products_of_one_provider_need_product_and_nothing_moves_witho
     assert live(places, "alpha-dc")[:2] == (True, True)
 
 
+async def test_an_ask_for_a_product_without_a_fleet_entry_names_it_and_moves_nothing(
+    database, tmp_path
+):
+    """alpha/datacenter (no pulse fleet entry) beside alpha/residential: the printed command
+    names datacenter, so it is refused, never pausing residential (review of #1555)."""
+    places = manager(tmp_path, names=("alpha",))
+    assert netpause.product_option(places, "alpha", "datacenter") == " --product datacenter"
+    assert netpause.product_option(places, "alpha", "residential") == ""
+    places.fleet.write_text("{")  # unreadable: the product is always named
+    assert netpause.product_option(places, "alpha", "residential") == " --product residential"
+    places = manager(tmp_path / "again", names=("alpha",))
+    before = files(places)
+    with connect(database) as conn:
+        product(conn, "alpha", "residential")
+        product(conn, "alpha", "datacenter")
+        refused = r"alpha: no pulse fleet entry for datacenter \(its products: residential\)"
+        with pytest.raises(netpause.PauseError, match=refused):
+            network_choice.pause_network(conn, places, "alpha/datacenter", now=NOW)
+    assert files(places) == before and query(database, PAUSES) == []
+
+
 async def test_resume_without_a_products_row_puts_the_files_back_and_posts_nothing(
     database, tmp_path
 ):
