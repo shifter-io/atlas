@@ -51,9 +51,12 @@ func fillPartial(g []*snap.SuccessOverall, owners map[*snap.SuccessOverall]fillO
 
 // fillOverall fills o's missing targets of weights from own's longer
 // ranges and moves its score by the change of its weighted mean; with need
-// targets it is ranked. A listed overall (targets without scores) is left
-// as it is.
+// targets it is ranked. An overall without targets, or a listed one
+// (targets without scores), has no mean to move and is left as it is.
 func fillOverall(o *snap.SuccessOverall, own fillOwner, weights map[string]Num, need int) {
+	if len(o.Targets) == 0 {
+		return
+	}
 	for _, v := range o.Targets {
 		if !v.OK() {
 			return

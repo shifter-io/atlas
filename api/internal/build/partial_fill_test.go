@@ -196,9 +196,11 @@ func TestFilledIsAddedToSuccessScoreOnly(t *testing.T) {
 	if got := keys(challengeScore(w)); !slices.Equal(got, before) {
 		t.Errorf("challengeScore keys %v, want %v", got, before)
 	}
-	listed := &snap.SuccessOverall{Score: 5, Targets: map[string]Num{"generic_http": nan}}
-	fillOverall(listed, fillOwner{&snap.Product{}, "24h"}, map[string]Num{"b1": 1}, 8)
-	if len(listed.Filled) != 0 || listed.Score != 5 {
-		t.Errorf("a listed overall was filled: %+v", listed)
+	source := fillNetwork("n", map[string]*snap.SuccessOverall{"30d": fillTestOverall(even(4), 5, 1, 1, nan)})
+	for _, o := range []*snap.SuccessOverall{{Score: 5, Targets: map[string]Num{"generic_http": nan}}, {Score: 5}} {
+		fillOverall(o, fillOwner{&source, "24h"}, map[string]Num{"b1": 1}, 8)
+		if len(o.Filled) != 0 || o.Score != 5 {
+			t.Errorf("a listed overall or one without targets was filled: %+v", o)
+		}
 	}
 }
