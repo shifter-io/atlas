@@ -266,8 +266,13 @@ def test_every_writer_of_what_the_api_reads_is_blocked():
 
 @pytest.mark.parametrize(
     "path",
-    ["api/internal/store/migrations/0009_x.sql", "docs/campaign.html", "tests/test_x.py",
-     "src/atlas/orchestrator/api.py", "src/atlas/cli.py"],  # fmt: skip
+    [
+        "api/internal/store/migrations/0009_x.sql",
+        "docs/campaign.html",
+        "tests/test_x.py",
+        "src/atlas/orchestrator/api.py",
+        "src/atlas/cli.py",
+    ],
 )
 def test_the_api_docs_tests_and_other_python_are_allowed(path):
     assert not is_blocked(path)
