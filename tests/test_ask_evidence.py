@@ -142,11 +142,17 @@ async def test_two_products_of_one_provider_need_product_and_nothing_moves_witho
     assert files(places) == before and query(database, KEPT_COUNT) == [(0,)]
     monkeypatch.setattr(netpause, "quiet", lambda now: False)
     base = ["--database-file", str(database), "--root", str(places.root)]
-    assert main(["daily", "pause-network", "alpha", "--product", "datacenter", *base]) == 0
-    assert json.loads(capsys.readouterr().out)["paused"] == ["pulses", "daily"]
+    # PAUSE-PARTS-1: alpha/datacenter has no browser entry and no exemption: named, exit 3.
+    assert main(["daily", "pause-network", "alpha", "--product", "datacenter", *base]) == 3
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["paused"] == ["pulses", "daily"] and printed["not_paused"] == [
+        "browser (no entry)"
+    ]
     assert live(places, "alpha-dc")[:2] == (False, False)
     assert live(places, "alpha") == (True, True, True)
-    assert query(database, PAUSES)[0][3].endswith("resume-network alpha --product datacenter.")
+    assert query(database, PAUSES)[0][3].endswith(
+        "resume-network alpha --product datacenter. Not paused: browser (no entry)."
+    )
     keep = ["daily", "keep-network", "alpha", "--product", "residential", base[0], base[1]]
     assert main(keep) == 0 and json.loads(capsys.readouterr().out)["kept"]
     assert main(["daily", "resume-network", "alpha", "--product", "datacenter", *base]) == 0

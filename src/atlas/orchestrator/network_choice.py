@@ -5,6 +5,10 @@
   alert network_paused, `by: person`, its `since` the open ask's (the first refused request),
   else now. The login_pause ticks then end its open outages as not measured
   (PROXY-AUTH-PAUSE-2). Nothing new is posted for a network already paused.
+  PAUSE-PARTS-1: a part it could not pause (netpause.wrong: still live, a browser settings
+  path unset or missing, no browser entry unless browser.exempt_networks lists the network) is
+  named in `not_paused`, in the alert's data and its message ("Not paused: browser (...)"), and
+  the command exits 3; the parts that moved stay paused.
 - `atlas daily keep-network <network>` (keep_network): the network keeps running; it posts
   network_kept, an acknowledged row (for the digest), which is the network's latest decision, so
   only a refusal after it asks again.
@@ -76,6 +80,10 @@ def pause_network(
     done |= {"problems": problems} if problems else {}
     if not held:
         return done
+    found = netpause.parts(places, fleet, browser)
+    left = netpause.wrong(found, netpause.HELD, places.exempted(browser))
+    missed = netpause.named(found, left)  # PAUSE-PARTS-1: never dropped
+    done |= {"not_paused": missed} if missed else {}
     if conn.execute(OPEN_PAUSE_SQL, (str(product),)).fetchone() is None:
         asked = _open_ask(conn, "product_id", str(product)) or {}
         since = datetime.fromisoformat(asked["since"]) if asked.get("since") else now
@@ -83,12 +91,13 @@ def pause_network(
         data = {"product_id": product, "network": provider, "browser": browser, "reason": why}
         data |= {"by": PERSON, "since": since.isoformat(), "paused_at": now.isoformat()}
         data |= {key: asked.get(key, 0) for key in COUNTS}
-        data |= {"paused": held, "problems": problems}
+        data |= {"paused": held, "problems": problems, "not_paused": missed}
         message = (
             f"{provider}: {why}. Its tests are paused and its open outages end, not measured, at "
             f"{moment(since, now)}. Resume after a passing login test: atlas daily "
             f"resume-network {provider}{netpause.product_option(places, provider, name)}."
         )
+        message += f" Not paused: {'; '.join(missed)}." if missed else ""
         key = f"{KIND}:{product}:{now:%Y%m%dT%H%M%S}"
         conn.execute(PAUSED_SQL, (KIND, message, Jsonb(data), key))
         done["posted"] = True

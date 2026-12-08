@@ -211,7 +211,7 @@ def test_an_hour_with_problems_names_the_first_and_exits_3(
     assert verify_hour(monkeypatch, calculated_database, formulas) == 3
     out = capsys.readouterr().out
     assert out.splitlines()[:2] == [
-        "verify-hour 2027-01-01 13:00 UTC: FAIL in 6 of 13 sections",  # 13 with asks (PAUSE-ASK-1)
+        "verify-hour 2027-01-01 13:00 UTC: FAIL in 6 of 14 sections",  # asks, parts (PAUSE-PARTS-1)
         "first problem: daily tests, beta: 0 of 1 stored, 1 missing (DE)",
     ]
     assert "  FAIL pulses, alpha: 3 of 4 stored, 1 failed (CA generic_http), 400 requests" in out

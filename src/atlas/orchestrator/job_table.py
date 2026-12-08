@@ -148,9 +148,11 @@ def _register_data_jobs(
 
     async def login_pause_job() -> dict[str, Any]:
         from ..campaign.collector import MANAGER_ROOT
+        from . import pause_parts
         from .login_pause import login_pause
 
-        return await login_pause(db, MANAGER_ROOT)
+        done = await login_pause(db, MANAGER_ROOT)
+        return done | {"parts": await pause_parts.check(db, MANAGER_ROOT)}  # PAUSE-PARTS-1
 
     calculate = scheduler.add("calculate", calculate_job, every_s=60)
     calculate.stuck_after_s = jobs.CALCULATE_STUCK_S

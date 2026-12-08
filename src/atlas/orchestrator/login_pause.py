@@ -153,6 +153,7 @@ REOPEN_SQL = (
     "x.product_id=o.product_id AND x.country_code=o.country_code AND x.ended_at IS NULL) "
     "RETURNING o.outage_id"
 )
+PAUSE_SQL = _PAUSED + " AND data->>'product_id'=%s ORDER BY first_at DESC LIMIT 1"
 KEEP_SQL = "UPDATE alerts SET data=data||'{\"outages_kept\":true}' WHERE alert_id=%s"
 RESUMED_SQL = (
     "INSERT INTO alerts(kind,severity,message,data,dedupe_key,acknowledged_at) "
@@ -331,7 +332,10 @@ async def daily_refused(db: Database, network: dict, counts: dict, since) -> Non
 def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test=None, now=None):
     """`atlas daily resume-network`: the login test, then (when it passes) the parts back, the
     pause acknowledged and network_resumed posted (an acknowledged row: Slack posts it once);
-    nothing is posted for a network that was not paused (no open pause, nothing moved back)."""
+    nothing is posted for a network that was not paused (no open pause, nothing moved back).
+    PAUSE-PARTS-1: all or nothing. A part the pause listed (`paused`; all three without that
+    list) still not live afterwards, or a browser edit the settings refuse, is `resumed: false`
+    with the parts named in `still_paused`, and the pause stays open; a retry finishes it."""
     now = now or datetime.now(UTC)
     if netpause.quiet(now):
         raise netpause.PauseError("not at minutes 54 to 58: the hours read the files then")
@@ -341,22 +345,32 @@ def resume(conn: psycopg.Connection, places: netpause.Places, network: str, test
     login["refused"] = (summary.get("errors") or {}).get(proxy_login.ERROR, 0)
     if not netpause.passed(summary):
         return {"network": network, "resumed": False, "login": login}
-    restored, problems, moved = netpause.resume(places, fleet, f"{provider}/{product}", now)
-    pause = "SELECT count(*) FROM alerts WHERE kind=%s AND acknowledged_at IS NULL "
-    pause += "AND data->>'product_id'=%s"
-    known = product_id is not None  # without a products row the files go back, nothing posts
-    posted = known and bool(conn.execute(pause, (KIND, str(product_id))).fetchone()[0] or moved)
-    if posted:
-        conn.execute(CLEAR_SQL, ([KIND, TRIGGER], str(product_id)))
-        message = (
-            f"{provider}: the login test passed ({login['successes']} of {login['completed']} "
-            "requests answered, none refused at login). Its tests are resumed."
-        )
-        data = Jsonb({"product_id": product_id, "network": provider})
-        key = f"{RESUMED}:{provider}:{now:%Y%m%dT%H%M%S}"
-        conn.execute(RESUMED_SQL, (RESUMED, message, data, key))
-    done = {"network": network, "resumed": True, "posted": posted, "login": login}
-    return done | {"restored": restored} | ({"problems": problems} if problems else {})
+    browser = f"{provider}/{product}"
+    restored, problems, moved = netpause.resume(places, fleet, browser, now)
+    row = None if product_id is None else conn.execute(PAUSE_SQL, (str(product_id),)).fetchone()
+    found = netpause.parts(places, fleet, browser)
+    listed = (row[0] if row else {}).get("paused") or netpause.PARTS
+    still = netpause.wrong(found, netpause.LIVE, places.exempted(browser), listed)
+    done = {"network": network, "resumed": not (still or problems), "posted": False}
+    done |= {"login": login, "restored": restored} | ({"problems": problems} if problems else {})
+    if not done["resumed"]:
+        return done | {"still_paused": netpause.named(found, still, problems)}
+    if product_id is not None and (row is not None or moved):
+        _resumed(conn, product_id, provider, login, now)
+        done["posted"] = True
+    return done
+
+
+def _resumed(conn: psycopg.Connection, product_id: int, provider: str, login: dict, now) -> None:
+    """The pause and its triggers acknowledged, network_resumed posted."""
+    conn.execute(CLEAR_SQL, ([KIND, TRIGGER], str(product_id)))
+    message = (
+        f"{provider}: the login test passed ({login['successes']} of {login['completed']} "
+        "requests answered, none refused at login). Its tests are resumed."
+    )
+    data = Jsonb({"product_id": product_id, "network": provider})
+    key = f"{RESUMED}:{provider}:{now:%Y%m%dT%H%M%S}"
+    conn.execute(RESUMED_SQL, (RESUMED, message, data, key))
 
 
 def reopen(conn: psycopg.Connection, network: str) -> dict[str, Any]:

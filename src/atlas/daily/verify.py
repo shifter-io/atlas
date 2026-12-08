@@ -29,6 +29,8 @@ For the hour it compares what was due with what was stored, per network and in t
   awaits a person's decision, "<network>: login refused, awaiting a decision since HH:MM UTC"
   ("5 Dec 09:14 UTC" when not the report's day, ASK-EVIDENCE-2);
   a failure until someone runs pause-network or keep-network;
+- parts: the networks partly paused (network_parts_mismatch, PAUSE-PARTS-1:
+  orchestrator.pause_parts), each on its own line, a failure while one is open;
 - coverage: the networks whose coverage alert is open now (orchestrator.coverage,
   COVERAGE-ALERT-1): a browser target, the pulses or the daily tests not run for too long;
 - expected: the countries with low availability (daily.expected), one line, never a failure;
@@ -52,7 +54,7 @@ from pathlib import Path
 
 from psycopg.rows import dict_row
 
-from ..orchestrator import coverage
+from ..orchestrator import coverage, pause_parts
 from ..orchestrator.control import read_setting
 from ..orchestrator.login_pause import asked_lines, paused_line
 from ..storage import connect
@@ -133,10 +135,11 @@ DBIP_SQL = (
     "AS built_at FROM test_runs t WHERE t.started_at>=%s AND t.started_at<%s) hour_runs"
 )
 # A network's pause (network_paused) is on the expected line, never an open problem; its pause
-# ask (network_pause_ask) has its own line, `asks`.
+# ask (network_pause_ask) and its parts mismatch (network_parts_mismatch) have their own lines.
 ALERTS_SQL = (
     "SELECT kind,severity,occurrences FROM alerts WHERE acknowledged_at IS NULL "
-    "AND severity<>'info' AND kind NOT IN ('network_paused','network_pause_ask') "
+    "AND severity<>'info' "
+    "AND kind NOT IN ('network_paused','network_pause_ask','network_parts_mismatch') "
     "ORDER BY last_at DESC"
 )
 FAILED_JOBS_SQL = (
@@ -406,6 +409,14 @@ def _asks(cur, hour: Hour) -> list[Check]:
     return [Check("asks", "total", not asks, f"{len(asks)} awaiting a decision" + listed(asks))]
 
 
+def _parts(cur) -> list[Check]:
+    """PAUSE-PARTS-1: each network partly paused, on its own line (a failure)."""
+    found = pause_parts.lines(cur)
+    total = Check("parts", "total", not found, f"{len(found)} networks partly paused")
+    named = [line.partition(": ") for line in found]  # "<network>: <what>"
+    return [total] + [Check("parts", network, False, what) for network, _, what in named]
+
+
 def _coverage(cur) -> list[Check]:
     rows = cur.execute(coverage.OPEN_SQL, (coverage.KIND,)).fetchall()
     named = [coverage.short(row["data"]) for row in rows]
@@ -441,6 +452,7 @@ def report(database_file: Path, formulas: Path, hour: Hour, networks=None) -> Re
             *_enrichment(cur, hour),
             *_alerts(cur, hour),
             *_asks(cur, hour),
+            *_parts(cur),
             *_coverage(cur),
         ]
     return Report(hour.start, tuple(checks))

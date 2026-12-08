@@ -18,7 +18,10 @@ root's files, with its newest completed run of each in the database (LOOKBACK at
 
 A network paused for a part (its browser entry "<network>/paused", its fleet entry in
 `pulse/paused-networks.json`, its formula in `daily/formulas-paused`: netpause, docs/campaign.html)
-is listed as paused in the job's result, never missing. A browser gap whose pair's newest run
+is listed as paused in the job's result, never missing. PAUSE-PARTS-1: a "<network>/paused"
+browser entry counts as paused only while that network has an open network_paused (its fleet
+entry by provider and product, netpause.entries); otherwise its targets are due, so a stray
+paused entry is a gap, never silently expected. A browser gap whose pair's newest run
 since its last counted one failed names that run (BROWSER-COVERAGE-1, #1392): its slot, its host
 and why (never started, no progress, past its deadline), and the summary counts those runs per
 host, so one cause (a host cut off from the manager) reads as one line, not one per network.
@@ -49,7 +52,7 @@ import psycopg
 from ..browser.settings import BrowserSettings, load_settings
 from ..daily import DAILY, MARKER
 from ..errors import UserError
-from ..netpause import PAUSED  # a paused network's browser entry: "<network>/paused"
+from ..netpause import PAUSED, Places, entries  # PAUSED: a paused entry "<network>/paused"
 from ..verdicts import counts_at
 from ..verdicts import params as params_of
 from .db import Database, setting
@@ -113,6 +116,12 @@ OPEN_SQL = (
     "ORDER BY data->>'network'"
 )
 ACK_SQL = "UPDATE alerts SET acknowledged_at=now() WHERE dedupe_key=ANY(%s)"
+# The (provider, product) of each network with an open pause (PAUSE-PARTS-1).
+PAUSES_SQL = (
+    "SELECT p.provider,p.name FROM alerts a JOIN products p "
+    "ON p.product_id=(a.data->>'product_id')::int "
+    "WHERE a.kind='network_paused' AND a.acknowledged_at IS NULL"
+)
 # The summaries posted in the REPEAT before a time (each carries its own run's time in data.at).
 POSTED_SQL = "SELECT data FROM alerts WHERE kind=%s AND (data->>'at')::timestamptz>%s"
 
@@ -166,8 +175,14 @@ def _names(folder: Path) -> set[str]:
     return {path.stem for path in folder.glob("*.json")} if folder.is_dir() else set()
 
 
-def plan(root: Path, browser: BrowserSettings | None, pulses: bool) -> Plan:
-    """What should run, from the manager root's files and the browser settings (None: off)."""
+def plan(
+    root: Path, browser: BrowserSettings | None, pulses: bool, pauses: frozenset = frozenset()
+) -> Plan:
+    """What should run, from the manager root's files and the browser settings (None: off);
+    `pauses`: the (provider, product) of the networks with an open pause (PAUSES_SQL)."""
+    fleet = entries(Places(root))
+    names = {key: entry.get("provider", key) for key, entry in fleet.items()}
+    held = {k for k, e in fleet.items() if (names[k], e.get("product")) in pauses}
     due: dict[str, dict] = {part: {} for part in LIMITS}
     paused: dict[str, set[str]] = {part: set() for part in LIMITS}
     due["daily"] = dict.fromkeys(_names(root / "daily" / "formulas"), (None,))
@@ -182,10 +197,11 @@ def plan(root: Path, browser: BrowserSettings | None, pulses: bool) -> Plan:
         for host in browser.hosts:
             for entry in host.networks:
                 network, product = entry.split("/", 1)
-                if product == PAUSED:
+                if product == PAUSED and network in held:
                     paused["browser"].add(network)
-                else:
-                    due["browser"][network] = targets
+                else:  # a stray "<key>/paused" is due under its provider's name
+                    name = names.get(network, network) if product == PAUSED else network
+                    due["browser"][name] = targets
     return Plan(due, paused)
 
 
@@ -248,7 +264,9 @@ async def _inputs(conn: psycopg.AsyncConnection, root: Path, now: datetime, rule
     browser = None
     if await setting(conn, "browser.enabled"):
         browser = _browser_settings(await setting(conn, "browser.settings_file"))
-    the_plan = plan(root, browser, bool(await setting(conn, "pulse.on_demand")))
+    rows = await (await conn.execute(PAUSES_SQL)).fetchall()
+    pauses = frozenset((row["provider"], row["name"]) for row in rows)
+    the_plan = plan(root, browser, bool(await setting(conn, "pulse.on_demand")), pauses)
     limits = {part: timedelta(hours=await setting(conn, key)) for part, key in LIMITS.items()}
     newest = {}
     params = {"since": now - LOOKBACK} | params_of(rule)

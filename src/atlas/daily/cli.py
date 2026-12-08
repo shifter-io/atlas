@@ -31,9 +31,11 @@ the count against `--cap`, exit 3 when one failed. `image` checks the worker ima
 code (daily.image_check: its locked dependencies and its DB-IP release's age), in the same form.
 `pause-network` and `keep-network` answer a network's pause ask (PAUSE-ASK-1: no network is
 paused automatically; orchestrator.network_choice): pause its pulses, daily tests and browser entry
-(exit 3 when none is on this manager), or keep it running (exit 3 without an open ask).
-`resume-network` resumes a paused network (orchestrator.login_pause) once a
-small login test through its pulse config passes; it exits 3 while the test does not pass.
+(exit 3 when none is on this manager or a part could not be paused, named in `not_paused`), or
+keep it running (exit 3 without an open ask). `resume-network` resumes a paused network
+(orchestrator.login_pause) once a small login test through its pulse config passes; it exits 3
+while the test does not pass, or while a part is still paused after it (named in
+`still_paused`; the pause stays open, and a retry after the fix finishes it: PAUSE-PARTS-1).
 The three take the network as its ask or alert names it (its provider), with `--product` when
 it has several products in the pulse fleet; they find its fleet entry by provider and product
 (netpause.fleet_network, ASK-EVIDENCE-2), as a fleet key may differ from its provider.
@@ -274,22 +276,24 @@ def _pulse_switch(args) -> int:
 def _places(conn, root: Path | None):
     """The manager's pause places: its root and the browser settings file the setting names."""
     from ..campaign.collector import MANAGER_ROOT
-    from ..netpause import Places
+    from ..netpause import Places, exempt_networks
     from ..orchestrator.control import read_setting
 
     browser = read_setting(conn, "browser.settings_file")
-    return Places(root or MANAGER_ROOT, Path(browser) if browser else None)
+    exempt = exempt_networks(read_setting(conn, "browser.exempt_networks"))
+    return Places(root or MANAGER_ROOT, Path(browser) if browser else None, exempt)
 
 
 def _pause_network(args) -> int:
-    """PAUSE-ASK-1: one JSON line; exit 3 when nothing of the network is on this manager."""
+    """PAUSE-ASK-1: one JSON line; exit 3 when nothing of the network is on this manager, or a
+    part of it could not be paused (`not_paused`, PAUSE-PARTS-1)."""
     from ..orchestrator.network_choice import pause_network
     from ..storage import connect
 
     with connect(args.database_file) as conn:
         outcome = pause_network(conn, _places(conn, args.root), _named(args), args.reason)
     print(json.dumps(outcome, separators=(",", ":")))
-    return 0 if outcome["paused"] else 3
+    return 0 if outcome["paused"] and not outcome.get("not_paused") else 3
 
 
 def _keep_network(args) -> int:
@@ -304,7 +308,8 @@ def _keep_network(args) -> int:
 
 
 def _resume_network(args) -> int:
-    """PROXY-AUTH-PAUSE-1: one JSON line; exit 3 when the login test refused the resume."""
+    """PROXY-AUTH-PAUSE-1: one JSON line; exit 3 when the login test refused the resume, or a
+    part is still paused after it (`still_paused`, PAUSE-PARTS-1: the pause stays open)."""
     from ..orchestrator.login_pause import resume
     from ..storage import connect
 

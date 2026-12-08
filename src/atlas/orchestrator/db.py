@@ -182,6 +182,9 @@ DEFAULTS: dict[str, Any] = {
     # the path of the private browser settings file (schema 2); None plans nothing.
     "browser.enabled": False,
     "browser.settings_file": None,
+    # PAUSE-PARTS-1: the networks with no browser entry on purpose, {network: reason} (a reason
+    # each, netpause.exempt_networks); any other network without one is a parts mismatch.
+    "browser.exempt_networks": {},
     # A browser run whose counters have not moved for this long is failed as stale and its place
     # on the host freed (orchestrator/browser_hosts.py); census and pulse runs keep stale_seconds.
     "browser.stall_minutes": 30,

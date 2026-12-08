@@ -113,10 +113,19 @@ async def stock(database, db, tmp_path, browser_ages):
     with connect(database) as conn, conn.cursor() as cur:
         cur.execute(BROWSER_REGION_SQL, BROWSER_REGION_ROW)
         cur.execute("INSERT INTO providers VALUES ('alpha'),('beta') ON CONFLICT DO NOTHING")
-        alpha = cur.execute(
-            "INSERT INTO products(provider,name) VALUES ('alpha','residential'),"
-            "('beta','residential') RETURNING product_id"
-        ).fetchone()[0]
+        alpha, beta = [
+            row[0]
+            for row in cur.execute(
+                "INSERT INTO products(provider,name) VALUES ('alpha','residential'),"
+                "('beta','residential') RETURNING product_id"
+            ).fetchall()
+        ]
+        # beta's pause is open (PAUSE-PARTS-1: only then is its "beta/paused" entry expected).
+        cur.execute(
+            "INSERT INTO alerts(kind,severity,message,data) "
+            "VALUES ('network_paused','major','m',%s)",
+            (Jsonb({"product_id": beta, "network": "beta"}),),
+        )
         verdict(cur, alpha, True)
         stored(cur, alpha, NOW - 2 * HOUR)
         stored(cur, alpha, NOW - HOUR, kind="pulse")
@@ -202,7 +211,7 @@ def test_a_paused_network_is_never_missing_and_short_names_the_gaps(tmp_path):
         targets=[SimpleNamespace(id="x_web")],
         hosts=[SimpleNamespace(networks=("alpha/residential", "beta/paused"))],
     )
-    found = plan(manager_root(tmp_path), settings, pulses=True)
+    found = plan(manager_root(tmp_path), settings, True, frozenset({("beta", "residential")}))
     assert found.due["browser"] == {"alpha": ("x_web",)}
     # beta is paused for the browser and listed nowhere as due or missing.
     limits = dict.fromkeys(found.due, timedelta(hours=26))
@@ -267,6 +276,8 @@ async def test_the_registered_job_runs_with_the_real_methodology_and_database(
     if name == "coverage":  # alpha's daily tests: none stored, so missing; beta paused
         assert result["missing"] == {"alpha": ["no daily test stored in the last 8 days"]}
         assert result["paused"] == {"daily": ["beta"]}
+    else:  # PAUSE-PARTS-1: beta's pulses and formula are paused with no open pause
+        assert result["parts"]["mismatched"] == ["network_parts_mismatch:beta"]
 
 
 def formulas(root, *networks):
@@ -331,3 +342,25 @@ async def test_a_repeat_within_a_day_is_not_posted_and_a_new_gap_is(database, db
     assert not (await coverage(db, root, NOW + 3 * HOUR))["posted"]
     # The first pair grows past 3 days since it was posted (60 h then, 73 h now): posted again.
     assert (await coverage(db, root, NOW + 13 * HOUR))["posted"]
+
+
+def test_a_paused_browser_entry_without_an_open_pause_is_a_gap(tmp_path):
+    """PAUSE-PARTS-1: proxy-cheap's "<network>/paused" entry outlived its pause for 3 weeks while
+    coverage counted it as expected. Without an open network_paused it is due, under the
+    provider its fleet entry names (beta-pulse is a fleet key of beta), so it is a gap."""
+    root = manager_root(tmp_path)
+    (root / "pulse" / "paused-networks.json").write_text(
+        json.dumps({"beta-pulse": FLEET | {"provider": "beta"}})
+    )
+    settings = SimpleNamespace(
+        targets=[SimpleNamespace(id="x_web")],
+        hosts=[SimpleNamespace(networks=("alpha/residential", "beta-pulse/paused"))],
+    )
+    found = plan(root, settings, pulses=True)
+    assert found.due["browser"] == {"alpha": ("x_web",), "beta": ("x_web",)}
+    assert found.paused["browser"] == set()
+    newest = {("browser", "alpha", "x_web"): NOW}
+    limits = dict.fromkeys(found.due, timedelta(hours=26))
+    assert Gap("beta", "browser", "x_web", None) in gaps(found, newest, NOW, limits)
+    held = plan(root, settings, True, frozenset({("beta", "residential")}))
+    assert held.paused["browser"] == {"beta-pulse"} and "beta" not in held.due["browser"]
