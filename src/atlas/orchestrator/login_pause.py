@@ -72,11 +72,11 @@ BROWSER_WINDOW = timedelta(hours=1)
 SHOWN = 3  # the latest triggers an ask's message names
 ASK_MESSAGE = (
     "{network}: {refused} of {requests} requests refused at login (HTTP 401, 403 or 407, or "
-    "Chrome auth errors) since {since:%H:%M} UTC. Trigger: {named}.{login} {state}. {commands}"
+    "Chrome auth errors) since {since:%H:%M} UTC. Trigger: {named}.{tested} {state}. {commands}"
 )
 PAYMENT_ASK = (
     "{network}: payment required. The gateway refuses our account for payment (HTTP 402 on "
-    "{payment} of {requests} requests since {since:%H:%M} UTC). Trigger: {named}.{login} "
+    "{payment} of {requests} requests since {since:%H:%M} UTC). Trigger: {named}.{tested} "
     "{state}. {commands}"
 )
 STILL = "NOT paused, still awaiting a decision"  # an ask acknowledged by hand, reopened
@@ -259,7 +259,7 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     message = (PAYMENT_ASK if paid else ASK_MESSAGE).format(
         **data | {"since": datetime.fromisoformat(since)},
         named=_named(triggers),
-        login=ask_login.words(data["login"], prior["mode"] == "new"),
+        tested=ask_login.words(data["login"], prior["mode"] == "new"),
         state=STILL if prior["mode"] == "reopen" else "NOT paused",
         commands=COMMANDS.format(network=network),
     )
