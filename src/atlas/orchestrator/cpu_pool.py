@@ -38,6 +38,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import tempfile
 import time
 import weakref
 from collections import Counter
@@ -283,6 +284,7 @@ CPU_POOL_KEY: web.AppKey[CpuPool] = web.AppKey("cpu_pool", CpuPool)
 def use_cpu_pool(app: web.Application, workers: int, mmdb: str | Path | None) -> CpuPool:
     """The app's pulse uploads re-enrich in `workers` processes from its start to its cleanup."""
     pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb)
+    tempfile.gettempdir()  # found now: an upload's folder name then makes no system call
     log.info("upload CPU workers: %d", workers)
 
     reporters: list[asyncio.Task] = []
