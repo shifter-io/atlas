@@ -17,6 +17,11 @@ Copies of every file changed go to `archive/<network>-<pause|resume>-<UTC time>/
 root first. The hours read these files at HH:56 and HH:57, so nothing moves at minutes QUIET.
 Resuming (`atlas daily resume-network`) first runs a small login test through the network's
 pulse provider config and credentials (login_test) and refuses while it does not pass.
+
+PAUSE-PARTS-1: parts() reads where each of the three parts is now (live, paused, absent, or
+unknown: a browser settings path unset or missing), and wrong() names the parts not on the side
+asked, so a pause or resume never reports a part it skipped as done. A network with no browser
+entry on purpose is listed in the setting browser.exempt_networks ({network: reason}).
 """
 
 from __future__ import annotations
@@ -38,6 +43,9 @@ PRODUCT_SQL = "SELECT product_id FROM products WHERE provider=%s AND name=%s"
 PAUSED = "paused"  # a paused network's browser entry: "<network>/paused"
 LOGIN_TARGET = "generic_https"
 LOGIN_REQUESTS = 5
+PARTS = ("pulses", "daily", "browser")
+LIVE, HELD, ABSENT, UNKNOWN = "live", "paused", "absent", "unknown"  # where a part is (parts())
+NO_BROWSER = "browser settings file unset or missing"
 
 
 class PauseError(UserError):
@@ -50,6 +58,18 @@ class Places:
 
     root: Path
     browser: Path | None = None
+    exempt: frozenset[str] = frozenset()  # browser.exempt_networks: no browser entry on purpose
+    browser_on: bool = True  # browser.enabled
+
+    def exempted(self, browser: str) -> bool:
+        """Whether the network of the browser entry `browser` ("<network>/<product>") has no
+        browser entry on purpose (listed by its network or by that entry)."""
+        return bool({browser, browser.split("/")[0]} & self.exempt)
+
+    def skips(self, browser: str, found: dict[str, str]) -> bool:
+        """Whether the browser part is not compared: exempt, or no settings file while the
+        browser is off (nothing plans from it then)."""
+        return self.exempted(browser) or (not self.browser_on and found["browser"] == UNKNOWN)
 
     @property
     def fleet(self) -> Path:
@@ -156,7 +176,52 @@ def _browser(path: Path | None, old: str, new: str, copies: Path) -> bool:
     return f'"{new}"' in text
 
 
-def _entries(places: Places) -> dict:
+def parts(places: Places, network: str, browser: str) -> dict[str, str]:
+    """PAUSE-PARTS-1: where each part of the network (fleet key `network`, browser entry
+    `browser`) is now: LIVE, HELD (paused), ABSENT, or UNKNOWN (no browser settings file)."""
+    fleet = read_json(places.fleet).get("networks", {}) if places.fleet.exists() else {}
+    held = read_json(places.held) if places.held.exists() else {}
+    found = {"pulses": _side(network in fleet, network in held)}
+    paused = places.formula(network, paused=True).exists()
+    found["daily"] = _side(places.formula(network).exists(), paused)
+    found["browser"] = UNKNOWN
+    if places.browser is not None and places.browser.exists():
+        text = places.browser.read_text()
+        found["browser"] = _side(f'"{browser}"' in text, f'"{network}/{PAUSED}"' in text)
+    return found
+
+
+def _side(live: bool, held: bool) -> str:
+    return LIVE if live else HELD if held else ABSENT
+
+
+def wrong(found: dict[str, str], side: str, exempt: bool, check=PARTS) -> list[str]:
+    """The parts of `check` not on `side` (LIVE or HELD) in parts()' `found`: pulses or daily
+    absent count as on it (the network has none); the browser does only when `exempt`."""
+    return [
+        part
+        for part in check
+        if found[part] != side and not (exempt if part == "browser" else found[part] == ABSENT)
+    ]
+
+
+def named(found: dict[str, str], listed: list[str], problems=()) -> list[str]:
+    """The parts `listed` in words, each with where it is ("browser (browser settings file
+    unset or missing)"), then the problems."""
+    words = {UNKNOWN: NO_BROWSER, ABSENT: "no entry", LIVE: "still live", HELD: "still paused"}
+    return [f"{part} ({words[found[part]]})" for part in listed] + list(problems)
+
+
+def exempt_networks(value: dict | None) -> frozenset[str]:
+    """The setting browser.exempt_networks ({network or "<network>/<product>": reason}): the
+    networks with no browser entry on purpose. An entry without a reason is a PauseError."""
+    bare = sorted(name for name, reason in (value or {}).items() if not str(reason or "").strip())
+    if bare:
+        raise PauseError(f"browser.exempt_networks: no reason for {', '.join(bare)}")
+    return frozenset(value or {})
+
+
+def entries(places: Places) -> dict:
     """Every pulse fleet entry by its key, the paused ones (paused-networks.json) first."""
     held = read_json(places.held) if places.held.exists() else {}
     fleet = read_json(places.fleet).get("networks", {}) if places.fleet.exists() else {}
@@ -166,7 +231,7 @@ def _entries(places: Places) -> dict:
 def entry(places: Places, network: str) -> dict:
     """The network's pulse fleet entry (`network`: its fleet key), paused or not: its product,
     provider config, credentials."""
-    found = _entries(places)
+    found = entries(places)
     if network in found:
         return found[network]
     raise PauseError(f"{network}: no pulse fleet entry, so no login to test")
@@ -175,7 +240,7 @@ def entry(places: Places, network: str) -> dict:
 def fleet_products(places: Places, provider: str) -> dict[str, list[str]]:
     """{product: its fleet keys} of the entries whose provider (default: the key) is `provider`."""
     found: dict[str, list[str]] = {}
-    for key, value in sorted(_entries(places).items()):
+    for key, value in sorted(entries(places).items()):
         if value.get("provider", key) == provider:
             found.setdefault(value.get("product"), []).append(key)
     return found
@@ -200,7 +265,7 @@ def _refusal(places: Places, provider: str, product: str | None, offered: dict) 
         )
     if product is None and offered:
         return f"{provider}: products {', '.join(offered)} in the pulse fleet: add --product <name>"
-    named = _entries(places).get(provider, {}).get("provider", provider)
+    named = entries(places).get(provider, {}).get("provider", provider)
     if named != provider:  # its fleet key typed instead of the name the ask prints
         return f"{provider}: a pulse fleet key, not the network's name: use {named}"
     listed = f" (its products: {', '.join(offered)})" if offered else ""

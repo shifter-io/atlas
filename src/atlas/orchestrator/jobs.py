@@ -60,7 +60,9 @@ login_pause               every minute: ask a person about each network refusing
                           login (network_pause_ask with a login test for information, paged
                           until a decision; an ask acknowledged by hand reopens an hour later;
                           it never pauses: PAUSE-ASK-1), and end the paused networks' open
-                          outages as not measured (login_pause.py, PROXY-AUTH-PAUSE-1 and -2)
+                          outages as not measured (login_pause.py, PROXY-AUTH-PAUSE-1 and -2);
+                          then compare each network's three parts and page a partly paused
+                          network (network_parts_mismatch, pause_parts.py, PAUSE-PARTS-1)
 overlap_limits            daily at 00:50 UTC: atlas.overlap.detect.job marks a network that limits
                           our account and opens its group with an empty reference
 overlap_reference         every minute; at most once a UTC day, 02:00-22:00, while a build has

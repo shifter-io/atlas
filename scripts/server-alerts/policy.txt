@@ -22,6 +22,10 @@ manager:network_pause_ask* | now | 0 | 1 | Read the evidence, then decide on the
 manager:proxy_login_refused* | digest | 0 | 6 |
 manager:network_paused* | digest | 0 | 6 |
 manager:network_kept* | digest | 0 | 6 |
+# A network partly paused (PAUSE-PARTS-1, #1538): its fleet entry, daily formula and browser entry
+# disagree with no open pause, or a part is still live under one, or the browser settings path is
+# unset; the login_pause tick closes it once the parts agree.
+manager:network_parts_mismatch* | page | 15 | 6 | Read the alert: resume the network with atlas daily resume-network <net>, or pause it fully with atlas daily pause-network <net>; a network with no browser entry on purpose goes in the setting browser.exempt_networks with a reason.
 manager:operator_test* | now | 0 | 6 | Nothing: an operator tested the alert path.
 # The database server restarted (CALC-DBRESTART-2): when, for the digest; a build running then fails and
 # its own retry covers it.

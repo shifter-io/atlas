@@ -277,6 +277,9 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "manager:proxy_login_refused:proxyempire": ("digest", 0),
         "manager:network_paused:x": ("digest", 0),
         "manager:network_kept:7:20261128T103000": ("digest", 0),
+        # PAUSE-PARTS-1: a partly paused network pages after 15 minutes (a pause in progress heals).
+        "manager:network_parts_mismatch:proxy-cheap": ("page", 15 * MIN),
+        "manager:network_parts_mismatch:browser-settings": ("page", 15 * MIN),
         "manager:pulse_runs_open:20261116T22:proxy-cheap/lon1": ("digest", 0),
         "manager:coverage_summary": ("digest", 0),
         "manager:job_failed:raw_upload:reset:20261116T17": ("page", 180 * MIN),
