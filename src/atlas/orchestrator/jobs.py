@@ -56,10 +56,10 @@ browser_plan              every minute, on the minute, while `browser.enabled` a
 coverage                  every 30 minutes: a network whose browser target, pulses or daily tests
                           stopped running past their coverage.* hours gets one Slack alert a
                           day (coverage_missing), cleared once it runs (coverage.py)
-login_pause               every minute (not at minutes 54-58): pause each network refusing our
-                          proxy login, in the manager root's files, with one Slack notice,
-                          and end the paused networks' open outages as not measured
-                          (login_pause.py, PROXY-AUTH-PAUSE-1 and -2)
+login_pause               every minute: ask a person about each network refusing our proxy
+                          login (network_pause_ask, paged until acknowledged; it never pauses:
+                          PAUSE-ASK-1), and end the paused networks' open outages as not
+                          measured (login_pause.py, PROXY-AUTH-PAUSE-1 and -2)
 overlap_limits            daily at 00:50 UTC: atlas.overlap.detect.job marks a network that limits
                           our account and opens its group with an empty reference
 overlap_reference         every minute; at most once a UTC day, 02:00-22:00, while a build has

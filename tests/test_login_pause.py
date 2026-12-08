@@ -1,7 +1,9 @@
-"""PROXY-AUTH-PAUSE-1: a network refusing our proxy login (HTTP 407) is paused by the
-login_pause job (its pulse fleet entry, daily formula and browser entry), with one Slack alert
-per pause, and resumed by `atlas daily resume-network` only after a login test passes. The hour
-report's side is in test_daily_verify.py."""
+"""PAUSE-ASK-1 (owner order, 8 Dec 2026): a network refusing our proxy login (HTTP 407) is never
+paused automatically. The login_pause job raises one network_pause_ask per network, with the
+evidence and both commands, and changes no file. A person pauses it (`atlas daily pause-network`:
+its pulse fleet entry, daily formula and browser entry) or keeps it running (`keep-network`), and
+resumes it with `atlas daily resume-network` only after a login test passes (PROXY-AUTH-PAUSE-1).
+The hour report's side is in test_daily_verify.py."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -19,7 +21,7 @@ from atlas.cli import main
 from atlas.daily import batches
 from atlas.daily import ingest as daily_ingest
 from atlas.models import ProxyConfig
-from atlas.orchestrator import login_pause
+from atlas.orchestrator import login_pause, network_choice
 from atlas.storage import connect, ingest
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -29,10 +31,17 @@ PAUSES = (
     "SELECT severity,acknowledged_at IS NOT NULL,data,message FROM alerts "
     "WHERE kind='network_paused' ORDER BY alert_id"
 )
+ASKS = (
+    "SELECT acknowledged_at IS NOT NULL,data,message,dedupe_key,occurrences FROM alerts "
+    "WHERE kind='network_pause_ask' ORDER BY alert_id"
+)
 TRIGGERS = "SELECT acknowledged_at IS NOT NULL FROM alerts WHERE kind='proxy_login_refused'"
+KEPT = "SELECT acknowledged_at IS NOT NULL,data,message FROM alerts WHERE kind='network_kept'"
 PASSED = {"completed": 5, "successes": 5, "errors": {}}
 REFUSED = {"completed": 5, "successes": 0, "errors": {"proxy_auth": 5}}
 COUNTS = {"refused": 90, "requests": 100, "payment": 0}  # a daily test mostly refused at login
+NOTHING = {"asked": [], "updated": [], "outages_ended": 0}
+NETWORK = {"provider": "alpha", "product": "residential"}
 
 
 def manager(tmp_path, names=("alpha", "beta")):
@@ -59,6 +68,12 @@ def state(places, name="alpha"):
     return (name in fleet, places.formula(name).exists(), f'"{name}/residential"' in text)
 
 
+def files(places):
+    """Every file under the manager root and the browser settings, with its bytes."""
+    found = {path: path.read_bytes() for path in places.root.rglob("*") if path.is_file()}
+    return found | {places.browser: places.browser.read_bytes()}
+
+
 async def refused_pulses(tmp_path, database, db, k=0, regions=("DE", "GB")):
     (alpha,) = products(database, "alpha")
     for country in regions:
@@ -67,7 +82,8 @@ async def refused_pulses(tmp_path, database, db, k=0, regions=("DE", "GB")):
     return alpha
 
 
-async def paused(database, db, tmp_path):
+async def asked(database, db, tmp_path):
+    """alpha refused at login in two regions from 12:00, and the job's tick at NOW."""
     prepare(database, REGIONS)
     places = manager(tmp_path)
     await set_setting(db, "browser.settings_file", str(places.browser))
@@ -75,9 +91,163 @@ async def paused(database, db, tmp_path):
     return places, alpha, await login_pause.login_pause(db, places.root, NOW)
 
 
-async def test_407_in_two_regions_pauses_the_three_parts_and_posts_once(database, db, tmp_path):
-    places, alpha, done = await paused(database, db, tmp_path)
-    assert done == {"paused": ["alpha"], "nothing_to_pause": [], "outages_ended": 0}
+async def paused(database, db, tmp_path):
+    """alpha asked about, then paused by a person."""
+    places, alpha, done = await asked(database, db, tmp_path)
+    with connect(database) as conn:
+        assert network_choice.pause_network(conn, places, "alpha", now=NOW)["posted"]
+    return places, alpha, done
+
+
+async def browser_trigger(tmp_path, database, alpha, refused=9, finished=None):
+    """A browser run of alpha (x_web, US) with `refused` of its 10 requests refused at login."""
+    from census_pulse_cases import batch, batch_run
+
+    key = ingest(await measurement(tmp_path / f"browser-run-{refused}"), database)["run_key"]
+    finished = finished or NOW - timedelta(minutes=20)
+    with connect(database) as conn:
+        conn.execute(
+            "UPDATE test_runs SET summary=jsonb_set(summary,'{errors}',"
+            "jsonb_build_object('proxy_auth',%s::int)) WHERE run_key=%s",
+            (refused, key),
+        )
+        made = batch(conn, "browser", finished - timedelta(minutes=1), country="US", target="x_web")
+        batch_run(conn, made, alpha, finished, run_key=key, requests=10)
+    return made
+
+
+async def test_407_in_two_regions_asks_and_pauses_nothing(database, db, tmp_path):
+    prepare(database, REGIONS)
+    places = manager(tmp_path)
+    await set_setting(db, "browser.settings_file", str(places.browser))
+    alpha = await refused_pulses(tmp_path, database, db)
+    before = files(places)
+    done = await login_pause.login_pause(db, places.root, NOW)
+    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert files(places) == before and query(database, PAUSES) == []  # every file byte-identical
+    ((acknowledged, data, message, key, _),) = query(database, ASKS)
+    assert not acknowledged and key == f"network_pause_ask:{alpha}:20261005T120000"
+    assert (data["product_id"], data["reason"], data["refused"], data["requests"]) == (
+        alpha,
+        "login refused",
+        200,
+        200,
+    )
+    (trigger,) = data["triggers"]
+    assert (trigger["kind"], trigger["regions"], trigger["since"]) == (
+        "pulse",
+        ["DE", "GB"],
+        "2026-10-05T12:00:00+00:00",
+    )
+    assert message == (
+        "alpha: 200 of 200 requests refused at login (HTTP 401, 403 or 407, or Chrome auth "
+        "errors) since 12:00 UTC. Trigger: pulse window 2026-10-05 12:00 UTC (DE, GB refused). "
+        "NOT paused. To pause: atlas daily pause-network alpha. To keep it running: atlas daily "
+        "keep-network alpha."
+    )
+    assert query(database, TRIGGERS) == [(False,)]  # open until a person decides
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING  # nothing new
+
+
+async def test_a_later_trigger_updates_the_open_ask_without_a_new_alert(database, db, tmp_path):
+    places, alpha, _ = await asked(database, db, tmp_path)
+    before = files(places)
+    await refused_pulses(tmp_path, database, db, k=12)  # the next hour: a new trigger row
+    later = NOW + timedelta(hours=1)
+    assert await login_pause.login_pause(db, places.root, later) == {
+        "asked": [],
+        "updated": ["alpha"],
+        "outages_ended": 0,
+    }
+    ((acknowledged, data, message, key, occurrences),) = query(database, ASKS)
+    assert not acknowledged and occurrences == 1 and key.endswith(":20261005T120000")
+    assert (data["refused"], data["requests"], len(data["triggers"])) == (400, 400, 2)
+    assert "400 of 400 requests" in message and "pulse window 2026-10-05 13:00 UTC" in message
+    assert query(database, TRIGGERS) == [(False,), (False,)]
+    assert files(places) == before  # nothing moved
+
+
+async def test_below_the_share_nothing_is_asked(database, db, tmp_path):
+    prepare(database, REGIONS)
+    places = manager(tmp_path)
+    await set_setting(db, "browser.settings_file", str(places.browser))
+    await refused_pulses(tmp_path, database, db, regions=("DE",))  # one region: no trigger
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING
+    assert state(places) == (True, True, True)
+    assert query(database, ASKS) == [] and query(database, PAUSES) == []
+
+
+async def test_a_mostly_refused_browser_run_asks_and_pauses_nothing(database, db, tmp_path):
+    """The 7 Dec 2026 case: one browser run mostly refused paused a network for 28 hours."""
+    prepare(database, REGIONS)
+    places = manager(tmp_path)
+    await set_setting(db, "browser.settings_file", str(places.browser))
+    (alpha,) = products(database, "alpha")
+    made = await browser_trigger(tmp_path, database, alpha)
+    before = files(places)
+    done = await login_pause.login_pause(db, places.root, NOW)
+    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert files(places) == before and query(database, PAUSES) == []
+    ((_, data, message, _, _),) = query(database, ASKS)
+    (trigger,) = data["triggers"]
+    assert (trigger["kind"], trigger["batch"], trigger["target"], trigger["country"]) == (
+        "browser",
+        made,
+        "x_web",
+        "US",
+    )
+    assert (data["refused"], data["requests"]) == (9, 10)
+    assert message.startswith("alpha: 9 of 10 requests refused at login")
+    assert f"Trigger: browser run batch {made} (x_web, US). NOT paused." in message
+
+
+async def test_a_daily_trigger_and_payment_required_ask_with_its_words(database, db, tmp_path):
+    prepare(database, REGIONS)
+    places = manager(tmp_path)
+    (alpha,) = products(database, "alpha")
+    paid = {"refused": 90, "requests": 100, "payment": 80}  # mostly HTTP 402
+    await login_pause.daily_refused(db, NETWORK, paid, NOW.replace(minute=0))
+    assert (await login_pause.login_pause(db, places.root, NOW))["asked"] == ["alpha"]
+    ((_, data, message, _, _),) = query(database, ASKS)
+    assert data["reason"] == "payment required" and data["payment"] == 80
+    assert message.startswith(
+        "alpha: payment required. The gateway refuses our account for payment (HTTP 402 on 80 "
+        "of 100 requests since 13:00 UTC). Trigger: daily test of the hour 2026-10-05 13:00 UTC."
+    )
+    assert state(places) == (True, True, True)
+
+
+async def test_keep_network_answers_the_ask_and_only_a_newer_refusal_asks_again(
+    database, db, tmp_path
+):
+    places, alpha, _ = await asked(database, db, tmp_path)
+    await browser_trigger(tmp_path, database, alpha)  # an older trigger, still in the window
+    with connect(database) as conn:
+        kept = network_choice.keep_network(conn, "alpha", NOW)
+        none = network_choice.keep_network(conn, "beta", NOW)
+    assert kept == {"network": "alpha", "kept": True, "since": "2026-10-05T12:00:00+00:00"}
+    assert none == {"network": "beta", "kept": False}
+    ((acknowledged, data, message),) = query(database, KEPT)
+    assert acknowledged and data["by"] == "person" and data["product_id"] == alpha
+    assert message.startswith("alpha: kept running by a person (200 of 200 requests refused")
+    assert [row[0] for row in query(database, ASKS)] == [True]
+    assert query(database, TRIGGERS) == [(True,)]
+    # The older browser run is still in the window, but before the decision: no new ask.
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING
+    later = datetime.now(UTC) + timedelta(minutes=5)  # a refusal after the keep
+    await browser_trigger(tmp_path, database, alpha, refused=8, finished=later)
+    tick = await login_pause.login_pause(db, places.root, later + timedelta(minutes=1))
+    assert tick["asked"] == ["alpha"]
+    asks = query(database, ASKS)
+    assert [row[0] for row in asks] == [True, False] and asks[0][3] != asks[1][3]  # a new key
+    assert asks[1][1]["refused"] == 8 and state(places) == (True, True, True)
+
+
+async def test_a_person_pauses_the_three_parts_and_answers_the_ask(database, db, tmp_path):
+    places, alpha, _ = await asked(database, db, tmp_path)
+    with connect(database) as conn:
+        done = network_choice.pause_network(conn, places, "alpha", "renewing the login", NOW)
+    assert done == {"network": "alpha", "paused": ["pulses", "daily", "browser"], "posted": True}
     assert state(places) == (False, False, False)
     assert state(places, "beta")[:2] == (True, True)  # beta is not touched
     held = json.loads(places.held.read_text())
@@ -92,75 +262,79 @@ async def test_407_in_two_regions_pauses_the_three_parts_and_posts_once(database
         f"{places.browser.parent.name}-browser-pulse.toml",
     }
     ((severity, acknowledged, data, message),) = query(database, PAUSES)
-    assert (severity, acknowledged, data["reason"], data["product_id"]) == (
-        "major",
-        False,
-        "login refused",
-        alpha,
-    )
-    assert data["paused"] == ["pulses", "daily", "browser"] and data["problems"] == []
+    assert (severity, acknowledged, data["product_id"]) == ("major", False, alpha)
+    assert (data["by"], data["reason"]) == ("person", "paused by a person: renewing the login")
+    assert data["since"] == "2026-10-05T12:00:00+00:00"  # the ask's since
+    assert (data["refused"], data["requests"], data["paused"]) == (200, 200, done["paused"])
     assert message == (
-        "alpha: the account credentials no longer work, or the account is refused the IP-check "
-        "host (HTTP 401, 403 or 407 on 200 of 200 requests since 12:00 UTC). Its tests are paused "
-        "and its open outages end, not measured, at 12:00 UTC. Resume after a one-request login "
-        "test passes."
+        "alpha: paused by a person: renewing the login. Its tests are paused and its open "
+        "outages end, not measured, at 12:00 UTC. Resume after a passing login test: atlas "
+        "daily resume-network alpha."
     )
-    assert query(database, TRIGGERS) == [(True,)]  # the pause stands for the trigger
+    assert [row[0] for row in query(database, ASKS)] == [True]
+    assert query(database, TRIGGERS) == [(True,)]
+    # While it is paused, a new refusal asks nothing: the pause stands for its triggers.
+    await refused_pulses(tmp_path, database, db, k=12)
+    assert await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1)) == NOTHING
+    assert len(query(database, ASKS)) == 1 and query(database, TRIGGERS) == [(True,), (True,)]
 
 
-async def test_below_the_share_nothing_is_paused(database, db, tmp_path):
+async def test_a_pause_without_an_ask_starts_now_and_never_posts_twice(database, db, tmp_path):
+    prepare(database, REGIONS)
+    products(database, "alpha")
+    places = manager(tmp_path)
+    with connect(database) as conn:
+        first = network_choice.pause_network(conn, places, "alpha", now=NOW)
+        again = network_choice.pause_network(conn, places, "alpha", now=NOW)
+    assert first["posted"] and not again["posted"] and again["paused"] == first["paused"]
+    ((_, _, data, _),) = query(database, PAUSES)
+    assert data["since"] == NOW.isoformat() and data["reason"] == "paused by a person"
+    assert (data["refused"], data["requests"]) == (0, 0)
+    with connect(database) as conn, pytest.raises(netpause.PauseError):
+        network_choice.pause_network(conn, places, "gamma", now=NOW)  # not in the fleet
+    gone = manager(tmp_path / "other", names=("beta",))  # beta: no product in the database
+    with connect(database) as conn, pytest.raises(netpause.PauseError):
+        network_choice.pause_network(conn, gone, "beta", now=NOW)
+
+
+async def test_the_ask_goes_on_at_minutes_54_to_58_but_no_file_moves(database, db, tmp_path):
+    quiet = NOW.replace(minute=56)
     prepare(database, REGIONS)
     places = manager(tmp_path)
     await set_setting(db, "browser.settings_file", str(places.browser))
-    await refused_pulses(tmp_path, database, db, regions=("DE",))  # one region: no trigger
-    assert await login_pause.login_pause(db, places.root, NOW) == {
-        "paused": [],
-        "nothing_to_pause": [],
-        "outages_ended": 0,
-    }
-    assert state(places) == (True, True, True)
-    assert query(database, PAUSES) == []
-
-
-async def test_an_already_paused_network_posts_nothing_more(database, db, tmp_path):
-    places, _, _ = await paused(database, db, tmp_path)
-    await refused_pulses(tmp_path, database, db, k=12)  # the next hour: a new trigger row
-    assert await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1)) == {
-        "paused": [],
-        "nothing_to_pause": [],
-        "outages_ended": 0,
-    }
-    assert len(query(database, PAUSES)) == 1
-    assert query(database, TRIGGERS) == [(True,), (True,)]
-
-
-async def test_a_mostly_refused_browser_run_triggers_and_a_network_without_parts_waits(
-    database, db, tmp_path
-):
-    from census_pulse_cases import batch, batch_run
-
-    prepare(database, REGIONS)
-    places = manager(tmp_path, names=("beta",))  # alpha has no parts on this manager
-    (alpha,) = products(database, "alpha")
-    key = ingest(await measurement(tmp_path / "browser-run"), database)["run_key"]
-    with connect(database) as conn:
-        conn.execute(
-            "UPDATE test_runs SET summary=jsonb_set(summary,'{errors}','{\"proxy_auth\":9}') "
-            "WHERE run_key=%s",
-            (key,),
-        )
-        made = batch(conn, "browser", NOW - timedelta(minutes=30), target="x_web")
-        batch_run(conn, made, alpha, NOW - timedelta(minutes=20), run_key=key, requests=10)
-    done = await login_pause.login_pause(db, places.root, NOW)
-    assert done == {"paused": [], "nothing_to_pause": [alpha], "outages_ended": 0}
-    assert query(database, PAUSES) == []
-
-
-async def test_nothing_moves_while_the_hours_read_the_files(db, tmp_path):
-    quiet = NOW.replace(minute=56)
-    assert "skipped" in await login_pause.login_pause(db, tmp_path, quiet)
+    await refused_pulses(tmp_path, database, db)
+    done = await login_pause.login_pause(db, places.root, quiet)
+    assert done["asked"] == ["alpha"]  # the job asks whatever the minute: it moves nothing
+    with connect(database) as conn, pytest.raises(netpause.PauseError):
+        network_choice.pause_network(conn, places, "alpha", now=quiet)
     with pytest.raises(netpause.PauseError):
-        login_pause.resume(None, netpause.Places(tmp_path), "alpha", now=quiet)
+        login_pause.resume(None, places, "alpha", now=quiet)
+    assert state(places) == (True, True, True)
+
+
+async def test_the_pause_and_keep_commands_print_one_line_and_exit_3_without_work(
+    database, db, tmp_path, monkeypatch, capsys
+):
+    places, _, _ = await asked(database, db, tmp_path)
+    monkeypatch.setattr(netpause, "quiet", lambda now: False)
+    base = ["--database-file", str(database)]
+    assert main(["daily", "keep-network", "beta", *base]) == 3
+    assert json.loads(capsys.readouterr().out) == {"network": "beta", "kept": False}
+    args = ["daily", "pause-network", "alpha", *base, "--reason", "owner said so"]
+    assert main([*args, "--root", str(places.root)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["paused"] == ["pulses", "daily", "browser"] and printed["posted"]
+    assert query(database, PAUSES)[0][2]["reason"] == "paused by a person: owner said so"
+    assert main(["daily", "keep-network", "alpha", *base]) == 3  # the pause answered the ask
+    capsys.readouterr()
+    assert main([*args, "--root", str(places.root)]) == 0  # already paused: nothing new
+    assert json.loads(capsys.readouterr().out)["posted"] is False
+    bare = netpause.Places(tmp_path / "bare")  # only a held fleet entry: nothing to move
+    bare.held.parent.mkdir(parents=True)
+    bare.held.write_text(json.dumps({"alpha": {"product": "residential"}}))
+    with connect(database) as conn:
+        nothing = network_choice.pause_network(conn, bare, "alpha", now=NOW)
+    assert nothing == {"network": "alpha", "paused": [], "posted": False}
 
 
 async def test_resume_refuses_on_407_and_restores_the_three_parts_after_a_passing_test(
@@ -181,8 +355,8 @@ async def test_resume_refuses_on_407_and_restores_the_three_parts_after_a_passin
     resumed = "SELECT message,acknowledged_at IS NOT NULL FROM alerts WHERE kind='network_resumed'"
     ((message, acknowledged),) = query(database, resumed)
     assert acknowledged and message.startswith("alpha: the login test passed (5 of 5 requests")
-    # The old triggers are done with: the next tick pauses nothing.
-    assert (await login_pause.login_pause(db, places.root, NOW))["paused"] == []
+    # The old triggers are done with: the next tick asks nothing.
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING
 
 
 async def test_the_resume_command_prints_one_line_and_exits_3_while_refused(
@@ -257,20 +431,20 @@ async def test_a_daily_test_mostly_refused_raises_the_trigger(database, db):
     assert data["since"] == "2026-10-05T13:00:00+00:00" and data["source"] == "daily"
 
 
-async def test_a_trigger_from_before_the_resume_does_not_pause_again(database, db, tmp_path):
+async def test_a_trigger_from_before_the_resume_does_not_ask_again(database, db, tmp_path):
     """The runs of the hour of the pause go on: hour 13's daily import, after the resume, still
-    raises a trigger dated 13:00. Only a refusal after the resume pauses again."""
+    raises a trigger dated 13:00. Only a refusal after the resume asks again."""
     places, alpha, _ = await paused(database, db, tmp_path)
     with connect(database) as conn:
         assert login_pause.resume(conn, places, "alpha", lambda *_: PASSED, NOW)["posted"]
-    network = {"provider": "alpha", "product": "residential"}
-    await login_pause.daily_refused(db, network, COUNTS, NOW.replace(minute=0))
-    assert (await login_pause.login_pause(db, places.root, NOW))["paused"] == []
-    assert state(places) == (True, True, True) and len(query(database, PAUSES)) == 1
+    await login_pause.daily_refused(db, NETWORK, COUNTS, NOW.replace(minute=0))
+    assert await login_pause.login_pause(db, places.root, NOW) == NOTHING
+    assert len(query(database, ASKS)) == 1
     later = datetime.now(UTC) + timedelta(hours=1)  # a daily test of an hour after the resume
-    await login_pause.daily_refused(db, network, COUNTS, later)
+    await login_pause.daily_refused(db, NETWORK, COUNTS, later)
     again = await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=1))
-    assert again["paused"] == ["alpha"] and len(query(database, PAUSES)) == 2
+    assert again["asked"] == ["alpha"] and len(query(database, ASKS)) == 2
+    assert state(places) == (True, True, True) and len(query(database, PAUSES)) == 1
 
 
 async def test_resuming_a_network_that_is_not_paused_posts_nothing(database, db, tmp_path):
