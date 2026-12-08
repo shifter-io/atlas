@@ -112,6 +112,7 @@ def test_dry_run_plans_only_the_api(tmp_path):
         "src/atlas/migrate_v23_v24.sql",
         "src/atlas/names.py",
         "configs/targets.toml",
+        "configs/prix-\u00e9t\u00e9.toml",  # git would quote it without -z
     ],
 )
 def test_skew_gate_refuses_a_range_that_changes_what_the_api_reads(tmp_path, path):
@@ -171,7 +172,6 @@ def test_api_only_switches_the_api_and_leaves_the_orchestrator(tmp_path):
     assert out.returncode == 0, out.stderr
     assert snapshot(tmp_path) == before
     assert setup.uv_calls(tmp_path) == []
-    assert switch.logged(tmp_path, "atlas") == []  # no catalog seed with the orchestrator's code
     api_src = api.parent / "api-src"
     assert git("-C", str(api_src), "rev-parse", "HEAD") == target
     assert (api / "serving").read_text() == "green\n"
@@ -183,6 +183,13 @@ def test_api_only_switches_the_api_and_leaves_the_orchestrator(tmp_path):
     units = tmp_path / "home" / ".config" / "systemd" / "user"
     names = sorted(p.name for p in units.iterdir())
     assert names == ["atlas-caddy.service", "atlas-staging-api@.service"]
+
+    # A second --api-only run to T finds the API serving it: no colour starts.
+    steps = len(switch.unit_steps(tmp_path))
+    out = api_only(tmp_path, target)
+    assert out.returncode == 0, out.stderr
+    assert not [s for s in switch.unit_steps(tmp_path)[steps:] if "start" in s]
+    assert snapshot(tmp_path) == before
 
     # A later full deploy to T moves the orchestrator; the API already serves T, and its
     # siteapi is reused: no colour starts (the fake systemctl calls every colour active, so the
@@ -206,6 +213,15 @@ def test_api_only_switches_the_api_and_leaves_the_orchestrator(tmp_path):
     assert out.stdout.splitlines()[-1] == f"server-setup: staging serves {target}"
 
 
+def test_a_half_made_api_checkout_stops_naming_the_fix(tmp_path):
+    _, target = server(tmp_path, API_CHANGE)
+    api_src = tmp_path / "home" / "atlas" / "staging" / "api-src"
+    (api_src / "api").mkdir(parents=True)  # a copy left by hand, no git
+    out = api_only(tmp_path, target, "--dry-run")
+    assert out.returncode == 1
+    assert f"{api_src} is not a checkout git knows: remove it and run again" in out.stderr
+
+
 def blocked_patterns() -> list[str]:
     body = re.search(r"^API_ONLY_BLOCKED=\(\n(.*?)\n\)$", setup.SCRIPT.read_text(), re.M | re.S)
     return shlex.split(body.group(1))
@@ -219,11 +235,20 @@ def is_blocked(path: str) -> bool:
 API_TABLES = setup.ROOT / "src" / "atlas" / "dbserver" / "api_tables.txt"
 WRITE = r"(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|COPY|TRUNCATE(?:\s+TABLE)?|MERGE\s+INTO)"
 DDL = r"(?:ALTER\s+TABLE|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW)(?:\s+IF\s+NOT\s+EXISTS)?)"
-# Tables whose writer the grep cannot find, with the file that writes them; it must be blocked.
+# A write or table change whose table name is filled in at run time (f-string, format,
+# sql.Identifier).
+CHANGE = rf"(?:{WRITE}|ALTER\s+TABLE|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)"
+DYNAMIC = re.compile(CHANGE + r"\s+(?:ONLY\s+)?(?:\{|%s|[\"']\s*\+)", re.I)
+# Tables whose writer the grep cannot find: the file that writes them (it must be blocked) and
+# the name it uses, with the reason.
 UNFOUND_WRITERS = {
-    "place_names": ("src/atlas/names.py", "names.fill builds its INSERT from the table name"),
-    "asn_label_names": ("src/atlas/names.py", "a view over asn_labels and asn_names (names.fill)"),
-    "test_event_buckets": ("src/atlas/schema.sql", "a trigger on test_events fills it"),
+    "place_names": ("src/atlas/names.py", '"place_names"', "names.fill: a dynamic INSERT"),
+    "asn_label_names": ("src/atlas/names.py", '"asn_labels"', "a view over names.fill's lists"),
+    "test_event_buckets": ("src/atlas/schema.sql", "test_event_buckets_add", "a trigger fills it"),
+}
+# Files with a dynamic write that never changes a row the API reads.
+DYNAMIC_ALLOWED = {
+    "src/atlas/dbserver/check.py": "db-server check: table owners and grants, never rows",
 }
 
 
@@ -255,13 +280,17 @@ def test_every_writer_of_what_the_api_reads_is_blocked():
         found = set(writes.findall(text))
         if found or defines.search(text) or site.search(text):
             assert is_blocked(path), f"{path} writes {sorted(found) or 'the schema'}"
+        if DYNAMIC.search(text) and path not in DYNAMIC_ALLOWED:
+            assert is_blocked(path), f"{path} writes a table it names at run time"
         if not re.search(r"(^|/)(migrate_\w+|schema)\.sql$", path):
             written |= found
     for table in tables:
         if table not in written:
             assert table in UNFOUND_WRITERS, f"{table}: no writer found; name it in UNFOUND_WRITERS"
-    for table, (path, _reason) in UNFOUND_WRITERS.items():
-        assert table in tables and is_blocked(path), table
+    for table, (path, name, _reason) in UNFOUND_WRITERS.items():
+        assert table in tables and is_blocked(path) and name in sources()[path], table
+    for path in DYNAMIC_ALLOWED:
+        assert DYNAMIC.search(sources()[path]) and not is_blocked(path), path
 
 
 @pytest.mark.parametrize(

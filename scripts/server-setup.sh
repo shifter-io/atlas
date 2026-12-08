@@ -261,25 +261,26 @@ installed() {
 
 # API_ONLY_BLOCKED: the paths --api-only refuses between the orchestrator's commit and the target,
 # as bash patterns (`*` crosses folders): what changes what the API reads (the schema and its
-# migrations, the calculator, every writer of a table of dbserver/api_tables.txt, the target
-# catalog's source) or how it is served (this script and its templates). Everything else may
-# differ. tests/test_server_setup_api_only.py fails when a writer of those tables is not covered.
+# migrations, the calculator, every writer of a table of dbserver/api_tables.txt, the configs and
+# SQL the package ships, the target catalog's source) or how it is served (this script and its
+# templates). Everything else may differ: the API's own site-schema migrations too, which siteapi
+# applies itself and which no orchestrator process writes (only the full deploy's catalog seed).
+# tests/test_server_setup_api_only.py fails when a writer of those tables is not covered.
 API_ONLY_BLOCKED=(
-	'src/atlas/schema.sql' 'src/atlas/migrate_*' 'src/atlas/dbserver/api_tables.txt'
-	'src/atlas/calculated/*' 'src/atlas/storage.py' 'src/atlas/storage_*'
-	'src/atlas/regions.py' 'configs/targets.toml' 'configs/*methodology.toml'
+	'src/atlas/schema.sql' 'src/atlas/migrate_*' 'src/atlas/dbserver/api_tables.txt' 'scripts/migrate_*'
+	'src/atlas/calculated/*' 'src/atlas/storage.py' 'src/atlas/storage_*' 'src/atlas/archive/*'
+	'src/atlas/regions.py' 'configs/*' 'scripts/db/*'
 	'src/atlas/names.py' 'src/atlas/detect.py' 'src/atlas/detect_replay.py' 'src/atlas/daily/pulses.py'
-	'src/atlas/archive/purge.py'
 	'src/atlas/orchestrator/admin/writers.py' 'src/atlas/orchestrator/batch*.py' 'src/atlas/orchestrator/browser*.py'
 	'src/atlas/orchestrator/events.py' 'src/atlas/orchestrator/jobs.py' 'src/atlas/orchestrator/nodes.py'
 	'src/atlas/orchestrator/pulse_slots.py' 'src/atlas/orchestrator/pulse_stale.py' 'src/atlas/orchestrator/staging.py'
 	'scripts/server-setup.sh' 'scripts/server-setup/*'
 )
 
-# blocked prints each path on stdin that API_ONLY_BLOCKED holds.
+# blocked prints each path of stdin (NUL-separated: git never quotes them) that API_ONLY_BLOCKED holds.
 blocked() {
 	local path pat
-	while IFS= read -r path; do
+	while IFS= read -r -d '' path; do
 		for pat in "${API_ONLY_BLOCKED[@]}"; do
 			# shellcheck disable=SC2053 # the pattern is a glob on purpose
 			if [[ $path == $pat ]]; then echo "$path" && break; fi
@@ -293,7 +294,7 @@ skew_gate() {
 	local hits
 	git -C "$SRC" merge-base --is-ancestor "$ORCH" "$1" ||
 		die "--api-only: $1 does not descend from the orchestrator's $ORCH; deploy fully instead"
-	hits=$(git -C "$SRC" diff --name-only --no-renames "$ORCH" "$1" | blocked) ||
+	hits=$(git -C "$SRC" diff -z --name-only --no-renames "$ORCH" "$1" | blocked) ||
 		die "--api-only: could not compare $ORCH with $1"
 	[ -z "$hits" ] || die "--api-only: $ORCH..$1 changes what the API reads or how it is served; deploy fully instead:
 $hits"
@@ -316,15 +317,25 @@ api_code() {
 	COMMIT=$ORCH # the read-only installed check (no wheel, no uv) proves the venv holds $SRC's commit
 	installed
 	COMMIT=$target
-	if [ ! -e "$API_SRC/.git" ]; then
+	api_tree
+	say "--api-only: the API goes to $COMMIT; the orchestrator stays on $ORCH"
+}
+
+# api_tree puts $COMMIT in $API_SRC, a worktree of $SRC's repository (siteapi's build stamp needs a
+# checkout), made once and then only moved; $SRC's HEAD and files never change.
+api_tree() {
+	local head
+	if [ ! -e "$API_SRC" ]; then
 		run git -C "$SRC" worktree prune
 		run git -C "$SRC" worktree add -q --detach "$API_SRC" "$COMMIT"
-	elif [ "$(git -C "$API_SRC" rev-parse HEAD)" != "$COMMIT" ]; then
-		run git -C "$API_SRC" checkout -q --detach "$COMMIT"
+	else
+		if [ ! -e "$API_SRC/.git" ] || ! head=$(git -C "$API_SRC" rev-parse --verify -q HEAD); then
+			die "$API_SRC is not a checkout git knows: remove it and run again"
+		fi
+		[ "$head" = "$COMMIT" ] || run git -C "$API_SRC" checkout -q --detach "$COMMIT"
 	fi
 	TREE=$API_SRC
 	$DRY || [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$API_SRC" status --porcelain)" ] || die "$API_SRC has local changes"
-	say "--api-only: the API goes to $COMMIT; the orchestrator stays on $ORCH"
 }
 
 # worker_wheel ships the commit's wheel to the droplets once (IMAGE-AUTO-1): `wheel` built and
@@ -414,7 +425,7 @@ catalog() {
 }
 
 # units writes the API template, the colours' ports, Caddy's unit, the CDN edge refresh (its unit,
-# timer and script) and the shared Caddyfile.
+# timer and script; not under --api-only) and the shared Caddyfile.
 units() {
 	local changed=false
 	render api@.service | put "$UNITS/$NAME-api@.service" 644 && changed=true
