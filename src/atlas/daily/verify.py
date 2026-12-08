@@ -26,7 +26,8 @@ For the hour it compares what was due with what was stored, per network and in t
   only is not applicable;
 - alerts: the open alerts above info, and the jobs that failed since the hour began;
 - asks: the networks whose pause ask (network_pause_ask, PAUSE-ASK-1: never paused by itself)
-  awaits a person's decision, "<network>: login refused, awaiting a decision since HH:MM UTC";
+  awaits a person's decision, "<network>: login refused, awaiting a decision since HH:MM UTC"
+  ("5 Dec 09:14 UTC" when not the report's day, ASK-EVIDENCE-2);
   a failure until someone runs pause-network or keep-network;
 - coverage: the networks whose coverage alert is open now (orchestrator.coverage,
   COVERAGE-ALERT-1): a browser target, the pulses or the daily tests not run for too long;
@@ -399,9 +400,9 @@ def _alerts(cur, hour: Hour) -> list[Check]:
     ]
 
 
-def _asks(cur) -> list[Check]:
+def _asks(cur, hour: Hour) -> list[Check]:
     """PAUSE-ASK-1: the networks whose pause ask awaits a person's decision (a failure)."""
-    asks = asked_lines(cur)
+    asks = asked_lines(cur, hour.now)
     return [Check("asks", "total", not asks, f"{len(asks)} awaiting a decision" + listed(asks))]
 
 
@@ -439,7 +440,7 @@ def report(database_file: Path, formulas: Path, hour: Hour, networks=None) -> Re
             *_events(cur, daily, hour),
             *_enrichment(cur, hour),
             *_alerts(cur, hour),
-            *_asks(cur),
+            *_asks(cur, hour),
             *_coverage(cur),
         ]
     return Report(hour.start, tuple(checks))

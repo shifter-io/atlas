@@ -34,6 +34,9 @@ paused automatically; orchestrator.network_choice): pause its pulses, daily test
 (exit 3 when none is on this manager), or keep it running (exit 3 without an open ask).
 `resume-network` resumes a paused network (orchestrator.login_pause) once a
 small login test through its pulse config passes; it exits 3 while the test does not pass.
+The three take the network as its ask or alert names it (its provider), with `--product` when
+it has several products in the pulse fleet; they find its fleet entry by provider and product
+(login_pause.fleet_network, ASK-EVIDENCE-2), as a fleet key may differ from its provider.
 `reopen-outages` undoes the outage ends of a network's latest pause (login_pause.reopen) and
 prints one JSON line.
 """
@@ -118,24 +121,34 @@ def register(commands) -> None:
     _register_audits(actions)
     _register_choice(actions)
     resume = actions.add_parser("resume-network", help="Manager: login test, then resume a network")
-    resume.add_argument("network", help="the network paused for a refused login (fleet name)")
+    resume.add_argument("network", help="the network as its network_paused alert names it")
     resume.add_argument("--database-file", type=Path, required=True)
     resume.add_argument("--root", type=Path, help="the manager root (default $ATLAS_MANAGER_ROOT)")
+    resume.add_argument("--product", help=PRODUCT_HELP)
     reopen = actions.add_parser("reopen-outages", help="Manager: undo a pause's outage ends")
     reopen.add_argument("network", help="the network as its network_paused alert names it")
     reopen.add_argument("--database-file", type=Path, required=True)
 
 
+PRODUCT_HELP = "the product, when the network has several in the pulse fleet (the ask prints it)"
+
+
+def _named(args) -> str:
+    """ASK-EVIDENCE-2: the network as the commands take it, "<network>/<product>" with --product."""
+    return f"{args.network}/{args.product}" if args.product else args.network
+
+
 def _register_choice(actions) -> None:
     """PAUSE-ASK-1: the person's answers to a network's pause ask."""
     pause = actions.add_parser("pause-network", help="Manager: pause a network's tests")
-    pause.add_argument("network", help="the network as its pause ask names it (fleet name)")
+    pause.add_argument("network", help="the network as its pause ask names it")
     pause.add_argument("--reason", help="why, in the person's words (on the pause alert)")
     pause.add_argument("--root", type=Path, help="the manager root (default $ATLAS_MANAGER_ROOT)")
     keep = actions.add_parser("keep-network", help="Manager: keep an asked network running")
     keep.add_argument("network", help="the network as its pause ask names it")
     for parser in (pause, keep):
         parser.add_argument("--database-file", type=Path, required=True)
+        parser.add_argument("--product", help=PRODUCT_HELP)
 
 
 def _moment(value: str) -> datetime:
@@ -274,7 +287,7 @@ def _pause_network(args) -> int:
     from ..storage import connect
 
     with connect(args.database_file) as conn:
-        outcome = pause_network(conn, _places(conn, args.root), args.network, args.reason)
+        outcome = pause_network(conn, _places(conn, args.root), _named(args), args.reason)
     print(json.dumps(outcome, separators=(",", ":")))
     return 0 if outcome["paused"] else 3
 
@@ -285,7 +298,7 @@ def _keep_network(args) -> int:
     from ..storage import connect
 
     with connect(args.database_file) as conn:
-        outcome = keep_network(conn, args.network)
+        outcome = keep_network(conn, _named(args))
     print(json.dumps(outcome, separators=(",", ":")))
     return 0 if outcome["kept"] else 3
 
@@ -296,7 +309,7 @@ def _resume_network(args) -> int:
     from ..storage import connect
 
     with connect(args.database_file) as conn:
-        outcome = resume(conn, _places(conn, args.root), args.network)
+        outcome = resume(conn, _places(conn, args.root), _named(args))
     print(json.dumps(outcome, separators=(",", ":")))
     return 0 if outcome["resumed"] else 3
 

@@ -546,7 +546,8 @@ async def test_a_login_test_past_its_timeout_could_not_run(database, db, tmp_pat
 async def test_an_ask_acknowledged_by_hand_pages_again_only_after_an_hour(
     database, db, tmp_path, login
 ):
-    """Acknowledging by hand is "seen", not a decision: the ask reopens an hour later."""
+    """Acknowledging by hand is "seen", not a decision: the ask reopens an hour later, with a
+    fresh login test, run once (ASK-EVIDENCE-2)."""
     places, _, _ = await asked(database, db, tmp_path)
     with connect(database) as conn:
         conn.execute(SEEN, (NOW,))
@@ -556,10 +557,11 @@ async def test_an_ask_acknowledged_by_hand_pages_again_only_after_an_hour(
     assert done == NOTHING | {"reopened": ["alpha"]}
     ((acknowledged, _, message, _, occurrences),) = query(database, ASKS)
     assert not acknowledged and occurrences == 2
-    reopened = "Login test at 13:10 UTC: passed, 5 of 5 answered, 0 refused. NOT paused, still "
+    reopened = "Login test now: passed, 5 of 5 answered, 0 refused. NOT paused, still "
     assert reopened + "awaiting a decision. To pause:" in message
-    assert login == ["alpha"]  # the reopened ask keeps its login test
+    assert login == ["alpha", "alpha"]  # the reopened ask runs its login test again
     assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=61)) == NOTHING
+    assert login == ["alpha", "alpha"]  # once: the open ask is not tested again
     assert state(places) == (True, True, True)
 
 
