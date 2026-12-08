@@ -22,7 +22,7 @@ from atlas.cli import main
 from atlas.daily import batches
 from atlas.daily import ingest as daily_ingest
 from atlas.models import ProxyConfig
-from atlas.orchestrator import login_pause, network_choice
+from atlas.orchestrator import ask_login, login_pause, network_choice
 from atlas.storage import connect, ingest
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -41,8 +41,19 @@ KEPT = "SELECT acknowledged_at IS NOT NULL,data,message FROM alerts WHERE kind='
 PASSED = {"completed": 5, "successes": 5, "errors": {}}
 REFUSED = {"completed": 5, "successes": 0, "errors": {"proxy_auth": 5}}
 COUNTS = {"refused": 90, "requests": 100, "payment": 0}  # a daily test mostly refused at login
-NOTHING = {"asked": [], "updated": [], "outages_ended": 0}
+NOTHING = {"asked": [], "updated": [], "reopened": [], "outages_ended": 0}
+ASKED = NOTHING | {"asked": ["alpha"]}
+REAL_LOGIN = netpause.login_test  # the ask's login test, set to PASSED for every test here
+PASSED_WORDS = "Login test now: passed, 5 of 5 answered, 0 refused."
 NETWORK = {"provider": "alpha", "product": "residential"}
+
+
+@pytest.fixture(autouse=True)
+def login(monkeypatch):
+    """The ask's login test (information only) passes; the calls are listed."""
+    calls = []
+    monkeypatch.setattr(netpause, "login_test", lambda *args: calls.append(args[1]) or PASSED)
+    return calls
 
 
 def manager(tmp_path, names=("alpha", "beta")):
@@ -124,7 +135,7 @@ async def test_407_in_two_regions_asks_and_pauses_nothing(database, db, tmp_path
     alpha = await refused_pulses(tmp_path, database, db)
     before = files(places)
     done = await login_pause.login_pause(db, places.root, NOW)
-    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert done == ASKED
     assert files(places) == before and query(database, PAUSES) == []  # every file byte-identical
     ((acknowledged, data, message, key, _),) = query(database, ASKS)
     assert not acknowledged and key == f"network_pause_ask:{alpha}:20261005T120000"
@@ -143,8 +154,8 @@ async def test_407_in_two_regions_asks_and_pauses_nothing(database, db, tmp_path
     assert message == (
         "alpha: 200 of 200 requests refused at login (HTTP 401, 403 or 407, or Chrome auth "
         "errors) since 12:00 UTC. Trigger: pulse window 2026-10-05 12:00 UTC (fra1, lon1 refused). "
-        "NOT paused. To pause: atlas daily pause-network alpha. To keep it running: atlas daily "
-        "keep-network alpha."
+        f"{PASSED_WORDS} NOT paused. To pause: atlas daily pause-network alpha. To keep it "
+        "running: atlas daily keep-network alpha."
     )
     assert query(database, TRIGGERS) == [(False,)]  # open until a person decides
     assert await login_pause.login_pause(db, places.root, NOW) == NOTHING  # nothing new
@@ -155,11 +166,7 @@ async def test_a_later_trigger_updates_the_open_ask_without_a_new_alert(database
     before = files(places)
     await refused_pulses(tmp_path, database, db, k=12)  # the next hour: a new trigger row
     later = NOW + timedelta(hours=1)
-    assert await login_pause.login_pause(db, places.root, later) == {
-        "asked": [],
-        "updated": ["alpha"],
-        "outages_ended": 0,
-    }
+    assert await login_pause.login_pause(db, places.root, later) == NOTHING | {"updated": ["alpha"]}
     ((acknowledged, data, message, key, occurrences),) = query(database, ASKS)
     assert not acknowledged and occurrences == 1 and key.endswith(":20261005T120000")
     assert (data["refused"], data["requests"], len(data["triggers"])) == (400, 400, 2)
@@ -187,7 +194,7 @@ async def test_a_mostly_refused_browser_run_asks_and_pauses_nothing(database, db
     made = await browser_trigger(tmp_path, database, alpha)
     before = files(places)
     done = await login_pause.login_pause(db, places.root, NOW)
-    assert done == {"asked": ["alpha"], "updated": [], "outages_ended": 0}
+    assert done == ASKED
     assert files(places) == before and query(database, PAUSES) == []
     ((_, data, message, _, _),) = query(database, ASKS)
     (trigger,) = data["triggers"]
@@ -199,7 +206,7 @@ async def test_a_mostly_refused_browser_run_asks_and_pauses_nothing(database, db
     )
     assert (data["refused"], data["requests"]) == (9, 10)
     assert message.startswith("alpha: 9 of 10 requests refused at login")
-    assert f"Trigger: browser run batch {made} (x_web, US). NOT paused." in message
+    assert f"Trigger: browser run batch {made} (x_web, US). {PASSED_WORDS} NOT paused." in message
 
 
 async def test_a_daily_trigger_and_payment_required_ask_with_its_words(database, db, tmp_path):
@@ -407,7 +414,7 @@ def test_the_login_test_uses_the_pulse_config_and_credentials(tmp_path, monkeypa
 
     monkeypatch.setattr(atlas.providers, "load_provider", provider)
     monkeypatch.setattr(atlas.runner, "run", run)
-    assert netpause.login_test(places, "alpha") == PASSED
+    assert REAL_LOGIN(places, "alpha") == PASSED
     pulse = places.root / "pulse"
     assert seen["files"] == (pulse / "c/alpha.toml", pulse / "s")
     config = seen["config"]
@@ -473,3 +480,92 @@ async def test_resuming_a_network_that_is_not_paused_posts_nothing(database, db,
         done = login_pause.resume(conn, places, "alpha", lambda *_: PASSED, NOW)
     assert (done["resumed"], done["posted"]) == (True, False)
     assert query(database, "SELECT count(*) FROM alerts") == [(0,)]
+
+
+SEEN = "UPDATE alerts SET acknowledged_at=%s WHERE kind='network_pause_ask'"
+
+
+async def test_the_ask_shows_a_refused_login_test_once_and_it_decides_nothing(
+    database, db, tmp_path, monkeypatch, login
+):
+    monkeypatch.setattr(netpause, "login_test", lambda *args: login.append(args[1]) or REFUSED)
+    places, _, done = await asked(database, db, tmp_path)
+    assert done == ASKED and state(places) == (True, True, True)  # refused: still not paused
+    ((_, data, message, _, _),) = query(database, ASKS)
+    assert data["login"] == {
+        "verdict": "refused",
+        "completed": 5,
+        "successes": 0,
+        "refused": 5,
+        "payment": 0,
+    }
+    assert "Login test now: refused, 0 of 5 answered, 5 refused. NOT paused." in message
+    await refused_pulses(tmp_path, database, db, k=12)
+    later = await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1))
+    assert later["updated"] == ["alpha"] and login == ["alpha"]  # once per ask, not per trigger
+    assert "Login test now: refused" in query(database, ASKS)[0][2]  # the update keeps it
+
+
+@pytest.mark.parametrize(
+    ("error", "words"),
+    [
+        (
+            netpause.PauseError("alpha: no pulse fleet entry, so no login to test"),
+            "could not run: alpha: no pulse fleet entry, so no login to test.",
+        ),
+        (RuntimeError("http://user:secret@192.0.2.1:8080 refused"), "could not run: RuntimeError."),
+    ],
+)
+async def test_a_login_test_that_cannot_run_says_why_and_the_ask_posts(
+    database, db, tmp_path, monkeypatch, error, words
+):
+    def broken(*_):
+        raise error
+
+    monkeypatch.setattr(netpause, "login_test", broken)
+    _, _, done = await asked(database, db, tmp_path)
+    assert done == ASKED
+    ((_, data, message, _, _),) = query(database, ASKS)
+    assert f"Login test now: {words} NOT paused." in message
+    assert "secret" not in message and "secret" not in json.dumps(data)  # only our own words
+
+
+async def test_a_login_test_past_its_timeout_could_not_run(database, db, tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(ask_login, "TIMEOUT", 0.05)
+    monkeypatch.setattr(netpause, "login_test", lambda *_: time.sleep(0.5) or PASSED)
+    _, _, done = await asked(database, db, tmp_path)
+    assert done == ASKED
+    message = query(database, ASKS)[0][2]
+    assert "Login test now: could not run: no result within 0.05 s. NOT paused." in message
+
+
+async def test_an_ask_acknowledged_by_hand_pages_again_only_after_an_hour(
+    database, db, tmp_path, login
+):
+    """Acknowledging by hand is "seen", not a decision: the ask reopens an hour later."""
+    places, _, _ = await asked(database, db, tmp_path)
+    with connect(database) as conn:
+        conn.execute(SEEN, (NOW,))
+    assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=59)) == NOTHING
+    assert [row[0] for row in query(database, ASKS)] == [True]
+    done = await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=60))
+    assert done == NOTHING | {"reopened": ["alpha"]}
+    ((acknowledged, _, message, _, occurrences),) = query(database, ASKS)
+    assert not acknowledged and occurrences == 2
+    assert f"{PASSED_WORDS} NOT paused, still awaiting a decision. To pause:" in message
+    assert login == ["alpha"]  # the reopened ask keeps its login test
+    assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=61)) == NOTHING
+    assert state(places) == (True, True, True)
+
+
+async def test_keep_network_after_a_hand_acknowledgment_ends_the_ask(database, db, tmp_path):
+    places, alpha, _ = await asked(database, db, tmp_path)
+    with connect(database) as conn:
+        conn.execute(SEEN, (NOW,))
+        kept = network_choice.keep_network(conn, "alpha", NOW + timedelta(minutes=30))
+    assert kept["kept"] and query(database, KEPT)[0][1]["product_id"] == alpha
+    assert await login_pause.login_pause(db, places.root, NOW + timedelta(minutes=60)) == NOTHING
+    assert [row[0] for row in query(database, ASKS)] == [True]
+    assert query(database, TRIGGERS) == [(True,)]

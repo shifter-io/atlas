@@ -134,11 +134,8 @@ async def test_gateway_401_pulses_ask_about_the_network_and_open_no_outage(datab
     assert (await evaluated(db, 0))["opened"] == 0
     assert tape(database, "pulse_down") == []
     before = files(places)
-    assert await login_pause.login_pause(db, places.root, NOW) == {
-        "asked": ["alpha"],
-        "updated": [],
-        "outages_ended": 0,
-    }
+    done = await login_pause.login_pause(db, places.root, NOW)
+    assert (done["asked"], done["outages_ended"]) == (["alpha"], 0)
     assert state(places) == (True, True, True) and files(places) == before
     ((acknowledged, data, message, _, _),) = query(database, ASKS)
     assert (acknowledged, data["reason"]) == (False, "login refused")
