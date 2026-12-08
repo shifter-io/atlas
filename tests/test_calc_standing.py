@@ -443,11 +443,13 @@ def test_a_held_window_carries_its_kept_pool_and_list():
 def test_a_window_frozen_before_the_pool_was_kept_takes_it_once():
     """A frozen window stored without pool_from takes the pool, places, estimates and overlap of
     the newest retained build in which the network was measured (_pools()), and that build's
-    list rows; with no such build it keeps taking them from the current build (pool_from null)."""
+    list rows; with no such build, or no list there, it keeps taking them from the current build
+    (pool_from null)."""
     held = stored(standing.FROZEN, "2026-11-19T14:00:00+00:00")
     found = {"as_of": AS_OF - 20 * HOUR, "entry": {"windows": {"24h": kept_window()}}}
     found["lists"] = {"24h": [5, 6]}
-    cases = (({"24h": found}, AS_OF - 20 * HOUR, [5, 6]), ({}, None, None))
+    unlisted = {"24h": found | {"lists": {}}}
+    cases = (({"24h": found}, AS_OF - 20 * HOUR, [5, 6]), ({}, None, None), (unlisted, None, None))
     for pools, pool_from, lists in cases:
         networks = [entry(AS_OF - 5 * HOUR)]
         source = {"held": held, "measured": None, "pools": pools}
@@ -456,7 +458,7 @@ def test_a_window_frozen_before_the_pool_was_kept_takes_it_once():
         assert w["standing"]["pool_from"] == pool_from and w.get("_lists") == lists
         assert "pool_from" not in held["windows"]["24h"]["standing"]  # the stored one unchanged
         assert w["_held"]["metrics"] == held["windows"]["24h"]["metrics"]
-        if pools:
+        if lists:
             assert {k: w["_held"][k] for k in KEPT_POOL} == KEPT_POOL
         else:
             assert w["_held"] is held["windows"]["24h"]

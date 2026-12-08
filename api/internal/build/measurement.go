@@ -12,8 +12,8 @@ import (
 // FrozenSince the first build that froze them); or stopped (no earlier values:
 // no score and no rank). LastMeasuredAt is the network's newest stored
 // request. CurrentFields names the groups of fields a held range serves
-// from the current window, not from its held copy (heldCurrentFields,
-// FREEZE-HELD-2); absent when the range is measured, so a measured range's
+// from the current window, not from its held copy (currentFields(),
+// FREEZE-HELD-2, HELD-POOL-1); absent when the range is measured, so a measured range's
 // answer is unchanged. Every field is null for
 // a network without a measured window, or a snapshot from before it.
 type Measurement struct {

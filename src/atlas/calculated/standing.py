@@ -287,11 +287,11 @@ def _pool(before, own, found, label):
     """(the window a held frozen window keeps, the lists of its network list or None), setting
     own's pool_from: a window with a kept pool keeps its stored one and its list's rows; one
     frozen before HELD-POOL-1 takes, once, the COUNTED groups and list of found (_pools()), or
-    with none keeps taking them from the current build (pool_from None)."""
+    with none (or no list there) keeps taking them from the current build (pool_from None)."""
     if "pool_from" in own:
         kept = own["pool_from"] is not None and before.get("lists")
         return before, [kept["id"]] if kept else None
-    window = found and found["entry"]["windows"].get(label)
+    window = found and found["lists"].get(label) and found["entry"]["windows"].get(label)
     own["pool_from"] = _time(found["as_of"]) if window else None
     if not window:
         return before, None

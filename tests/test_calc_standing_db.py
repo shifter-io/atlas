@@ -255,5 +255,6 @@ async def test_a_frozen_window_keeps_its_pool_places_lists_and_estimates(databas
     back = networks(database, lifted)
     for label, w in back["delta"]["windows"].items():
         assert w["standing"]["status"] == standing.MEASURED, label
-        assert w["period"]["end"] == lift.isoformat(), label
+        assert w["period"]["end"] == lift.isoformat() and "pool_from" not in w["standing"], label
+        assert w["pool"]["unique_ips"] == group_ips(database, lifted, "delta", label), label
     assert back["delta"]["windows"]["24h"]["overlap"]["as_of"] == lift.isoformat()
