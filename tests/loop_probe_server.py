@@ -7,13 +7,15 @@ While it serves, a task in the loop sleeps 10 ms at a time (PROC-OFFLOAD-1's pro
 overshoot is the loop's longest pause), every run_in_executor call (asyncio.to_thread and the
 import threads go through it) is counted by its function's name, and an audit hook counts the
 filesystem calls made on the loop thread itself; the upload CPU pool's tasks are counted and
-timed (from a free worker to the answer), with its longest queue and its PoolBusy refusals. At
+timed (from a free worker to the answer), with its longest queue, each call's wait for a free
+worker (the call to its submit: max and p99) and its PoolBusy refusals. At
 the stop it logs one line, `LOOP-PROBE {json}`, which upload_burst.py reads from its log.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 import logging
@@ -33,6 +35,8 @@ loop_fs: Counter[str] = Counter()
 loop_thread: list[int] = []
 pools: set = set()
 pool: dict = {"tasks": Counter(), "run_s": 0.0, "max_run_s": 0.0, "max_waiting": 0, "busy": 0}
+waits: list[float] = []  # each call's wait for a free worker (the call to its submit), seconds
+called: contextvars.ContextVar[float] = contextvars.ContextVar("called")
 
 
 def named(function) -> str:
@@ -69,10 +73,12 @@ def counting(run_in_executor):
 def pool_calls(call):
     async def counted(self, key, function, *args):
         pools.add(self)
+        called.set(time.monotonic())
         try:
             return await call(self, key, function, *args)
         except cpu_pool.PoolBusy:
             pool["busy"] += 1
+            waits.append(time.monotonic() - called.get())
             raise
 
     return counted
@@ -81,6 +87,7 @@ def pool_calls(call):
 def pool_runs(run):
     async def timed(self, key, function, args):
         began = time.monotonic()
+        waits.append(began - called.get(began))
         try:
             return await run(self, key, function, args)
         finally:
@@ -95,10 +102,19 @@ def pool_runs(run):
 def pool_report() -> dict:
     tasks = sum(pool["tasks"].values())
     mean = round(pool["run_s"] / tasks, 3) if tasks else None
-    return {"tasks": dict(pool["tasks"]), "mean_run_s": mean} | {
-        k: round(pool[k], 3) if isinstance(pool[k], float) else pool[k]
-        for k in ("max_run_s", "max_waiting", "busy")
-    }
+    ordered = sorted(waits)
+    wait = {"max_queue_wait_s": round(ordered[-1], 3) if ordered else None}
+    wait["p99_queue_wait_s"] = (
+        round(ordered[int(0.99 * (len(ordered) - 1))], 3) if ordered else None
+    )
+    return (
+        {"tasks": dict(pool["tasks"]), "mean_run_s": mean}
+        | wait
+        | {
+            k: round(pool[k], 3) if isinstance(pool[k], float) else pool[k]
+            for k in ("max_run_s", "max_waiting", "busy")
+        }
+    )
 
 
 def probed(until_signal):

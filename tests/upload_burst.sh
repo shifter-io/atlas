@@ -8,7 +8,8 @@
 # burst before (origin/main) and after with the same arguments, each served through
 # tests/loop_probe_server.py (--probe). The lines also go to burst-out.txt.
 #   sh tests/upload_burst.sh compare [--uploads 2000 --spread 120 ...]
-#   sh tests/upload_burst.sh offload --uploads 1500 --spread 5 --env ATLAS_INGEST_THREADS=20
+#   sh tests/upload_burst.sh offload --uploads 1500 --spread 120 --env ATLAS_INGEST_THREADS=20 \
+#     --env ATLAS_UPLOAD_CPU_WORKERS=4
 set -eu
 if [ "$(id -u)" = 0 ]; then  # initdb refuses root: the same job as an unprivileged user
   id burst >/dev/null 2>&1 || useradd -m burst
@@ -39,6 +40,7 @@ elif [ "${1:-}" = offload ]; then  # LOOP-IO-1: the same burst and settings, bef
   shift
   before="$HOME/before"
   rm -rf "$before"
+  git -c safe.directory="$PWD" worktree prune  # a second run on the same server
   git -c safe.directory="$PWD" worktree add --detach "$before" origin/main >/dev/null 2>&1
   uv run --no-editable python tests/upload_burst.py --label before --probe --server-src "$before/src" "$@"
   uv run --no-editable python tests/upload_burst.py --label after --probe "$@"
