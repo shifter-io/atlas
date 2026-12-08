@@ -182,7 +182,7 @@ def plan(
     `pauses`: the (provider, product) of the networks with an open pause (PAUSES_SQL)."""
     fleet = entries(Places(root))
     names = {key: entry.get("provider", key) for key, entry in fleet.items()}
-    held = {k for k, e in fleet.items() if (names[k], e.get("product")) in pauses}
+    pausing = {k for k, e in fleet.items() if (names[k], e.get("product")) in pauses}
     due: dict[str, dict] = {part: {} for part in LIMITS}
     paused: dict[str, set[str]] = {part: set() for part in LIMITS}
     due["daily"] = dict.fromkeys(_names(root / "daily" / "formulas"), (None,))
@@ -197,7 +197,7 @@ def plan(
         for host in browser.hosts:
             for entry in host.networks:
                 network, product = entry.split("/", 1)
-                if product == PAUSED and network in held:
+                if product == PAUSED and network in pausing:
                     paused["browser"].add(network)
                 else:  # a stray "<key>/paused" is due under its provider's name
                     name = names.get(network, network) if product == PAUSED else network
