@@ -40,7 +40,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "6bbeaf588d856e21cf0c154c7feb548e78498c6a4f81c99b17f39d8b0fcf7707"
+PAGE_BEFORE = "3ba794f2b8a013242713b58067b75cd794653ff5328101eedd87c412ce64e325"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )

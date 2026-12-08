@@ -522,17 +522,18 @@ def test_a_kept_overlap_does_not_make_the_daily_count_run_again():
     today = {"as_of": "2026-11-19T01:00:00+00:00", "counted": {"limited": []}}
     today["peers"] = [{"provider": "b", "shared_ips": 1}]
     old = today | {"as_of": "2026-11-17T01:00:00+00:00"}
-    frozen = {"status": standing.FROZEN, "pool_from": "2026-11-17T01:00:00+00:00"}
+    # The previous head as parts.previous() reads it: each window's overlap, no standing.
     previous = {"networks": [{"id": "a", "windows": {"30d": {"overlap": today}}}]}
-    previous["networks"] += [{"id": "b", "windows": {"30d": {"overlap": old, "standing": frozen}}}]
+    previous["networks"] += [{"id": "b", "windows": {"30d": {"overlap": old}}}]
     limits = {"a": [], "b": []}
+    frozen = {"status": standing.FROZEN, "pool_from": "2026-11-17T01:00:00+00:00"}
     nets = [
-        {"id": "a", "windows": {"30d": {}}},
-        {"id": "b", "windows": {"30d": {"_held": {"pool": {}}}}},
+        {"id": "a", "windows": {"30d": {"standing": {"status": standing.MEASURED}}}},
+        {"id": "b", "windows": {"30d": {"_held": {"pool": {}}, "standing": frozen}}},
     ]
     assert carried(nets, previous, AS_OF, "30d", limits) == {"a": today, "b": old}
-    assert standing.kept_overlaps(nets, previous, "30d") == {"b"}
-    lifted = [nets[0], {"id": "b", "windows": {"30d": {}}}]
+    assert standing.kept_overlaps(nets, "30d") == {"b"}
+    lifted = [nets[0], {"id": "b", "windows": {"30d": {"standing": {"status": "measured"}}}}]
     assert carried(lifted, previous, AS_OF, "30d", limits) is None
     frozen["pool_from"] = None
     assert carried(nets, previous, AS_OF, "30d", limits) is None

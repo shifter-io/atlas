@@ -20,7 +20,8 @@ the build's cutoff, or when it has none. From that build each of its windows is 
   the network was still measured (_pools(), taken once); with none (null) the window takes its
   pool, places, lists, overlap and estimates from the current build (COUNTED) until it lifts.
   A retained build published again (netlists.restore()) derives a frozen window's list from its
-  own group lists, so its place rows are that build's until the next one;
+  own group lists: the place rows then are that build's counted ones, and the next builds carry
+  them (the kept rows are gone) until the window lifts; its pool and place counts stay kept;
 - stopped: no earlier values to keep (no published build in which the network was still
   measured); the window has no score and no rank.
 
@@ -325,14 +326,13 @@ def _label(status, last, since=None, values_from=None):
     }
 
 
-def kept_overlaps(networks, previous, label):
-    """The ids of networks whose window label is frozen with a kept pool in previous (a stored
-    head) and held now (mark()'s "_held"): their overlap is the kept one, not a count."""
-    now = {n["id"] for n in networks if (n.get("windows", {}).get(label) or {}).get("_held")}
+def kept_overlaps(networks, label):
+    """The ids of networks (mark()'s, before hold()) whose window label is frozen now with a kept
+    pool ("_held" and a standing pool_from): hold() puts back their kept overlap, not a count."""
     out = set()
-    for entry in previous["networks"]:
-        own = (entry.get("windows", {}).get(label) or {}).get("standing") or {}
-        if entry["id"] in now and own.get("status") == FROZEN and own.get("pool_from"):
+    for entry in networks:
+        w = entry.get("windows", {}).get(label) or {}
+        if w.get("_held") and (w.get("standing") or {}).get("pool_from") is not None:
             out.add(entry["id"])
     return out
 
