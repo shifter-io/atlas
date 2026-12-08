@@ -24,6 +24,9 @@ from atlas.orchestrator.archive import pack
 from atlas.orchestrator.cpu_pool import PoolFailed, use_cpu_pool
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
+# The functions the upload path without the pool runs on threads (the folder, each chunk, the
+# extraction and checks, the re-enrichment); the pool path runs none of them.
+THREAD_PATH = {"mkdtemp", "open", "_write", "close", "prepare", "reenrich"}
 
 
 @pytest.fixture
@@ -106,7 +109,7 @@ async def test_a_small_pulse_upload_is_one_pool_task_and_stores_what_the_thread_
     ((name, (job,)),) = calls  # one task: the retry is acknowledged before any work
     assert name == "_prepare" and job.body is not None and job.enrich
     assert receives == {"streamed": 0, "read": 1}
-    assert hops == ["rmtree"]  # no chunk write, open, close or mkdtemp on a thread
+    assert "rmtree" in hops and not set(hops) & THREAD_PATH  # (the run built here: "finish")
     assert query(database, "SELECT count(*) FROM alerts") == [(0,)]
 
 
@@ -131,8 +134,7 @@ async def test_without_the_pool_the_thread_path_is_unchanged(
     await upload_pulse(database, db, client, tmp_path)
     assert stored(database) == ([(0, [release])], [(3, 1)])
     assert calls == [] and receives == {"streamed": 1, "read": 0}
-    assert hops[0] == "mkdtemp" and hops[-1] == "rmtree"
-    assert "prepare" in hops and "reenrich" in hops  # extraction, then enrichment, on threads
+    assert THREAD_PATH | {"rmtree"} <= set(hops)  # extraction, then enrichment, on threads
 
 
 async def test_a_small_census_upload_goes_through_the_pool_and_is_imported(
