@@ -562,7 +562,7 @@ def check(window):
         counts = (metrics["completed"], metrics["successes"], metrics["errors"])
         if counts[0] != counts[1] + counts[2] or min(counts) < 0:
             raise ValueError("Snapshot counters do not reconcile")
-    # A frozen window's IP pool is the current window's, its metrics its last values (standing.py).
+    # A frozen window's IP pool may be from an earlier build than its metrics (standing.py).
     frozen = (window.get("standing") or {}).get("status") == standing.FROZEN
     if type(ps["unique_ips"]) is not int or (ps["observations"] > m["successes"] and not frozen):
         raise ValueError("IP observations exceed successful requests")

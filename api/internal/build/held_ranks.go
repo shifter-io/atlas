@@ -276,9 +276,11 @@ func placeHeldValueRanks(rows []RankingRow) {
 
 // The groups of fields a held range serves from the current window, not
 // from its held copy (measurementState.currentFields; api/FIELDS.md lists
-// each group's fields): the IP pool with its hourly estimates, the place
-// counts and lists, the overlap (calculated/standing.py CURRENT), and the
-// outages (the current incidents). Everything else is the held copy's.
+// each group's fields): the outages (the current incidents), and, when the
+// window has no kept pool (calculated/standing.py COUNTED: a stopped
+// window, or one frozen with standing pool_from null), the IP pool with its
+// hourly estimates, the place counts and lists and the overlap. A frozen
+// window keeps them since HELD-POOL-1. Everything else is the held copy's.
 const (
 	CurrentPool    = "pool"
 	CurrentPlaces  = "places"
@@ -286,8 +288,20 @@ const (
 	CurrentOutages = "outages"
 )
 
-// heldCurrentFields is a held range's currentFields.
-var heldCurrentFields = []string{CurrentPool, CurrentPlaces, CurrentOverlap, CurrentOutages}
+// heldCurrentFields is the currentFields of a held range without a kept
+// pool, keptPoolFields of a frozen one with it.
+var (
+	heldCurrentFields = []string{CurrentPool, CurrentPlaces, CurrentOverlap, CurrentOutages}
+	keptPoolFields    = []string{CurrentOutages}
+)
+
+// currentFields is the currentFields of a held window's standing s.
+func currentFields(s *snap.WindowStanding) []string {
+	if s.Status == snap.StandingFrozen && s.PoolFrom != nil {
+		return keptPoolFields
+	}
+	return heldCurrentFields
+}
 
 func init() {
 	RegisterCodeSet(CodeSet{Name: "current_fields", Source: CodesFromAPI, UsedIn: []string{"* **.measurementState.currentFields[]"},

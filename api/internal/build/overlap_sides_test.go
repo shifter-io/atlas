@@ -169,3 +169,31 @@ func TestTheProviderOverlapsReadEachSidesOwnRow(t *testing.T) {
 		t.Errorf("mirrored narrow %+v", got)
 	}
 }
+
+// A held network adds no pool and no pair to the market (HELD-POOL-1): beside
+// a frozen "held" with a kept pool of 5000 that shares 300 IPs with wide,
+// the market is the two measured networks' one, and market.networks counts
+// them; the held row still serves its kept pool, with only its outages
+// current.
+func TestTheMarketCountsOnlyTheMeasuredNetworks(t *testing.T) {
+	t.Parallel()
+	c := sidesContext(1, true)
+	from := "2026-12-07T11:05:00+00:00"
+	hw := sidesWindow(5000, sidesPeer(1, 300, 5000, 1000))
+	w := hw["30d"]
+	w.Standing = &snap.WindowStanding{Status: snap.StandingFrozen, ValuesFrom: &from, PoolFrom: &from}
+	hw["30d"] = w
+	c.Entries = append(c.Entries, ovEntry("held", 3, hw))
+	c.Snapshot.Overlap = append(c.Snapshot.Overlap, ovRow("30d", 3, 1, 300, 5000, 1000))
+	ans := OverlapFor(c, "residential", "30d")
+	if m := ans.Market; m.Networks != 2 || m.ObservedSumOfPools != 1402 || m.SumOfPools != 2804 || m.SharedIps != 1280 {
+		t.Errorf("market %+v", m)
+	}
+	n := byNetwork(ans)
+	if h := n["held"]; h.ObservedPoolIps != 5000 || len(h.Peers) != 1 || !slices.Equal(h.MeasurementState.CurrentFields, keptPoolFields) {
+		t.Errorf("held row %+v", h)
+	}
+	if len(n["wide"].Peers) != 2 {
+		t.Errorf("wide's peers %+v: its pair with the held network is served", n["wide"].Peers)
+	}
+}

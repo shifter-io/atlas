@@ -28,7 +28,8 @@ finally:
 # old page too. A deliberate change of the page outside its parts updates PAGE_BEFORE in the same
 # pull request: FAST-MAIN-3 rewrote section 7's tier1 sentence and moved its "How a change reaches
 # main" paragraph, which described the CI before fast main, into index-ci/. HELD-RANK-1 rewrote
-# the "What the API serves of a held window" part of the STANDING-FREEZE-1 paragraph.
+# the "What the API serves of a held window" part of the STANDING-FREEZE-1 paragraph, and
+# HELD-POOL-1 its kept pool, place, list, estimate and overlap sentences.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -39,7 +40,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "496db120c80d78cf698f248a05f82f3308ea42a2e94595d53b34c0bc04ec9501"
+PAGE_BEFORE = "3ba794f2b8a013242713b58067b75cd794653ff5328101eedd87c412ce64e325"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )

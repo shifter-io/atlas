@@ -69,25 +69,34 @@ request in the range and the stop. `/v1/networks` rows carry the 30-day
 `/v1/home` `networks[]` and `insights.exclusivity[]`, and `/v1/targets` `networks[]`, so
 a site marks a held network's figures "held, values as of `valuesAsOf`" wherever they
 stand next to the measured networks' current ones. Its ranks there follow "Ranks of a held
-range" below: no rank for its held values, listed after the ranked networks, and its current
-values, such as its exclusive score, ranked with the measured networks' (leaving those out
+range" below: no rank for its held values, listed after the ranked networks, and its pool
+and overlap values (kept since HELD-POOL-1), such as its exclusive score, ranked with the
+measured networks' current ones (leaving those out
 would move every measured network's exclusive score and rank). The chart answers of a held range are drawn on
 the days their values cover (`/v1/networks/{slug}/chart`, below). Every field is null for a network without
 a snapshot product, or a snapshot from before it.
 
-**What a held range serves (FREEZE-HELD-2).** A held range serves every field from its held
-copy, the build of `valuesAsOf`, except four groups, which the framework counts in the current
-window (`calculated/standing.py` `CURRENT`) and which `measurementState.currentFields` names
-(the `/v1/codes` set `current_fields`): `pool` (`uniqueIps`, `churnRate`, `recurringShare`,
+**What a held range serves (FREEZE-HELD-2, HELD-POOL-1).** A held range serves every field
+from its held copy, the build of `valuesAsOf`, except the groups `measurementState.currentFields`
+names (the `/v1/codes` set `current_fields`), which come from the current window. A frozen range
+keeps its pool, places and overlap too (HELD-POOL-1): its `currentFields` is `outages` alone.
+A `stopped` range, and a range frozen before HELD-POOL-1 with no retained build to take its
+pool from (`calculated/standing.py` `COUNTED`, its standing `pool_from` null), names four groups:
+`pool` (`uniqueIps`, `churnRate`, `recurringShare`,
 `claimShare`, the chart's `pool` points), `places` (`countries`, `regions`, `cities`, `asns`,
 `datacenterAsnShare`, `datacenterIps`, the place lists and rows), `overlap` (`exclusiveShare`,
 `sharedShare`, `exclusiveIps`, `exclusiveScore`, `/v1/overlap` `poolIps`, `poolBasis`, `label`,
 `likelyUpstream`, `peers`) and `outages` (`incidentCount`, `incidentsTruncated`, `incidentsTotal`, `incidents`, the chart's
 `bands`).
 A site marks those as current and the rest as held. The held copy is the same from build to
-build. `currentFields` is absent on a measured range, so a measured range's answer is
-unchanged. The price is the catalog's, as for every network. The exact held copy of the pool,
-places and overlap would need the framework to keep them, which it does not.
+build. A frozen range's kept pool is from the build its values are from; for a range frozen
+before HELD-POOL-1, from the newest retained build at or before `valuesAsOf` in which the
+network was still measured (retention keeps the newest build of each UTC day), so it can be
+up to a day older than its scores. `currentFields` is absent on a measured range, so a measured
+range's answer is unchanged. The price is the catalog's, as for every network. The measured
+networks' overlap stays counted in the current window: as a frozen network's IPs leave a
+range, their pairs with it fall and their exclusive shares rise (`/v1/overlap`, "Held
+networks").
 
 **Ranks of a held range (HELD-RANK-1).** A held network is ranked, never shown without a
 rank: the rank and the headline numbers never read N/A only because a network's recent data

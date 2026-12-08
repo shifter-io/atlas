@@ -73,18 +73,22 @@ def test_one_missed_hour_does_not_freeze_three_hours_do():
     w = measured[0]["windows"]["24h"]
     assert w["standing"]["status"] == standing.MEASURED and "_held" not in w and "_hours" not in w
     assert w["standing"]["last_measured"] == AS_OF - 3 * HOUR + timedelta(minutes=1)
-    source = {"held": None, "measured": {"as_of": AS_OF - 5 * HOUR, "entry": stored()}}
+    lists = {"24h": [41], "30d": [42, 43]}
+    found = {"as_of": AS_OF - 5 * HOUR, "entry": stored(), "lists": lists}
+    source = {"held": None, "measured": found}
     stopped = [entry(AS_OF - 3 * HOUR)]
     held = standing.mark(stopped, {stopped[0]["id"]: source}, AS_OF, CONFIG)
     assert held == {(stopped[0]["id"], "24h"), (stopped[0]["id"], "30d")}
     for label, w in stopped[0]["windows"].items():
         assert w["_held"] is source["measured"]["entry"]["windows"][label]
+        assert w["_lists"] == lists[label]  # its network list is the kept rows (HELD-POOL-1)
         assert w["standing"] == {
             "status": standing.FROZEN,
             "last_measured": AS_OF - 3 * HOUR,
             "frozen_since": AS_OF,
             "values_from": AS_OF - 5 * HOUR,
             "bests": {},  # no peers given: test_bests_are_the_apis_shift_groups()
+            "pool_from": AS_OF - 5 * HOUR,
         }
     assert stopped[0]["days"] == ["frozen day"]
 
@@ -391,3 +395,145 @@ def test_a_held_window_whose_stopped_hours_were_removed_lifts_at_once():
     windows = measured[0]["windows"].values()
     assert {w["standing"]["status"] for w in windows} == {standing.MEASURED}
     assert all("_held" not in w for w in windows)
+
+
+# HELD-POOL-1: a frozen window keeps its IP pool, places, lists, estimates and overlap.
+KEPT_POOL = {
+    "pool": {"unique_ips": 500, "countries": 40, "list_entries": {"country": 40}},
+    "estimated": {"unique_ips": {"value": 2000}},
+    "breakdown_entries": {"country": 40},
+    "overlap": {"exclusive_share": 0.25, "peers": [{"provider": "b", "shared_ips": 9}]},
+}
+
+
+def kept_window(pool_from="2026-11-19T13:00:00+00:00"):
+    kept = stored(standing.FROZEN)["windows"]["24h"] | copy.deepcopy(KEPT_POOL)
+    kept["lists"] = {"id": 7, "entries": {"country": 40}}
+    kept["standing"]["pool_from"] = pool_from
+    return kept
+
+
+def test_a_frozen_window_keeps_its_pool_places_estimates_and_overlap():
+    """With a kept pool (standing pool_from) only the network list id is the current build's:
+    the build wrote that list again from the kept list's rows."""
+    networks = [held_network(kept_window())]
+    w = networks[0]["windows"]["24h"]
+    w["standing"]["pool_from"] = "2026-11-19T13:00:00+00:00"
+    w |= {"estimated": {"unique_ips": {"value": 0}}, "_lists": [7]}
+    standing.hold(networks, None)
+    w = networks[0]["windows"]["24h"]
+    assert {k: w[k] for k in KEPT_POOL} == KEPT_POOL
+    assert w["lists"] == CURRENT["lists"] and not [k for k in w if k.startswith("_")]
+
+
+def test_a_held_window_carries_its_kept_pool_and_list():
+    """Held at the next build, a window with a kept pool keeps it and merges its stored list into
+    its network list; one kept with no pool (pool_from null) merges the current group lists."""
+    for pool_from, lists in (("2026-11-19T13:00:00+00:00", [7]), (None, None)):
+        held = stored(standing.FROZEN, "2026-11-19T14:00:00+00:00")
+        held["windows"]["24h"] = kept_window(pool_from)
+        networks = [entry(AS_OF - 5 * HOUR)]
+        source = {"held": held, "measured": None, "pools": {}}
+        standing.mark(networks, {networks[0]["id"]: source}, AS_OF, CONFIG)
+        w = networks[0]["windows"]["24h"]
+        assert w["_held"] is held["windows"]["24h"] and w.get("_lists") == lists
+        assert w["standing"]["pool_from"] == pool_from
+
+
+def test_a_window_frozen_before_the_pool_was_kept_takes_it_once():
+    """A frozen window stored without pool_from takes the pool, places, estimates and overlap of
+    the newest retained build in which the network was measured (_pools()), and that build's
+    list rows; with no such build, or no list there, it keeps taking them from the current build
+    (pool_from null)."""
+    held = stored(standing.FROZEN, "2026-11-19T14:00:00+00:00")
+    found = {"as_of": AS_OF - 20 * HOUR, "entry": {"windows": {"24h": kept_window()}}}
+    found["lists"] = {"24h": [5, 6]}
+    unlisted = {"24h": found | {"lists": {}}}
+    cases = (({"24h": found}, AS_OF - 20 * HOUR, [5, 6]), ({}, None, None), (unlisted, None, None))
+    for pools, pool_from, lists in cases:
+        networks = [entry(AS_OF - 5 * HOUR)]
+        source = {"held": held, "measured": None, "pools": pools}
+        standing.mark(networks, {networks[0]["id"]: source}, AS_OF, CONFIG)
+        w = networks[0]["windows"]["24h"]
+        assert w["standing"]["pool_from"] == pool_from and w.get("_lists") == lists
+        assert "pool_from" not in held["windows"]["24h"]["standing"]  # the stored one unchanged
+        assert w["_held"]["metrics"] == held["windows"]["24h"]["metrics"]
+        if lists:
+            assert {k: w["_held"][k] for k in KEPT_POOL} == KEPT_POOL
+        else:
+            assert w["_held"] is held["windows"]["24h"]
+
+
+def test_the_kept_pool_comes_from_the_newest_measured_build_before_the_values(monkeypatch):
+    """_pools() reads, once per values_from, the builds at or before it; a window with a kept
+    pool, a stopped one or a measured one reads none."""
+    calls = []
+
+    def measured(conn, builds, network, limit, peers=True):
+        calls.append(([b for b, _ in builds], peers))
+        return {"as_of": builds[0][1]} if builds else None
+
+    monkeypatch.setattr(standing, "_measured", measured)
+    held = stored(standing.FROZEN, "2026-11-19T14:00:00+00:00")
+    builds = [(3, AS_OF), (2, datetime(2026, 11, 19, 13, tzinfo=UTC)), (1, AS_OF - 9 * HOUR)]
+    found = standing._pools(None, builds, "a:residential:network", held, 3 * HOUR)
+    assert found == {"24h": {"as_of": builds[1][1]}, "30d": {"as_of": builds[1][1]}}
+    assert calls == [([2, 1], False)]
+    held["windows"]["24h"]["standing"]["pool_from"] = None
+    held["windows"]["30d"]["standing"]["status"] = standing.STOPPED
+    assert standing._pools(None, builds, "a:residential:network", held, 3 * HOUR) == {}
+
+
+class Lists:
+    """A connection whose cursor answers LIVE with the list ids alive."""
+
+    def __init__(self, alive):
+        self.alive, self.params = alive, []
+
+    def cursor(self, row_factory=None):
+        return self
+
+    def execute(self, query, params):
+        self.params.append(params)
+        return iter([(i,) for i in params[0] if i in self.alive])
+
+
+def test_a_kept_list_is_merged_from_its_own_rows_while_it_lives(monkeypatch):
+    """_lists(): a stored network entry's own lists while they exist (its build is current), else
+    the network's group lists of its build."""
+    groups = [
+        {"provider": "a", "kind": "residential", "windows": {"24h": {"lists": {"id": 11}}}},
+        {"provider": "a", "kind": "residential", "windows": {"24h": {"lists": {"id": 12}}}},
+        {"provider": "a", "kind": "isp", "windows": {"24h": {"lists": {"id": 13}}}},
+        {"provider": "b", "kind": "residential", "windows": {"24h": {"lists": None}}},
+    ]
+    monkeypatch.setattr(standing.parts, "stream", lambda conn, build, kind: iter(groups))
+    found = {"id": "a:residential:network", "windows": {"24h": {"lists": {"id": 7}}}}
+    found["windows"]["30d"] = {"lists": None}
+    assert standing._lists(Lists({7}), 4, found) == {"24h": [7]}
+    assert standing._lists(Lists(set()), 4, found) == {"24h": [11, 12]}
+
+
+def test_a_kept_overlap_does_not_make_the_daily_count_run_again():
+    """A network frozen with a kept overlap and held still is not checked by the daily carry rule
+    (network_scores.carried()); one that lifts now, or frozen with no kept pool, is."""
+    from atlas.calculated.network_scores import carried
+
+    today = {"as_of": "2026-11-19T01:00:00+00:00", "counted": {"limited": []}}
+    today["peers"] = [{"provider": "b", "shared_ips": 1}]
+    old = today | {"as_of": "2026-11-17T01:00:00+00:00"}
+    # The previous head as parts.previous() reads it: each window's overlap, no standing.
+    previous = {"networks": [{"id": "a", "windows": {"30d": {"overlap": today}}}]}
+    previous["networks"] += [{"id": "b", "windows": {"30d": {"overlap": old}}}]
+    limits = {"a": [], "b": []}
+    frozen = {"status": standing.FROZEN, "pool_from": "2026-11-17T01:00:00+00:00"}
+    nets = [
+        {"id": "a", "windows": {"30d": {"standing": {"status": standing.MEASURED}}}},
+        {"id": "b", "windows": {"30d": {"_held": {"pool": {}}, "standing": frozen}}},
+    ]
+    assert carried(nets, previous, AS_OF, "30d", limits) == {"a": today, "b": old}
+    assert standing.kept_overlaps(nets, "30d") == {"b"}
+    lifted = [nets[0], {"id": "b", "windows": {"30d": {"standing": {"status": "measured"}}}}]
+    assert carried(lifted, previous, AS_OF, "30d", limits) is None
+    frozen["pool_from"] = None
+    assert carried(nets, previous, AS_OF, "30d", limits) is None

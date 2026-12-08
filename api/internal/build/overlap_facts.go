@@ -104,12 +104,13 @@ func LikelyUpstream(peers []OverlapPeer) *OverlapUpstream {
 	return &OverlapUpstream{Slug: top.Slug, Name: top.name, ShareOfOurs: top.ShareOfOurs}
 }
 
-// MarketOverlap is the market of nets, a kind's networks in one range.
-// fleetDistinct is the kind's fleet entry's unique IPs for the range: it is
-// distinctIps. NaN (the snapshot publishes none) leaves distinctIps,
-// duplicatedShare and basis null: no sum of pools minus pairs stands in, as it
-// counts an IP of k networks k(k−1)/2 times.
+// MarketOverlap is the market of nets, a kind's networks in one range: its
+// measured ones (marketMembers). fleetDistinct is the kind's fleet entry's
+// unique IPs for the range: it is distinctIps. NaN (the snapshot publishes
+// none) leaves distinctIps, duplicatedShare and basis null: no sum of pools
+// minus pairs stands in, as it counts an IP of k networks k(k−1)/2 times.
 func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
+	nets, held := marketMembers(nets)
 	m := OverlapMarket{Networks: len(nets), LikelyResellers: []string{}}
 	var sum, observed, shared float64
 	pairs := map[[2]string]int{}
@@ -124,6 +125,9 @@ func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
 			observed += n.ObservedPoolIps.F()
 		}
 		for _, p := range n.Peers {
+			if held[p.Slug] {
+				continue
+			}
 			countPair(pairs, &pairShared, [2]string{min(n.Slug, p.Slug), max(n.Slug, p.Slug)}, p.observed)
 		}
 		if n.LikelyUpstream != nil {
@@ -152,6 +156,23 @@ func MarketOverlap(nets []OverlapNetwork, fleetDistinct Num) OverlapMarket {
 		m.DuplicatedShare = Num(math.Max(0, 1-fleetDistinct.F()/observed))
 	}
 	return m
+}
+
+// marketMembers is the measured networks of nets and the slugs of the held
+// ones (HELD-POOL-1). A held network adds no pool, no pair and no reseller
+// to the market: a frozen one's pool and pairs are its kept ones, which the
+// kind's current fleet entry (distinctIps) no longer holds, so they would
+// count its IPs as duplicated.
+func marketMembers(nets []OverlapNetwork) ([]OverlapNetwork, map[string]bool) {
+	out, held := make([]OverlapNetwork, 0, len(nets)), map[string]bool{}
+	for _, n := range nets {
+		if n.MeasurementState.held() {
+			held[n.Slug] = true
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, held
 }
 
 // countPair counts a pair's measured shared IPs once, in the order pairs are

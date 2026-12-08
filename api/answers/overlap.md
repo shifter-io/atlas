@@ -39,14 +39,14 @@ is stored per kind and range (`/v1/overlap/<kind>/<range>`), precomputed with th
 | `networks[].likelyUpstream` | `{slug, name, shareOfOurs}` of the network its pool sits mostly inside (rule below), or null. | |
 | `networks[].measurementState` | `{status, lastMeasuredAt, frozenSince, valuesAsOf}`, as `/v1/rankings` `networks[].measurementState`: `status` `frozen` or `stopped` marks a held network (CHART-HELD-1, "Held networks" below), and its `currentFields` (FREEZE-HELD-2) names the groups served from the current window. | `windows[r].standing` |
 | `networks[].peers[]` | Every network of the kind it shares exit IPs with in the range, most shared first (ties by slug): `slug`, `sharedIps`, `shareOfOurs` (measured shared ÷ `ips_ours`), `shareOfTheirs` (measured shared ÷ `ips_theirs`). `sharedIps` is on this network's pool: `shareOfOurs × poolIps`, rounded (#1283), so one pair's two rows can differ. Each side reads its own row. The shares are the counted ones, except for a pair with a network that limits our account ("Pairs with a network that limits our account", below): there each share is the larger of the counted share and the share measured in that network's normal days, and each side's `sharedIps` is on its own pool. | `windows[r].overlap.peers`, as the snapshot's overlap rows of the range |
-| `market.networks` | How many networks are in `networks[]`. | |
+| `market.networks` | How many networks of `networks[]` are measured in the range: the market counts only those (HELD-POOL-1, "Held networks" below). | |
 | `market.sumOfPools` | Σ `poolIps`. | |
 | `market.observedSumOfPools` | Σ `observedPoolIps`. The market's other counts are the measured ones × `sumOfPools ÷ observedSumOfPools` (#1283). | |
 | `market.sharedIps` | The shared IPs of every pair, each pair once, on its larger side (the larger of its two rows' shared counts on their own counted pools, OVERLAP-EST-11), × `sumOfPools ÷ observedSumOfPools`, rounded. With the served pair rows below, it is on those rows. | |
 | `market.distinctIps` | The distinct IPs across the kind's networks in the range, each IP once however many networks saw it: the unique IPs of the kind's fleet entry (cohort `*:<kind>`, CALC-PAGE-INPUTS-1), which the calculator counts as `count(DISTINCT ip_id)` over the kind's runs in the window, for 24h, 7d and 30d, × `sumOfPools ÷ observedSumOfPools`, rounded (#1283). Null with `insufficient_data` when the snapshot publishes no such entry; never `sumOfPools − sharedIps`, which counts an IP of k networks k(k−1)/2 times (OVERLAP-DISTINCT-2). Always counted, also beside a network that limits our account: an address seen by several networks cannot be rebuilt from pairs. | `fleet[]` row `*:<kind>`, `unique_ips` |
 | `market.basis` | `kind_fleet`: `distinctIps` is the kind's fleet entry. Null with `distinctIps`. | |
 | `market.duplicatedShare` | `1 − distinctIps / sumOfPools` (at least 0), on the measured counts (the kind fleet's unique IPs ÷ `observedSumOfPools`), unchanged by #1283 and always counted, as `distinctIps`; null with `insufficient_data` with no pool or no `distinctIps`. | |
-| `market.likelyResellers` | The slugs of the networks with a `likelyUpstream`, the largest `shareOfOurs` first. | |
+| `market.likelyResellers` | The slugs of the measured networks with a `likelyUpstream`, the largest `shareOfOurs` first. | |
 | `na`, `naReason`, `naReasons` | The market's nulls with their reason; each `networks[]` row carries its own, with `peers` when empty. Every range's pairs are computed (24h every build, 7d and 30d once a UTC day). A network with no run in the range has `no_run_in_window`, every other null `insufficient_data`; `likelyUpstream` is null by contract (`answers/README.md`, "Missing data"). | |
 
 Every figure of a body is on one basis: this kind's and this range's pools and pairs. The shares are
@@ -135,15 +135,33 @@ way round.
 
 A network not measured for 3 hours is held in each range (`measurementState`, `FIELDS.md`
 STANDING-FREEZE-1). A frozen range keeps its scores and series from the build before the
-stop, but its pool, overlap and estimates stay the current window's (the framework's
-`CURRENT`): `poolIps`, the shares and `exclusiveIps` are what was seen in the range, so
-they only fall while it stays held. Its row carries `measurementState` (`status`, and
-`valuesAsOf`: the cutoff of its held values), so a site marks it held wherever it is
+stop, and its pool, overlap and estimates too (HELD-POOL-1): `poolIps`, the shares,
+`exclusiveIps` and `peers` are its last good ones, carried unchanged while it stays held
+(`measurementState.currentFields` names only `outages`). A `stopped` range, and one frozen
+before HELD-POOL-1 with no retained build to take its pool from, serve the current window's
+(`currentFields` names `pool` and `overlap`). Its row carries `measurementState` (`status`,
+and `valuesAsOf`: the cutoff of its held values), so a site marks it held wherever it is
 compared with the measured networks' current pools (CHART-HELD-1).
 
-It keeps its place in `exclusiveScore`: its pool and overlap are the current window's
-(`measurementState.currentFields` names `pool` and `overlap`), so they rank among the
-current ones like any other network's. Taking it out of the ranking would change every
+The measured networks' rows stay counted in the current window, their pairs with a frozen
+network too (the architect's ruling on HELD-POOL-1): as its IPs leave the range, those pairs
+fall and the measured network's `exclusiveShare` rises, by at most its `shareOfOurs` with the
+frozen network once the frozen network has left the range entirely (IPs it also shares with
+a third network stay shared). Holding them would need the frozen network's IPs over the
+measured network's current range, which do not exist; serving the kept pair row beside a
+counted exclusive share would make the two disagree. So the two sides of a pair with a frozen
+network can differ: its own row is the kept one, the measured network's the counted one.
+
+The market (`market`) counts only the measured networks: a held row adds no pool, no pair and
+no reseller, and `market.networks` counts the measured ones. A frozen row's kept pool and pairs
+are not in the kind's current fleet entry (`distinctIps`), so counting them would read its IPs
+as duplicated. What remains: `distinctIps` still holds the held network's IPs still in the
+range, at most its current exclusive IPs, so `duplicatedShare` can read that much lower (none
+in 24h once it has been held a day; under 0.3 points in 30d on 8 Dec 2026).
+
+It keeps its place in `exclusiveScore`: its kept `exclusiveIps` ranks among the measured
+networks' current ones, like the API's other ranks of a held value (`FIELDS.md` "Ranks of a
+held range"). Taking it out of the ranking would change every
 measured network's `exclusiveScore` (the leader is its pool when it has the largest) and
 `rank`/`rankedOf`. Its held values (its Atlas Score, Success x/10 and the rest) rank at
 its last good rank among the measured networks' current values (`FIELDS.md` "Ranks of a
