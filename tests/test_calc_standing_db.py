@@ -190,3 +190,70 @@ async def test_a_stop_removed_as_not_measured_lifts_at_the_next_build(database, 
         assert w["standing"]["status"] == standing.MEASURED, label
         assert w["metrics"]["last_observed"] > (end + 27 * HOUR).isoformat(), label
         assert w["metrics"] != first["delta"]["windows"][label]["metrics"], label
+
+
+# HELD-POOL-1: what a frozen window keeps beside its scores.
+POOL = ("pool", "estimated", "breakdown_entries", "overlap")
+ROWS = (
+    "SELECT dimension,position,place_id,asn_label_id,ips,observations,completed,successes "
+    "FROM calculated_list_rows WHERE list_id=%s ORDER BY dimension,position"
+)
+
+
+def list_rows(database, window):
+    with connect(database) as conn:
+        return conn.execute(ROWS, (window["lists"]["id"],)).fetchall()
+
+
+def group_ips(database, build, provider, label):
+    """The current unique IPs of provider's product groups in a build's window label."""
+    payload = store.read(database, build["snapshot_id"])
+    groups = [g for g in payload["products"] if g["provider"] == provider]
+    return sum(g["windows"][label]["pool"]["unique_ips"] or 0 for g in groups)
+
+
+@pytest.mark.asyncio
+async def test_a_frozen_window_keeps_its_pool_places_lists_and_estimates(database, tmp_path):
+    """delta stops after the first build. More than a day later its 24h window holds none of its
+    IPs, yet for three builds in a row its frozen windows keep the first build's pool, place
+    counts and list rows, estimates and overlap (standing pool_from), while the measured windows
+    are counted as before. The daily 30d overlap is counted once that UTC day, held network or
+    not. Measured again, its windows lift and take the current build's values."""
+    end = floor_hour(datetime.now(UTC)) + HOUR
+    h = History(database, tmp_path, end)
+    for provider in PROVIDERS:
+        await run(h, provider, HOUR, 150)
+    on = policy(tmp_path)
+    first = networks(database, calculate(database, on, as_of=end, publish=True))
+    kept = {label: list_rows(database, w) for label, w in first["delta"]["windows"].items()}
+    assert first["delta"]["windows"]["24h"]["pool"]["unique_ips"] > 0
+    base = 26  # three builds of one UTC day, the first more than a day after delta's last run
+    while (end + base * HOUR).date() != (end + (base + 2) * HOUR).date():
+        base += 1
+    for provider in PROVIDERS[:3]:
+        await run(h, provider, -base * HOUR, 150)
+    found = []
+    for n in range(3):
+        build = calculate(database, on, as_of=end + (base + n) * HOUR, publish=True)
+        assert group_ips(database, build, "delta", "24h") == 0  # what the window now counts
+        found.append(networks(database, build))
+        for label, w in found[-1]["delta"]["windows"].items():
+            old = first["delta"]["windows"][label]
+            assert w["standing"]["status"] == standing.FROZEN, label
+            assert w["standing"]["pool_from"] == end.isoformat(), label
+            assert {k: w.get(k) for k in POOL} == {k: old.get(k) for k in POOL}, label
+            assert w["lists"]["entries"] == old["lists"]["entries"], label
+            assert list_rows(database, w) == kept[label], label
+        alpha = found[-1]["alpha"]["windows"]["24h"]
+        assert alpha["standing"]["status"] == standing.MEASURED
+        assert "pool_from" not in alpha["standing"] and alpha["pool"]["unique_ips"] > 0
+    counted = [f["alpha"]["windows"]["30d"]["overlap"]["as_of"] for f in found]
+    assert counted[1] == counted[2] == counted[0]  # carried: no count at every build
+    await run(h, "delta", -(base + 3) * HOUR, 150)
+    lift = end + (base + 3) * HOUR
+    lifted = calculate(database, policy(tmp_path, lift=0), as_of=lift, publish=True)
+    back = networks(database, lifted)
+    for label, w in back["delta"]["windows"].items():
+        assert w["standing"]["status"] == standing.MEASURED, label
+        assert w["period"]["end"] == lift.isoformat(), label
+    assert back["delta"]["windows"]["24h"]["overlap"]["as_of"] == lift.isoformat()

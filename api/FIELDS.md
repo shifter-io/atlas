@@ -1191,10 +1191,11 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   `partial_targets` (the missing targets are the card targets not in
   `targets`). `rank` and `rankedOf` place the score among the networks of the
   kind with one (ties share the average place); `status` is `ranked`,
-  `partial_targets` (ranked too), `partial` (below), `held` (a held range's
-  score, not ranked: "Ranks of a held range"), or `no_ranked_targets`
+  `partial_targets` (ranked too), `partial` (below), or `no_ranked_targets`
   (null `score`, `rank`, `rankedOf`) without a try on any card target in the
-  range. `targetsScored` is how many card targets back the score (the size of
+  range. A held range's score keeps its own status and ranks among the
+  measured ones ("Ranks of a held range"; the `held` status is no longer
+  served). `targetsScored` is how many card targets back the score (the size of
   `targets`; also on `challengeScore`, its targets). Display
   only: the Index Score's reliability reads each target's time-slot success
   rate, never this. Six of the eight targets are browser targets (75% of the
@@ -1310,6 +1311,33 @@ rows, `/v1/networks/{slug}` `stats.<r>`), `/v1/networks` rows and
 answer's are null, `not_applicable`), `/v1/home` `insights.exclusivity[]`
 (which it orders) and the dataset file's copies. Display only: no Index Score
 component, rank or cost reads it.
+
+Estimated shares (OVERLAP-EST-1, the owner's decision of 2026-12-01). A network
+that limits our account shows us only a small repeating set of addresses while
+other customers get fresh ones, so a network whose pool overlaps it would look
+more exclusive than it is. For a network whose range overlaps a period in which
+another network of its kind limited our account, `exclusiveShare`,
+`sharedShare`, `exclusiveIps`, `exclusiveScore`, its rank and the `label` are
+estimated. The rule: the share of the network's addresses no normal network saw,
+times one minus the part the limited network caught of the network's addresses
+in its normal days, at most the share no network at all saw. That part is
+carried as it was measured, with no correction for the network's newer
+addresses (the setting keeps an age factor, set to 1). `observedPoolIps`, the
+pools and the market's `distinctIps` and `duplicatedShare` stay counted, and
+`observedExclusiveIps` is `observedPoolIps ×` the served share, so it is
+estimated with it. The fields, their shape and the methodology id are
+unchanged, and no field marks a value as an estimate: it is explained only in
+these docs; the snapshot keeps the counted figures beside the estimate, and they
+are not served (the database setting `overlap_estimate`, `estimated` or
+`counted`, chooses which the build serves; the methodology page, "Network
+scores, ranks and overlap", gives the check for a limited network).
+
+The pair rows follow the same normal-days rule (OVERLAP-EST-13): for a pair with
+a network that limits our account, each share of `peers` is the larger of the
+counted share and the share measured in that network's normal days, each side's
+`sharedIps` on its own pool, `market.sharedIps` counts each pair once on its
+larger side, and `likelyUpstream` keeps its rule on these rows
+(`answers/overlap.md`, "Pairs with a network that limits our account").
 
 ### Success score deltas
 
@@ -1966,53 +1994,89 @@ request in the range and the stop. `/v1/networks` rows carry the 30-day
 `/v1/home` `networks[]` and `insights.exclusivity[]`, and `/v1/targets` `networks[]`, so
 a site marks a held network's figures "held, values as of `valuesAsOf`" wherever they
 stand next to the measured networks' current ones. Its ranks there follow "Ranks of a held
-range" below: no rank for its held values, listed after the ranked networks, and its current
-values, such as its exclusive score, ranked with the measured networks' (leaving those out
+range" below: no rank for its held values, listed after the ranked networks, and its pool
+and overlap values (kept since HELD-POOL-1), such as its exclusive score, ranked with the
+measured networks' current ones (leaving those out
 would move every measured network's exclusive score and rank). The chart answers of a held range are drawn on
 the days their values cover (`/v1/networks/{slug}/chart`, below). Every field is null for a network without
 a snapshot product, or a snapshot from before it.
 
-**What a held range serves (FREEZE-HELD-2).** A held range serves every field from its held
-copy, the build of `valuesAsOf`, except four groups, which the framework counts in the current
-window (`calculated/standing.py` `CURRENT`) and which `measurementState.currentFields` names
-(the `/v1/codes` set `current_fields`): `pool` (`uniqueIps`, `churnRate`, `recurringShare`,
+**What a held range serves (FREEZE-HELD-2, HELD-POOL-1).** A held range serves every field
+from its held copy, the build of `valuesAsOf`, except the groups `measurementState.currentFields`
+names (the `/v1/codes` set `current_fields`), which come from the current window. A frozen range
+keeps its pool, places and overlap too (HELD-POOL-1): its `currentFields` is `outages` alone.
+A `stopped` range, and a range frozen before HELD-POOL-1 with no retained build to take its
+pool from (`calculated/standing.py` `COUNTED`, its standing `pool_from` null), names four groups:
+`pool` (`uniqueIps`, `churnRate`, `recurringShare`,
 `claimShare`, the chart's `pool` points), `places` (`countries`, `regions`, `cities`, `asns`,
 `datacenterAsnShare`, `datacenterIps`, the place lists and rows), `overlap` (`exclusiveShare`,
 `sharedShare`, `exclusiveIps`, `exclusiveScore`, `/v1/overlap` `poolIps`, `poolBasis`, `label`,
 `likelyUpstream`, `peers`) and `outages` (`incidentCount`, `incidentsTruncated`, `incidentsTotal`, `incidents`, the chart's
 `bands`).
 A site marks those as current and the rest as held. The held copy is the same from build to
-build. `currentFields` is absent on a measured range, so a measured range's answer is
-unchanged. The price is the catalog's, as for every network. The exact held copy of the pool,
-places and overlap would need the framework to keep them, which it does not.
+build. A frozen range's kept pool is from the build its values are from; for a range frozen
+before HELD-POOL-1, from the newest retained build at or before `valuesAsOf` in which the
+network was still measured (retention keeps the newest build of each UTC day), so it can be
+up to a day older than its scores. `currentFields` is absent on a measured range, so a measured
+range's answer is unchanged. The price is the catalog's, as for every network. The measured
+networks' overlap stays counted in the current window: as a frozen network's IPs leave a
+range, their pairs with it fall and their exclusive shares rise (`/v1/overlap`, "Held
+networks").
 
-**Ranks of a held range (FREEZE-HELD-2).** A held value is never ranked among current ones.
-The framework ranks a frozen score among the measured ones and keeps it at its rank at the
-stop, so a measured network below it lost a place and two networks could share a rank. The
-API instead ranks the measured networks among themselves, as if no network were held, by
-each ranking's own rule. That covers the Atlas Score (`rank`; ready or retained scores, ties
-share the better rank), the Success x/10, challenge and browser overalls (`rank`, `rankedOf`;
-ties share the average place), `ranks.uptimePct`, `valueRankAllTargets`, the targets' success,
-challenge and block score ranks and `/v1/targets` cells' `successRank` and `costRank`, and the
-`latency` tile rank. A held range has these ranks null, with
-the reason `held`, and no `previousRank`. Its scores' `status` says so too (API-HELD-STATUS-1):
-a held score that was `ranked` or `partial_targets` has `status` `held` (`score_status`): the
-`successScore` and `challengeScore`, `browserOverall.<engine>.success` and every target score's
-`success`, `challenge` and `block` (`/v1/targets` cells' `scores`). The score is the held copy's,
-shown; any other status (`not_enough_data`, `no_ranked_targets`, ...) is kept, as it already says
-why there is no rank. A `/v1/targets` target's `scoreStatus` is the measured networks' shared one,
-never `held`. So a site that reads `status` never shows a held score as ranked. It is listed after every ranked network: last on
-`/v1/rankings`, `/v1/home` `networks[]` and `/v1/targets` (then by score and name), and, with no
-rank, last on `/v1/networks`. It is no `alternative` of a measured network. The ranks of the
-current groups stay current ranks, the held network among them like any other, because its
-values there are current too: the `uniqueIps`, `countries`, `regions`, `cities` and `asns` tile
-ranks (in the current windows' group, not "1 of 1"), `ranks.datacenterAsnShare`,
-`ranks.listRate`, `exclusiveScore` (`/v1/overlap` "Held networks") and the per-country latency
-ranks (its country rows are the current window's lists, part of `places`). Each measured
-network's `previousRank`, and the rank history the changelog's movers compare with, are
-unmixed the same way: the held networks ranked above it in that build do not count, so a
-network that kept its place among the measured ones is not shown moving. A kind and range without a
-held network keeps the framework's ranks unchanged.
+**Ranks of a held range (HELD-RANK-1).** A held network is ranked, never shown without a
+rank: the rank and the headline numbers never read N/A only because a network's recent data
+failed. Each ranking (one kind, cohort and range) ranks every network together, by the
+framework's rule for a frozen score (`calculated/standing.py` `rerank()`): the measured
+networks by their current scores, and each frozen one by its kept score (the held copy's, as of
+`valuesAsOf`), placed after every better score and never above its last good rank. That rank
+is the one the framework stores for it: in the first held build its rank in the build its
+values are from, then one place lower each time a measured network passes it, so a frozen
+network keeps exactly its rank while nothing around it changes, moves down one place for each
+measured network that now beats its kept score, and never moves up while held. The framework
+then lifts a frozen rank back to that floor, which could leave two networks on one number or
+skip one; the API numbers the order again by place, 1 to N, with no gap and no shared number
+but a true tie under the ranking's own rule: the Atlas Score (`rank`, `standing.rank`; ready
+or retained scores, ties share the better rank), the Success x/10, challenge and browser
+overalls (`rank`, `rankedOf`; ties share the average place) and the targets' success,
+challenge and block scores (`/v1/targets` cells' `scores` too). `rankedOf`, `peers` and
+`standing.peers` count the frozen networks. The published `valueRankAllTargets` is placed by
+the same rule (cheapest first, ties share the better rank). The ranks the API computes itself,
+which have no stored last good rank, rank a frozen network's kept value among the current
+values with no floor: `ranks.successRate`, `ranks.uptimePct`, a `valueRankAllTargets` the
+framework did not publish, `/v1/targets` cells' `successRank` and `costRank`, and the
+`latency` tile rank. A frozen score keeps its own `status` (`ranked`, `partial_targets`, ...);
+the `held` status and null reason of FREEZE-HELD-2 and API-HELD-STATUS-1 stay in `/v1/codes`
+and are no longer served. A stopped range (no last good values: `measurementState.status`
+`stopped`) has no score to show: on the Atlas Score and the overalls it ranks last, every
+stopped network on the place after the ranked ones, and `rankedOf` counts it; its other ranks,
+of values it never had (uptime, value, cells, latency), are null with their usual reason.
+
+Every list shows a held network at its rank: `/v1/rankings`, `/v1/home` `networks[]` and
+`/v1/targets` list a kind with a held network by rank (unranked rows last, by score and name;
+a list of one kind without a held network, and the all-kinds list, keep the score order), and
+`/v1/networks` by its 30d rank. A held network is no `alternative` of a measured one. The ranks
+of the current groups are current ranks, the held network among them like any other: the
+`uniqueIps`, `countries`, `regions`, `cities` and `asns` tile ranks (in the current windows'
+group), `ranks.datacenterAsnShare`, `ranks.listRate`, `exclusiveScore` (`/v1/overlap` "Held
+networks") and the per-country latency ranks.
+
+`previousRank` is the framework's stored previous rank: the previous build's rank by the same
+order, so a network that kept its place is not shown moving. The previous build itself is not
+kept (retention keeps one build a day), so it cannot be numbered again; where the two
+numberings differ, the frozen network is the only one affected, and its `previousRank` is at
+most its `rank` (a frozen network never moves up, so a better number can only come from the
+numbering: a tie run it joins below its floor, or a floor past the last place). A frozen
+network that was passed keeps its better `previousRank` and shows the move. The rank history
+the `/v1/changelog` movers compare with keeps one build a day with each network's 30d Atlas
+Score, so a build with a held network is placed again by the same rule. A kind, cohort and
+range without a held network keeps the framework's ranks unchanged.
+
+**The success chart of a held range.** A day's success score is filed under the date holding
+most of its 24 hours ("Day scores"); a held 30d window's days run from `valuesAsOf` to
+`valuesAsOf`, so when `valuesAsOf` is before noon UTC no day is filed under the stop date and
+the chart would end on a null that no later build fills. That date shows the held copy's last
+day instead: the 24 hours to `valuesAsOf`, with its `scoreWindow` (the same as the day
+before's), score and stored rank (HELD-RANK-1). A measured network's current day is unchanged.
 
 Row fields, from that range's `windowStats` (see "Window statistics of a
 measured provider"): `latencyP50`, `latencyP90`,
@@ -2350,8 +2414,9 @@ answer adds the freeze age (`generatedAt` − that as-of time) to every `t` of `
 hour or day it covers, and the time since `valuesAsOf` has no point (not a zero):
 a 7d range with values as of 26 Nov 16:10, read on 30 Nov, serves its points on 20-26 Nov
 and none on 27-30 Nov. `partialLast` is read on these times, so a held range's last day,
-long over, is not partial. The `pool` points are a current field (`currentFields` `pool`,
-"What a held range serves"): a held 7d range serves the current 30d window's last 7 UTC
+long over, is not partial. The `pool` points of a held 7d range whose 30d window is measured
+are its one current series, though `currentFields` names only `outages` there (HELD-POOL-1;
+a transient case: a network measured again before its 7d range lifts): it serves the current 30d window's last 7 UTC
 days, 24-30 Nov in that example, each day the same value as the 30d chart and `days[]`
 (null for a day without data, not the held copy's 0), and `poolPartialLast` is read on
 them, so today's point is partial (API-HELD-CHART-1, #1453: it served the held copy's days

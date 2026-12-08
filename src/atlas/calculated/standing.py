@@ -9,9 +9,18 @@ the build's cutoff, or when it has none. From that build each of its windows is 
 - frozen: the window keeps its last published values from before the stop, carried unchanged from
   build to build: scores, ranks, components, the success, challenge and browser overalls, each
   target's metrics and scores, metrics, uptime, series (with their point scores), the Atlas Score
-  trend and period, and with the 30d window the network's days. Its IP pool, lists, overlap and
-  estimates stay the current window's (CURRENT): they count what was seen in the window, so they
-  only fall;
+  trend and period, and with the 30d window the network's days, and its IP pool, place counts,
+  estimates and overlap (HELD-POOL-1): a 0 is the same harm as an N/A. Its network list is
+  written again at every build from the kept list's rows (CURRENT: the list id is the build's,
+  as network lists live only while their build is current; mark()'s "_lists"). The measured
+  networks' overlaps stay counted: as a frozen network's IPs leave a window, the pairs with it
+  fall and their exclusive shares rise (network_scores.carried() does not count a kept overlap
+  again). Standing pool_from is the cutoff the kept pool is from: values_from, or, for a window
+  frozen before the pool was kept, the newest published build at or before values_from in which
+  the network was still measured (_pools(), taken once); with none (null) the window takes its
+  pool, places, lists, overlap and estimates from the current build (COUNTED) until it lifts.
+  A retained build published again (netlists.restore()) derives a frozen window's list from its
+  own group lists, so its place rows are that build's until the next one;
 - stopped: no earlier values to keep (no published build in which the network was still
   measured); the window has no score and no rank.
 
@@ -42,16 +51,24 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta
 
+from collections import defaultdict
+
 from psycopg.rows import tuple_row
 
+from . import parts
 from . import standing_shift as shift
+from .netlists import network_id
 from .policy import standing_settings
 
 MEASURED, FROZEN, STOPPED = "measured", "frozen", "stopped"
 STATUSES = (MEASURED, FROZEN, STOPPED)
 HELD = (FROZEN, STOPPED)
-# What a frozen window takes from the current build rather than from its last values.
-CURRENT = ("pool", "lists", "breakdown_entries", "overlap", "estimated")
+# What a frozen window takes from the current build rather than from its last values: its network
+# list, which the build writes again from the kept list's rows (its "_lists" members, mark()).
+CURRENT = ("lists",)
+# What a frozen window with no kept pool (standing pool_from null: frozen before HELD-POOL-1, with
+# no retained build to take it from) still takes from the current build.
+COUNTED = ("pool", "lists", "breakdown_entries", "overlap", "estimated")
 # The window keys of the overall scores ranked across networks (browser_overall: per engine).
 OVERALLS = ("success_overall", "challenge_overall")
 
@@ -73,6 +90,8 @@ ENTRY = (
     "SELECT n FROM calculated_snapshots s, jsonb_array_elements(coalesce(s.payload->'networks',"
     "'[]')) n WHERE s.build_id=%s AND n->>'id'=%s"
 )
+# Which of some list ids still exist (a network list lives only while its build is current).
+LIVE = "SELECT list_id FROM calculated_lists WHERE list_id=ANY(%s)"
 
 
 def _time(value):
@@ -95,8 +114,9 @@ def held(entry):
 
 def sources(conn, as_of, config):
     """{network id: {"held": the current head's entry when it has a held window, "measured":
-    {"as_of", "entry"} of the newest published build at or before as_of in which the network was
-    still measured, or None}} of the networks that may be held at as_of (CANDIDATES). Earlier
+    {"as_of", "entry", "peers", "lists"} of the newest published build at or before as_of in which
+    the network was still measured, or None, "pools": the kept pools of its frozen windows stored
+    without one (_pools())}} of the networks that may be held at as_of (CANDIDATES). Earlier
     builds are read only for a network whose stop began before the current head was built."""
     limit = timedelta(hours=standing_settings(config)["freeze_after_hours"])
     if not limit:
@@ -114,23 +134,64 @@ def sources(conn, as_of, config):
             (w.get("standing") or {}).get("status", MEASURED) == MEASURED
             for w in entry["windows"].values()
         ):
-            source["measured"] = _measured(cursor, builds, network, limit)
+            source["measured"] = _measured(conn, builds, network, limit)
         if source["held"]:
             source["bests"] = _refill(cursor, builds, entry)
+            source["pools"] = _pools(conn, builds, network, entry, limit)
         out[network] = source
     return out
 
 
-def _measured(cursor, builds, network, limit):
-    """{"as_of", "entry", "peers"} of the newest of builds in which network's newest request was
-    less than limit before its cutoff (peers: that build's networks of its kind), or None."""
+def _measured(conn, builds, network, limit, peers=True):
+    """{"as_of", "entry", "peers", "lists"} of the newest of builds in which network's newest
+    request was less than limit before its cutoff (peers: that build's networks of its kind;
+    lists: _lists()), or None."""
+    cursor = conn.cursor(row_factory=tuple_row)
     for build_id, built in builds:
         row = cursor.execute(ENTRY, (build_id, network)).fetchone()
         last = row and last_measured(row[0])
         if last is not None and built - last < limit:
-            peers = shift.peers(cursor, build_id, row[0]["kind"])
-            return {"as_of": built, "entry": row[0], "peers": peers}
+            found = {"as_of": built, "entry": row[0], "lists": _lists(conn, build_id, row[0])}
+            if peers:
+                found["peers"] = shift.peers(cursor, build_id, row[0]["kind"])
+            return found
     return None
+
+
+def _pools(conn, builds, network, entry, limit):
+    """{label: _measured() of the newest of builds at or before the cutoff its values are from,
+    or None} of a held entry's frozen windows stored without a kept pool (frozen before
+    HELD-POOL-1: no standing pool_from), so they gain one once (mark())."""
+    out, found = {}, {}
+    for label, w in entry["windows"].items():
+        own = w.get("standing") or {}
+        if own.get("status") != FROZEN or "pool_from" in own:
+            continue
+        since = own.get("values_from")
+        if since not in found:
+            older = [b for b in builds if since and b[1] <= _time(since)]
+            found[since] = _measured(conn, older, network, limit, peers=False)
+        out[label] = found[since]
+    return out
+
+
+def _lists(conn, build_id, entry):
+    """{label: the list ids whose merge is the network list of that window of entry, a stored
+    network entry of build_id}: its own list while it exists (a network list lives while its
+    build is current, netlists.py), else the network's group lists of that build."""
+    named = {label: w["lists"]["id"] for label, w in entry["windows"].items() if w.get("lists")}
+    cursor = conn.cursor(row_factory=tuple_row)
+    alive = {row[0] for row in cursor.execute(LIVE, (list(named.values()),))}
+    if alive >= set(named.values()):
+        return {label: [list_id] for label, list_id in named.items()}
+    found = defaultdict(set)
+    for group in parts.stream(conn, build_id, "products"):
+        if network_id(group) != entry["id"]:
+            continue
+        for label, w in group["windows"].items():
+            if w.get("lists"):
+                found[label].add(w["lists"]["id"])
+    return {label: sorted(ids) for label, ids in found.items()}
 
 
 def _refill(cursor, builds, entry):
@@ -170,7 +231,9 @@ def hours(rows, end, removed=()):
 def mark(networks, found, as_of, config):
     """Give every window of build()'s network summaries its `standing` (see the module) from
     found (sources()); a held window gains "_held", the stored window it keeps (None: stopped),
-    and a network whose 30d window is held its kept days. Returns the held (network id, label)."""
+    a frozen one with a kept pool "_lists", the lists netlists.write_network_lists() merges into
+    its network list (its kept rows), and a network whose 30d window is held its kept days.
+    Returns the held (network id, label)."""
     settings = standing_settings(config)
     limit = timedelta(hours=settings["freeze_after_hours"])
     out = set()
@@ -185,6 +248,8 @@ def mark(networks, found, as_of, config):
                 w["standing"] = _label(MEASURED, last)
                 continue
             w["_held"], w["standing"] = kept[0], kept[1] | {"last_measured": last}
+            if kept[3]:
+                w["_lists"] = kept[3]
             out.add((entry["id"], label))
             if label == "30d":
                 entry["days"] = kept[2]
@@ -192,28 +257,47 @@ def mark(networks, found, as_of, config):
 
 
 def _kept(source, label, stopped, cover, as_of):
-    """(the stored window kept or None, its standing, the days kept) of one window, or None
-    when it is measured: a held window stays held while the network is stopped or the window
-    is not covered (_covered(); cover None: the freeze is off); a measured one is held once the
-    network is stopped."""
+    """(the stored window kept or None, its standing, the days kept, the lists of its network
+    list or None) of one window, or None when it is measured: a held window stays held while the
+    network is stopped or the window is not covered (_covered(); cover None: the freeze is off);
+    a measured one is held once the network is stopped. A frozen window keeps the pool of the
+    build its standing's pool_from names (_pool())."""
     before = (source["held"] or {}).get("windows", {}).get(label)
     status = ((before or {}).get("standing") or {}).get("status")
     if status in HELD and (stopped or not _covered(cover, before, as_of)):
-        window = before if status == FROZEN else None
+        if status == STOPPED:
+            return None, dict(before["standing"]), source["held"].get("days", []), None
         own = dict(before["standing"])
-        if status == FROZEN and "bests" not in own:
+        if "bests" not in own:
             own["bests"] = source.get("bests", {}).get(label, {})
-        return window, own, source["held"].get("days", [])
+        window, lists = _pool(before, own, (source.get("pools") or {}).get(label), label)
+        return window, own, source["held"].get("days", []), lists
     if not stopped:
         return None
     measured = source["measured"]
     window = measured and measured["entry"]["windows"].get(label)
     if not window:
-        return None, _label(STOPPED, None, as_of), []
+        return None, _label(STOPPED, None, as_of), [], None
     values_from = _time(measured["as_of"])
     found = bests(measured.get("peers", ()), label)
-    own = _label(FROZEN, None, as_of, values_from) | {"bests": found}
-    return window, own, measured["entry"].get("days", [])
+    own = _label(FROZEN, None, as_of, values_from) | {"bests": found, "pool_from": values_from}
+    return window, own, measured["entry"].get("days", []), measured["lists"].get(label)
+
+
+def _pool(before, own, found, label):
+    """(the window a held frozen window keeps, the lists of its network list or None), setting
+    own's pool_from: a window with a kept pool keeps its stored one and its list's rows; one
+    frozen before HELD-POOL-1 takes, once, the COUNTED groups and list of found (_pools()), or
+    with none keeps taking them from the current build (pool_from None)."""
+    if "pool_from" in own:
+        kept = own["pool_from"] is not None and before.get("lists")
+        return before, [kept["id"]] if kept else None
+    window = found and found["entry"]["windows"].get(label)
+    own["pool_from"] = _time(found["as_of"]) if window else None
+    if not window:
+        return before, None
+    taken = {k: window[k] for k in COUNTED if k in window and k != "lists"}
+    return before | taken, found["lists"].get(label)
 
 
 def _covered(cover, held, as_of):
@@ -242,6 +326,18 @@ def _label(status, last, since=None, values_from=None):
     }
 
 
+def kept_overlaps(networks, previous, label):
+    """The ids of networks whose window label is frozen with a kept pool in previous (a stored
+    head) and held now (mark()'s "_held"): their overlap is the kept one, not a count."""
+    now = {n["id"] for n in networks if (n.get("windows", {}).get(label) or {}).get("_held")}
+    out = set()
+    for entry in previous["networks"]:
+        own = (entry.get("windows", {}).get(label) or {}).get("standing") or {}
+        if entry["id"] in now and own.get("status") == FROZEN and own.get("pool_from"):
+            out.add(entry["id"])
+    return out
+
+
 def live(networks):
     """Each network with only its measured windows (shared, not copied): the peers of every
     measured score."""
@@ -265,8 +361,9 @@ def hold(networks, previous):
             if kept is None:  # stopped: its current figures without what scoring would consume
                 _internal(w)
                 continue
-            frozen = {k: v for k, v in kept.items() if k not in CURRENT}
-            frozen |= {k: w[k] for k in CURRENT if k in w} | {"standing": w["standing"]}
+            current = COUNTED if w["standing"].get("pool_from") is None else CURRENT
+            frozen = {k: v for k, v in kept.items() if k not in current}
+            frozen |= {k: w[k] for k in current if k in w} | {"standing": w["standing"]}
             balanced = (frozen.get("scores") or {}).get("balanced")
             if balanced:
                 before = old.get(entry["id"], {}).get(label, {}).get("scores", {})

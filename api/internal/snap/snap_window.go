@@ -399,6 +399,11 @@ type WindowStanding struct {
 	// values are from (calculated/standing.py bests()), keyed without kind
 	// and range; nil before them and on a stopped window.
 	Bests map[string]Num `json:"bests"`
+	// PoolFrom is the cutoff a frozen window's kept IP pool, place counts
+	// and lists, estimates and overlap are from (HELD-POOL-1); nil when it
+	// takes them from the current window (stopped, or frozen before they
+	// were kept with no retained build to take them from).
+	PoolFrom *string `json:"pool_from"`
 }
 
 // Held is whether the window's standing is held (frozen or stopped).

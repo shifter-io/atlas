@@ -190,19 +190,27 @@ def write_network_lists(conn, build_id, payload, group_lists, ids=None):
 
     group_lists maps (group id, window label) to the group's list_id (what lists.persist()
     returned for each group). ids, when given, maps (network_id, label) to the list_id to write
-    again (restore()): only those windows are written, and rank() ranks them after. Returns
+    again (restore()): only those windows are written, and rank() ranks them after. A frozen
+    network window of payload's networks merges the lists its "_lists" names instead (its kept
+    rows, standing.py), so it is written and ranked with the others. Returns
     {(network_id, label): (list_id, entries, places)}: places are the window's distinct place
     counts (COUNTED).
     """
     networks = defaultdict(list)
     for group in payload["products"]:
         networks[network_id(group)].append(group)
+    kept = {
+        (entry["id"], label): w["_lists"]
+        for entry in payload.get("networks", ())
+        for label, w in entry["windows"].items()
+        if w.get("_lists")
+    }
     windows = []  # ((network, label), headline product, hours, member lists), in id order
     for network, groups in sorted(networks.items()):
         product = headline(groups)
         hours = {label: w["period"]["hours"] for g in groups for label, w in g["windows"].items()}
         for label in sorted(hours, key=hours.get):
-            members = sorted(
+            members = kept.get((network, label)) or sorted(
                 {group_lists[g["id"], label] for g in groups if (g["id"], label) in group_lists}
             )
             if members and (ids is None or (network, label) in ids):

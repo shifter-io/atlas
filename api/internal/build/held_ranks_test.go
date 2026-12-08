@@ -639,3 +639,27 @@ func heldCopy(t *testing.T, v any) string {
 	}
 	return string(out)
 }
+
+// A frozen range with a kept pool (standing pool_from, HELD-POOL-1) serves
+// only its outages from the current window; a stopped range, and a frozen one
+// without a kept pool (absent or null), the four groups; a measured range
+// none.
+func TestAKeptPoolLeavesOnlyTheOutagesCurrent(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string][]string{
+		`{"status":"frozen","pool_from":"2026-12-06T23:00:00+00:00"}`:  keptPoolFields,
+		`{"status":"frozen","pool_from":null}`:                         heldCurrentFields,
+		`{"status":"frozen"}`:                                          heldCurrentFields,
+		`{"status":"stopped","pool_from":"2026-12-06T23:00:00+00:00"}`: heldCurrentFields,
+		`{"status":"measured"}`:                                        nil,
+	} {
+		var s snap.WindowStanding
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			t.Fatal(err)
+		}
+		sp := &snap.Product{Windows: map[string]snap.Window{"7d": {Standing: &s}}}
+		if got := measurement(sp, "7d").CurrentFields; !slices.Equal(got, want) {
+			t.Errorf("%s: currentFields %v, want %v", body, got, want)
+		}
+	}
+}

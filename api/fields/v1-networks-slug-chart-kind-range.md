@@ -25,8 +25,9 @@ answer adds the freeze age (`generatedAt` − that as-of time) to every `t` of `
 hour or day it covers, and the time since `valuesAsOf` has no point (not a zero):
 a 7d range with values as of 26 Nov 16:10, read on 30 Nov, serves its points on 20-26 Nov
 and none on 27-30 Nov. `partialLast` is read on these times, so a held range's last day,
-long over, is not partial. The `pool` points are a current field (`currentFields` `pool`,
-"What a held range serves"): a held 7d range serves the current 30d window's last 7 UTC
+long over, is not partial. The `pool` points of a held 7d range whose 30d window is measured
+are its one current series, though `currentFields` names only `outages` there (HELD-POOL-1;
+a transient case: a network measured again before its 7d range lifts): it serves the current 30d window's last 7 UTC
 days, 24-30 Nov in that example, each day the same value as the 30d chart and `days[]`
 (null for a day without data, not the held copy's 0), and `poolPartialLast` is read on
 them, so today's point is partial (API-HELD-CHART-1, #1453: it served the held copy's days

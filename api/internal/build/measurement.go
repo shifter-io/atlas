@@ -37,7 +37,7 @@ func measurement(sp *snap.Product, rangeID string) Measurement {
 	m := Measurement{Status: model.S(s.Status), LastMeasuredAt: isoTime(s.LastMeasured),
 		FrozenSince: isoTime(s.FrozenSince), ValuesAsOf: isoTime(s.ValuesFrom)}
 	if m.held() {
-		m.CurrentFields = heldCurrentFields
+		m.CurrentFields = currentFields(s)
 	}
 	return m
 }

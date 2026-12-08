@@ -216,7 +216,9 @@ def carried(networks, previous, as_of, label, limits):
     """{network id: overlap} of a daily window from the previous head (parts.previous()) when
     it has one for exactly these networks, counted the same UTC day as as_of and not after it,
     with at least one pair, each with a counted block naming the limited providers limits gives
-    its network now; else None (the window is counted)."""
+    its network now; else None (the window is counted). A network whose window was frozen with
+    its kept overlap and is held still is not checked: standing.hold() puts its kept overlap
+    back, so a held network does not make the daily count run at every build."""
     if label not in DAILY or not previous:
         return None
     old = {n["id"]: n["windows"].get(label, {}).get("overlap") for n in previous["networks"]}
@@ -225,7 +227,10 @@ def carried(networks, previous, as_of, label, limits):
     if not any(found and counted_peers(found) for found in old.values()):
         return None
     day = as_of.astimezone(UTC).date()
+    held = standing.kept_overlaps(networks, previous, label)
     for key, found in old.items():
+        if key in held:
+            continue
         counted = found and found.get("as_of") and datetime.fromisoformat(found["as_of"])
         if not counted or counted > as_of or counted.astimezone(UTC).date() != day:
             return None
