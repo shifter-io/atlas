@@ -524,7 +524,10 @@ def test_a_kept_overlap_does_not_make_the_daily_count_run_again():
     previous = {"networks": [{"id": "a", "windows": {"30d": {"overlap": today}}}]}
     previous["networks"] += [{"id": "b", "windows": {"30d": {"overlap": old, "standing": frozen}}}]
     limits = {"a": [], "b": []}
-    nets = [{"id": "a", "windows": {"30d": {}}}, {"id": "b", "windows": {"30d": {"_held": {"pool": {}}}}}]
+    nets = [
+        {"id": "a", "windows": {"30d": {}}},
+        {"id": "b", "windows": {"30d": {"_held": {"pool": {}}}}},
+    ]
     assert carried(nets, previous, AS_OF, "30d", limits) == {"a": today, "b": old}
     assert standing.kept_overlaps(nets, previous, "30d") == {"b"}
     lifted = [nets[0], {"id": "b", "windows": {"30d": {}}}]

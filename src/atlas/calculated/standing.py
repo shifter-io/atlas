@@ -49,9 +49,8 @@ cutoff its values are from.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
-
 from collections import defaultdict
+from datetime import datetime, timedelta
 
 from psycopg.rows import tuple_row
 
@@ -281,7 +280,7 @@ def _kept(source, label, stopped, cover, as_of):
     values_from = _time(measured["as_of"])
     found = bests(measured.get("peers", ()), label)
     own = _label(FROZEN, None, as_of, values_from) | {"bests": found, "pool_from": values_from}
-    return window, own, measured["entry"].get("days", []), measured["lists"].get(label)
+    return window, own, measured["entry"].get("days", []), (measured.get("lists") or {}).get(label)
 
 
 def _pool(before, own, found, label):
