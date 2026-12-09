@@ -175,6 +175,7 @@ async def test_a_worker_opens_its_file_once_and_reenriches_with_it(monkeypatch, 
 
 
 async def test_serve_starts_the_pool_with_a_db_ip_file_only(database, db, monkeypatch, tmp_path):
+    monkeypatch.setattr(cpu_pool, "memory_max", lambda: (1 << 40, "test"))  # rule: its own test
     monkeypatch.delenv(MMDB_ENV, raising=False)
     monkeypatch.delenv(cpu_pool.WORKERS_ENV, raising=False)
     app = build_app(database, with_scheduler=False, db=db)

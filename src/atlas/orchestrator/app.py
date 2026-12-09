@@ -34,7 +34,9 @@ PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in 
 ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads; 0 turns
 the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1). LOOP-IO-1: with the pool
 and ATLAS_UPLOAD_PREP_POOL=1 (default 0, off), each census and pulse upload is prepared
-(extracted, checked, re-enriched) in one of its tasks.
+(extracted, checked, re-enriched) in one of its tasks. POOL-DATA-MAX-1: each worker's memory
+cap is ATLAS_UPLOAD_CPU_DATA_MAX MiB (512 to 2048, default 1024), and the start keeps N x cap +
+3.5 GiB within the unit's MemoryMax (its cgroup's, else 12 GiB), lowering N with a warning.
 """
 
 from __future__ import annotations
@@ -185,7 +187,9 @@ def use_ingest_threads(app: web.Application, threads: int) -> None:
 def use_upload_cpu_pool(app: web.Application) -> None:
     """With a DB-IP file, the pulse uploads re-enrich in ATLAS_UPLOAD_CPU_WORKERS processes
     (unset: cpu_pool.default_workers()) from the app's start to its cleanup (PROC-OFFLOAD-1);
-    0 starts no pool, so they re-enrich on a thread as before it (CPU-POOL-OFF-1)."""
+    0 starts no pool, so they re-enrich on a thread as before it (CPU-POOL-OFF-1). The memory
+    rule (POOL-DATA-MAX-1) lowers N, with a warning, to what fits the unit's MemoryMax; when
+    not one worker fits, no pool starts, as with 0."""
     enricher = app.get(pulse_enrich.ENRICHER_KEY)
     if enricher is None:
         return
@@ -193,8 +197,13 @@ def use_upload_cpu_pool(app: web.Application) -> None:
     if value.isdigit() and int(value) == 0:
         log.info("upload CPU pool off (%s=0)", cpu_pool.WORKERS_ENV)
         return
-    workers = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
-    cpu_pool.use_cpu_pool(app, workers, enricher.path, prep_pool())
+    wanted = env_number(cpu_pool.WORKERS_ENV, None) or cpu_pool.default_workers()
+    cap = cpu_pool.data_max()
+    workers = cpu_pool.allowed_workers(wanted, cap)
+    if not workers:
+        log.warning("upload CPU pool off: not one worker fits the memory rule")
+        return
+    cpu_pool.use_cpu_pool(app, workers, enricher.path, prep_pool(), cap)
 
 
 def prep_pool() -> bool:
