@@ -47,7 +47,8 @@
 --     tables, and the printed undo that reads them, last only until the session ends; after
 --     that the CSV is the backup and refused-runs-restore.sql the undo. So run it from an
 --     interactive psql with \i, not -f, and keep the session open until the CSV and the rows
---     are checked. An error leaves that session's transaction aborted: ROLLBACK; then.
+--     are checked. An error leaves that session's transaction aborted: ROLLBACK; then, and
+--     \o to end a CSV output it may have left open.
 -- Times without an offset are UTC (the session's time zone is set to UTC).
 --   Dry run (the default): everything is done, printed and rolled back.
 --     psql "<connection>" -X -v product=<product_id> -v from='<UTC time>' -v until='<UTC time>' \
@@ -102,8 +103,9 @@ DO $$BEGIN RAISE EXCEPTION 'apply without expect'; END$$;
 \endif
 \endif
 SELECT :'backup' = 'temp' AS temp_mode, :'backup' IN ('schema', 'temp') AS known_mode,
- has_database_privilege(current_user, current_database(),
-  CASE WHEN :'backup' = 'temp' THEN 'TEMP' ELSE 'CREATE' END) AS may_back_up \gset
+ has_database_privilege(current_user, current_database(), 'TEMP') AS may_temp,
+ :'backup' = 'temp' OR has_database_privilege(current_user, current_database(), 'CREATE')
+ AS may_schema \gset
 \if :known_mode
 \else
 DO $$BEGIN RAISE EXCEPTION 'backup must be schema or temp: nothing was changed'; END$$;
@@ -115,10 +117,12 @@ DO $$BEGIN RAISE EXCEPTION 'backup=temp needs -v csv=<file>, the only backup onc
  'ends: nothing was changed'; END$$;
 \endif
 \endif
-\if :may_back_up
-\elif :temp_mode
+\if :may_temp
+\else
 DO $$BEGIN RAISE EXCEPTION 'this role has no TEMP privilege on the database for the temp '
- 'backups: nothing was changed'; END$$;
+ 'tables: nothing was changed'; END$$;
+\endif
+\if :may_schema
 \else
 DO $$BEGIN RAISE EXCEPTION 'this role has no CREATE on the database for the backup schema: run '
  'with -v backup=temp -v csv=<file> (session temp tables and the CSV); nothing was changed';
@@ -278,6 +282,7 @@ SELECT (SELECT count(*) FROM :"backup_ns".test_events) AS events_removed,
 \if :{?csv}
 SELECT CASE WHEN :'backup' = 'temp' THEN (SELECT nspname FROM pg_namespace
  WHERE oid = pg_my_temp_schema()) ELSE :'backup_ns' END AS backup_at \gset
+SELECT set_config('refused_fix.backup_at', :'backup_at', true) IS NULL AS unset \gset
 \pset tuples_only on
 \pset format unaligned
 \o :csv
@@ -291,14 +296,24 @@ CREATE TEMP TABLE fix_csv (source_table text, data text) ON COMMIT DROP;
 \setenv REFUSED_FIX_CSV :csv
 \copy fix_csv FROM PROGRAM 'cat "$REFUSED_FIX_CSV"' WITH (FORMAT csv, HEADER true)
 CREATE TEMP TABLE fix_csv_counts ON COMMIT DROP AS
-SELECT source_table, coalesce(b.n, 0) AS backup_rows, coalesce(c.n, 0) AS csv_rows
-FROM (SELECT tablename AS source_table, (xpath('/row/n/text()', query_to_xml(format(
-  'SELECT count(*) AS n FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint
-  AS n FROM pg_tables WHERE schemaname = :'backup_at'
-  AND tablename NOT IN ('fix_csv', 'fix_csv_counts')) b
-FULL JOIN (SELECT source_table, count(*) AS n FROM fix_csv GROUP BY 1) c USING(source_table);
-SELECT * FROM fix_csv_counts ORDER BY 1;
-SELECT coalesce(bool_and(backup_rows = csv_rows), false) AS csv_exact FROM fix_csv_counts \gset
+SELECT source_table, 0::bigint AS backup_rows, count(*) AS csv_rows FROM fix_csv GROUP BY 1;
+DO $$
+DECLARE
+ t record;
+ n bigint;
+BEGIN
+ FOR t IN SELECT schemaname, tablename FROM pg_tables
+  WHERE schemaname = current_setting('refused_fix.backup_at')
+   AND tablename NOT IN ('fix_csv', 'fix_csv_counts')
+ LOOP
+  EXECUTE format('SELECT count(*) FROM %I.%I', t.schemaname, t.tablename) INTO n;
+  INSERT INTO fix_csv_counts VALUES (t.tablename, n, 0);
+ END LOOP;
+END$$;
+SELECT source_table, sum(backup_rows) AS backup_rows, sum(csv_rows) AS csv_rows
+FROM fix_csv_counts GROUP BY 1 ORDER BY 1;
+SELECT coalesce(bool_and(b = c), false) AS csv_exact FROM (SELECT sum(backup_rows) AS b,
+ sum(csv_rows) AS c FROM fix_csv_counts GROUP BY source_table) s \gset
 \if :csv_exact
 \else
 \echo 'the CSV differs from the backups: nothing was changed'
@@ -333,7 +348,7 @@ SELECT :'expect'::bigint = :runs AND :runs > 0 AS expected \gset
 \if :expected
 COMMIT;
 \if :temp_mode
-\echo applied: the backups are this session's temp tables (pg_temp) and the CSV :csv
+\echo applied: the backups are the session temp tables (pg_temp) and the CSV :csv
 \else
 \echo applied: backup schema :backup_ns
 \endif

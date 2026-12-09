@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 from calculated_cases import lenient_policy
+from psycopg import sql
 from test_calculated_hourly_reads import BUCKET, HOUR, PRODUCT_IPS, History, floor_hour
 from test_calculated_incremental import assert_equal
 
@@ -46,7 +47,6 @@ from atlas.calculated.calculator import calculate
 from atlas.partitions import partition
 from atlas.providers.credentials import read_credentials
 from atlas.storage import connect
-from psycopg import sql
 
 pytest_plugins = ["test_storage"]
 
@@ -442,7 +442,7 @@ async def test_a_role_without_create_backs_up_to_temp_tables_and_restores_from_t
         more = {"backup": "temp", "csv": backup, "apply": 1, "expect": 5}
         done = correction(database, fx, login, session=PROBE, **more)
         assert done.returncode == 0, done.stderr
-        assert "applied: the backups are this session's temp tables" in done.stdout
+        assert "applied: the backups are the session temp tables" in done.stdout
         for line in ("probe|t|5|5", "check|0|5", "rule|t"):
             assert line in done.stdout.splitlines(), done.stdout
         for table, rows in (("batch_runs", 5), ("test_runs", 5), ("fix_runs", 5)):
