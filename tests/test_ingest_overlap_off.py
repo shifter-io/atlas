@@ -95,7 +95,7 @@ def test_the_network_lock_is_held_without_the_removed_statement(database, tmp_pa
     storage.ingest(daily_test(tmp_path / "first", 0, ips=60, repeats=20), database)
     sent = statements(monkeypatch)
     storage.ingest(daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database)
-    start = next(i for i, query in enumerate(sent) if query == storage.NETWORK_LOCKS)
+    start = max(i for i, query in enumerate(sent) if query == storage.NETWORK_LOCKS)  # a retry's
     held = sent[start : sent.index("COMMIT", start)]
     assert any(query.startswith("INSERT INTO product_ips") for query in held)
     assert not [query for query in held if "CREATE TEMP TABLE new_provider_ips" in query]
