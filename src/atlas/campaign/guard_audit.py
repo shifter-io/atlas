@@ -60,10 +60,14 @@ def assign_lines(
 ) -> None:
     """One INFO line and one audit line per droplet of a pulse assignment attempt (`base`: its
     path, the POST's status and error): whether the re-read lists it (None: not read) and its
-    status on the latest fresh GET (`new` or `active`)."""
+    status on the latest fresh GET (`new` or `active`). A line the disk refuses is only logged:
+    the assignment it describes has already been sent."""
     for rid in ids:
         verified = None if members is None else rid in members
         status = seen.get(rid)
         LOG.info("pulse assign %s %s: POST %s, verified %s, droplet %s", base["path"], rid,
                  base["post"], verified, status)  # fmt: skip
-        write(audit_path, base | {"id": rid, "verified": verified, "droplet_status": status})
+        try:
+            write(audit_path, base | {"id": rid, "verified": verified, "droplet_status": status})
+        except OSError as error:  # boundary: the INFO line above still holds it
+            LOG.warning("pulse assign audit line not written: %s", type(error).__name__)

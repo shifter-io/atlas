@@ -126,7 +126,8 @@ def refused(items: list[dict]) -> list[dict]:
 def _where(items: list[dict]) -> str:
     """Each refused droplet with where it is: `atlas-pulse-nyc3-x (in Atlas, not in Dev
     Resources)`, or `in none of ours`."""
-    where = [item["reason"].removeprefix(REFUSED).strip(" ()") or "refused" for item in items]
+    found = [item["reason"].removeprefix(REFUSED).strip() for item in items]
+    where = [w.removeprefix("(").removesuffix(")") or "refused" for w in found]
     return names([f"{item['name']} ({w})" for item, w in zip(items, where, strict=True)])
 
 

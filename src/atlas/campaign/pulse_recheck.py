@@ -47,18 +47,24 @@ async def check(fleet, records) -> None:
         return
     try:
         missing = await _missing(fleet, set(up))
-        if not missing:
-            return
-        by_id = {r.droplet_id: r for r in fleet.records.values() if r.droplet_id}
-        retry = scope.Retry(sleep=fleet.clock.sleep, save=fleet.save)
-        audit = fleet.root / "audit.jsonl"
-        failed = await scope.reassign_own(fleet.cloud, fleet.scope, missing, by_id, audit, retry)
     except Exception as error:  # boundary: the removal's recovery still covers these droplets
         LOG.warning("pulse project check after active not done: %s", type(error).__name__)
         return
-    finally:
-        fleet.save()
-    for rid in sorted(missing):
-        how = "not confirmed, marked for removal" if rid in failed else "assigned again"
+    for rid in sorted(missing):  # one at a time: a droplet refused never holds up another
+        how = await _repair(fleet, rid)
         LOG.warning("pulse droplet %s %s not in Dev Resources once active: %s",
                     rid, up[rid].name, how)  # fmt: skip
+    if missing:
+        fleet.save()
+
+
+async def _repair(fleet, rid: str) -> str:
+    """scope.reassign_own for one droplet; what came of it, for its line."""
+    by_id = {r.droplet_id: r for r in fleet.records.values() if r.droplet_id}
+    retry = scope.Retry(sleep=fleet.clock.sleep, save=fleet.save)
+    audit = fleet.root / "audit.jsonl"
+    try:
+        failed = await scope.reassign_own(fleet.cloud, fleet.scope, [rid], by_id, audit, retry)
+    except Exception as error:  # boundary: the removal's recovery still covers this droplet
+        return f"not repaired ({type(error).__name__})"
+    return "not confirmed, marked for removal" if failed else "assigned again"

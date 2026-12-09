@@ -14,7 +14,7 @@ from pulse_fleet_cases import ids_named, world
 from test_pulse_ondemand import FRA1, LON1, NOW, HourClock, hour, ready
 from test_pulse_replace import FlakyRemote, run
 
-from atlas.campaign import pulse_fleet, pulse_ondemand
+from atlas.campaign import pulse_alerts, pulse_fleet, pulse_ondemand
 from atlas.campaign.contracts import PULSE_TAG, DropletRecord
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -137,3 +137,14 @@ async def test_a_replacement_gets_the_same_check_once_active(tmp_path, database,
     assert ledger[LON1].droplet_id != replaced["old_id"]
     assert ledger[LON1].error_detail["reassigned_at"] and ledger[LON1].assign_failed_at is None
     assert query(database, "SELECT kind FROM alerts") == []  # moved back at once: nothing left
+
+
+def test_an_alert_names_each_refused_droplets_project_whole():
+    items = [
+        {"name": "a", "reason": "OwnershipError (its project not read (ApiError))"},
+        {"name": "b", "reason": "OwnershipError"},
+        {"name": "c", "reason": "RuntimeError"},
+    ]
+    refused = pulse_alerts.refused(items)
+    assert [item["name"] for item in refused] == ["a", "b"]
+    assert pulse_alerts._where(refused) == "a (its project not read (ApiError)), b (refused)"
