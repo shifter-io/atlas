@@ -70,6 +70,22 @@ func TestAMeasuredExpiredScoreRanksByItsValue(t *testing.T) {
 	sameRanks(t, balancedRanks(s), map[string][2]Num{"a": {1, 1}, "expired": {2, nan}, "b": {3, 3}, "r": {4, 4}})
 }
 
+// Two already expired scores, one tied with a ready one: ties share the
+// better rank, a network tied with an expired score is not moved by it, and
+// one below both is moved by two.
+func TestTwoExpiredScoresAndATie(t *testing.T) {
+	t.Parallel()
+	s := expiredSnapshot(map[string]snap.Window{
+		"a":   expiredWindow(80, "ready", 1, 1, snap.StandingMeasured),
+		"tie": expiredWindow(60, "ready", 2, 2, snap.StandingMeasured),
+		"b":   expiredWindow(50, "ready", 3, 3, snap.StandingMeasured),
+		"e70": expiredWindow(70, scoreExpired, nan, nan, snap.StandingMeasured),
+		"e60": expiredWindow(60, scoreExpired, nan, nan, snap.StandingMeasured),
+	})
+	rankHeld(s)
+	sameRanks(t, balancedRanks(s), map[string][2]Num{"a": {1, 1}, "e70": {2, nan}, "tie": {3, 3}, "e60": {3, nan}, "b": {5, 5}})
+}
+
 // In the first build it is expired the calculation's previous ranks already
 // count it (it was retained, and ranked, before): none moves.
 func TestAJustExpiredScoreMovesNoPreviousRank(t *testing.T) {
