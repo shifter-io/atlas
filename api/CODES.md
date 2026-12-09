@@ -635,6 +635,18 @@ Used in: `* **.breakdown.<key>`, `/v1/meta weights.<key>`, `/v1/meta profiles[].
 | `authenticity` |  | Exits where the network says they are. |
 | `value` |  | Price per GB. |
 
+### `score_state`
+
+Used in: `* **.scoreState`
+
+| Code | Parameters | Meaning |
+|---|---|---|
+| `ready` |  | Calculated from this range's measurements. |
+| `retained` |  | This range is not ready: the last good value, as of scoredAt, until it expires. |
+| `expired` |  | The last good value, as of scoredAt, past its validity; still served and ranked for a measured network. |
+| `historical` |  | The last good value, as of scoredAt, by an earlier methodology. |
+| `incomplete` |  | No value: a required part is missing. |
+
 ### `score_status`
 
 Used in: `* **.successScore.status`, `* **.exclusiveScore.status`, `* **.scores.<id>.status`, `* **.statuses[]`, `* **.browserOverall.<id>.success.status`, `/v1/targets targets[].scoreStatus.<id>.status`, `/v1/networks/{slug}/chart success[].status`, `/v1/home market.mostReliable.status`

@@ -85,6 +85,7 @@ func balancedScore(w snap.Window) snap.Score {
 
 func scoreView(score snap.Score) model.ScoreView {
 	v := model.ScoreView{Composite: score.Score, Rank: score.Rank, PreviousRank: score.PreviousRank, Breakdown: model.NewBreakdown(), Grade: score.Grade}
+	v.ScoreState, v.ScoredAt = scoreMark(score)
 	if peers := score.Peers(); peers.OK() {
 		v.Peers = peers
 	}

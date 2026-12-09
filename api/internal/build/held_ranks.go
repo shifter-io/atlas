@@ -33,7 +33,9 @@ import (
 // cells, latency) rank a held value among the current ones, with no floor.
 // Each network keeps its stored previous rank: the calculation's ranks are
 // this order, so a network that kept its place is not shown moving. A kind,
-// cohort and range with no held window is left as published.
+// cohort and range with no held window is left as published, unless its
+// balanced ranking holds a measured network's expired last good score
+// (expired_ranks.go, EXPIRED-LASTGOOD-1).
 
 // NAHeld was the reason of a held range's null rank (FREEZE-HELD-2). Since
 // HELD-RANK-1 no rank is null for being held; the code stays in /v1/codes.
@@ -48,7 +50,7 @@ const scoreHeld = "held"
 type heldGroup struct{ kind, cohort, label string }
 
 // rankHeld ranks, in place, every kind, cohort and range of s that holds a
-// held window.
+// held window or a last good one (lastGoodRule).
 func rankHeld(s *snap.Snapshot) {
 	if s == nil {
 		return
@@ -60,20 +62,23 @@ func rankHeld(s *snap.Snapshot) {
 			groups[g] = append(groups[g], w)
 		}
 	}
+	lastGood := lastGoodRule(s.Methodology.ID)
 	for _, ws := range groups {
-		if slices.ContainsFunc(ws, snap.Window.Held) {
-			rankHeldGroup(ws)
+		if slices.ContainsFunc(ws, snap.Window.Held) || slices.ContainsFunc(ws, lastGood) {
+			rankHeldGroup(ws, lastGood)
 		}
 	}
 }
 
 // rankHeldGroup ranks one group's balanced scores, overalls and target
-// scores; a ranking without a held member keeps the calculation's ranks.
-func rankHeldGroup(ws []snap.Window) {
-	balanced, others := &heldRanking{}, map[string]*heldRanking{}
+// scores; a ranking without a held member (the balanced one: nor a last good
+// one) keeps the calculation's ranks.
+func rankHeldGroup(ws []snap.Window, lastGood func(snap.Window) bool) {
+	balanced, others, above := &heldRanking{}, map[string]*heldRanking{}, expiredAbove(ws, lastGood)
 	for _, w := range ws {
 		if s, ok := w.Scores[RankingProfile]; ok {
-			balanced.add(w, scoreRef{s.Score, s.Rank, s.State == "ready" || s.State == "retained", true, false, balancedSetter(w)})
+			balanced.add(w, scoreRef{s.Score, s.Rank, balancedRanked(w, s, lastGood), true, false, balancedSetter(w, above(s.Score))})
+			balanced.held = balanced.held || lastGood(w)
 		}
 		for key, ref := range scoreRefs(w) {
 			if others[key] == nil {
@@ -88,14 +93,18 @@ func rankHeldGroup(ws []snap.Window) {
 	}
 }
 
-// balancedSetter sets window w's balanced rank. A frozen window's previous
+// balancedSetter sets window w's balanced rank, and moves its stored
+// previous rank by shift (expiredAbove). A frozen window's previous
 // rank is at most its rank: a frozen network never moves up, and its stored
 // previous rank is the calculation's, which a tie or a floor past the last
 // place can leave one worse than this numbering.
-func balancedSetter(w snap.Window) func(rank, of Num) {
+func balancedSetter(w snap.Window, shift Num) func(rank, of Num) {
 	return func(rank, _ Num) {
 		s := w.Scores[RankingProfile]
 		s.Rank = rank
+		if s.PreviousRank.OK() {
+			s.PreviousRank += shift
+		}
 		if w.Held() && s.PreviousRank > rank {
 			s.PreviousRank = rank
 		}
@@ -155,7 +164,8 @@ func targetRefs(out map[string]scoreRef, key string, s *snap.TargetScores) {
 }
 
 // heldRanking is one ranking of a held group: its ranked members and the
-// rank setters of its stopped windows.
+// rank setters of its stopped windows; held is whether it is ranked again
+// (it holds a held window, or a last good one).
 type heldRanking struct {
 	members []member
 	stopped []func(rank, of Num)
@@ -352,9 +362,11 @@ func rankPeriod(periods map[periodKey]snap.Period, kind string, p *snap.Product,
 }
 
 // placedRank is row's rank in its build (rows: that build's and the
-// others') as the API ranks it: in a build with a held network of its kind,
-// that kind's ranks placed again by placeHeld from their scores, a held one
-// at its stored rank (ties share the better rank); else its stored rank.
+// others') as the API ranks it: in a build with a held network or a last
+// good one (store.RankRow.Expired) of its kind, that kind's ranks placed
+// again by placeHeld from their scores, a held one at its stored rank, a
+// last good one by its score (ties share the better rank); else its stored
+// rank.
 func placedRank(row store.RankRow, rows []store.RankRow) Num {
 	r, mine := &heldRanking{}, Num(row.Rank)
 	for _, o := range rows {
@@ -362,6 +374,7 @@ func placedRank(row store.RankRow, rows []store.RankRow) Num {
 			continue
 		}
 		floor, self := 0.0, o.Network == row.Network
+		r.held = r.held || o.Expired
 		if o.Held {
 			r.held, floor = true, float64(o.Rank)
 		}

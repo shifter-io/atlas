@@ -166,6 +166,8 @@ var reasons = map[string]naReason{
 	"score.rank":                           insufficientSnap,
 	"score.previousRank":                   noScoreToCompare,
 	"score.grade":                          insufficientSnap,
+	"score.scoreState":                     insufficientSnap,
+	"score.scoredAt":                       insufficientSnap,
 	"reviews.mean":                         catalogOf("site.reviews"),
 	"reviews.verifiedMean":                 catalogOf("site.reviews"),
 	"seed":                                 {NANotApplicable, ""},

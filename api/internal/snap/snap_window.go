@@ -70,13 +70,20 @@ func (v *Component) UnmarshalJSON(d []byte) error {
 // Reasons are the calculator's reasons the score is not ready or expired, as
 // "Required benchmark incomplete: generic_https".
 type Score struct {
-	Score        Num                  `json:"score"`
-	Grade        *string              `json:"grade"`
-	Rank         Num                  `json:"rank"`
-	PreviousRank Num                  `json:"previous_rank"`
-	State        string               `json:"state"`
-	Components   map[string]Component `json:"components"`
-	Reasons      []string             `json:"reasons"`
+	Score        Num     `json:"score"`
+	Grade        *string `json:"grade"`
+	Rank         Num     `json:"rank"`
+	PreviousRank Num     `json:"previous_rank"`
+	State        string  `json:"state"`
+	// ScoredAt is when the score's value was calculated: a retained or
+	// expired score keeps its last good build's (calculated/window_scoring.py
+	// retain()); nil without a value.
+	ScoredAt *string `json:"scored_at"`
+	// MethodologyID is the methodology the score's value was calculated
+	// by: a retained or expired score keeps its last good build's.
+	MethodologyID string               `json:"methodology_id"`
+	Components    map[string]Component `json:"components"`
+	Reasons       []string             `json:"reasons"`
 	// RankedPeers is not in the payload: the API sets it on the balanced
 	// score (build/ranked_peers.go) to how many networks of its kind, cohort
 	// and range have a standing rank, the number a rank is out of; NaN (or

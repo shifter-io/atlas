@@ -99,8 +99,9 @@ func headWhy(e *entry) scoreWhy {
 	return whyOf(balancedScore(e.Snap[e.P.PrimaryKind].Window("30d")))
 }
 
-// code is the reason code of a score path pattern: score, grade, rank and
-// standing.rank (also under network. and score., the profile's composite)
+// code is the reason code of a score path pattern: score, grade, rank,
+// standing.rank, scoreState and scoredAt (also under network. and score.,
+// the profile's composite)
 // have the score's, breakdown.<component> the component's; "" for any other
 // path or when no reason matches.
 func (w scoreWhy) code(p string) string {
@@ -109,7 +110,7 @@ func (w scoreWhy) code(p string) string {
 		return w.parts[k]
 	}
 	switch p {
-	case "score", "composite", "grade", "rank", "standing.rank":
+	case "score", "composite", "grade", "rank", "standing.rank", "scoreState", "scoredAt":
 		return w.score
 	}
 	return ""
