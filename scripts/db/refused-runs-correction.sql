@@ -68,12 +68,13 @@
 --     \set apply 1
 --     \set expect <runs to remove, as the dry run printed>
 --     \i scripts/db/refused-runs-correction.sql
---   Then, in the same session, optionally, the rows themselves (after the COMMIT the temp schema
---   is searched first again, so name the tables' schema, public in production): 0 runs left, and
---   the failed batch runs equal the run count.
---     SELECT count(*) FROM public.test_runs
+--   After the COMMIT the apply checks the rows themselves and prints runs_left (0) and
+--   failed_batch_runs (the run count), each table named with the tables' schema it found. After
+--   the COMMIT the temp schema is searched first again, so a check by hand in that session names
+--   it too (<schema>: public in production):
+--     SELECT count(*) FROM <schema>.test_runs
 --      WHERE run_key IN (SELECT run_key FROM pg_temp.test_runs);
---     SELECT count(*) FROM public.batch_runs br
+--     SELECT count(*) FROM <schema>.batch_runs br
 --      JOIN pg_temp.batch_runs k USING(batch_id, product_id)
 --      WHERE br.status = 'failed' AND br.run_key IS NULL;
 --   Undo in that session: the printed statements. Undo once it has ended, from the CSV:
@@ -352,6 +353,11 @@ COMMIT;
 \else
 \echo applied: backup schema :backup_ns
 \endif
+SELECT (SELECT count(*) FROM :"tables_schema".test_runs
+  WHERE run_key IN (SELECT run_key FROM :"backup_ns".test_runs)) AS runs_left,
+ (SELECT count(*) FROM :"tables_schema".batch_runs br
+  JOIN :"backup_ns".batch_runs k USING(batch_id, product_id)
+  WHERE br.status = 'failed' AND br.run_key IS NULL) AS failed_batch_runs;
 \else
 \echo expect= :expect but the set holds :runs runs, or none: nothing was changed
 DO $$BEGIN RAISE EXCEPTION 'expect differs from the set'; END$$;

@@ -380,7 +380,7 @@ async def test_with_the_ip_refresh_the_next_build_equals_the_full_one_and_the_un
 
 # After the COMMIT, in the apply's session: an unqualified name finds the temp backup (the
 # collision is real), and the search path rule finds the table; the backups keep the old rows;
-# the header's optional checks of the real rows (0 runs left, 5 failed batch runs).
+# the header's checks by hand, named with the tables' schema (0 runs left, 5 failed batch runs).
 PROBE = """\\pset format unaligned
 \\pset tuples_only on
 SELECT 'probe', to_regclass('batch_runs') = to_regclass('pg_temp.batch_runs'),
@@ -443,6 +443,7 @@ async def test_a_role_without_create_backs_up_to_temp_tables_and_restores_from_t
         done = correction(database, fx, login, session=PROBE, **more)
         assert done.returncode == 0, done.stderr
         assert "applied: the backups are the session temp tables" in done.stdout
+        assert re.search(r"^ *0 *\| *5$", done.stdout, re.M), done.stdout  # runs_left, failed
         for line in ("probe|t|5|5", "check|0|5", "rule|t"):
             assert line in done.stdout.splitlines(), done.stdout
         for table, rows in (("batch_runs", 5), ("test_runs", 5), ("fix_runs", 5)):
