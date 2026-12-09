@@ -57,6 +57,7 @@ from ..node_tls import client_tls
 from ..sinks import JsonSink
 from ..targets import TargetRegistry, registry
 from . import asset_cache, chrome, chrome_current, engines, procstats, rawfiles, release, spool
+from .chrome_auto import tick_report
 from .contracts import BROWSER_KIND, BROWSER_REGION, user_agent
 from .contracts import CAMOUFOX_FIELDS as CAMOUFOX
 from .driver import host_os
@@ -238,7 +239,8 @@ class BrowserAgent(NodeAgent):
         await super()._fail(batch_id, STALLED if self.watch.stalled(batch_id) else error)
 
     def heartbeat_report(self) -> spool.Report:
-        return self.browser_host.spool.report(self.network.name)  # its dropped bundles
+        report, sent = self.browser_host.spool.report(self.network.name)  # its dropped bundles
+        return report | tick_report(self.browser_host.state), sent  # its Chrome updater's tick
 
     async def register(self) -> int:
         node_id = await super().register()

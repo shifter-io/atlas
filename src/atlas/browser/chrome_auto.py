@@ -30,6 +30,14 @@ them in a row, and never writes the marker.
 
 Every report goes to the manager (POST /v1/chrome-update, orchestrator/chrome_updates.py) and
 waits in STATE/chrome-update/state.json until it is taken.
+
+The job runs as a system LaunchDaemon of the node's user (CHROME-AUTO-UPDATE-2,
+configs/launchd/io.atlas.chrome-update.daemon.plist.example): it needs no GUI login session, only
+HOME and write access to the Chrome app; its temporary files (chrome-update.sh's download, the
+launch check's profile) go to the node's STATE/tmp (spool.own_temp, which never empties it).
+Every tick first writes `last_tick` to state.json; the browser node carries it in its heartbeat
+(tick_report, `chrome_update_tick`), and the manager raises browser_chrome_updater_stale when it
+is more than a day old (orchestrator/node_reports.py).
 """
 
 from __future__ import annotations
@@ -50,7 +58,7 @@ from .. import node_beat
 from ..errors import UserError
 from ..node import read_token
 from ..node_tls import client_tls
-from . import chrome, chrome_current
+from . import chrome, chrome_current, spool
 from .driver import host_os
 from .settings import BrowserSettings, load_settings
 
@@ -243,6 +251,8 @@ class Job:
 
     async def tick(self, now: datetime) -> str:
         """One tick (see the module doc); what it did, as one line."""
+        self.saved["last_tick"] = now.isoformat()  # first: a stopped or idle job still ticks
+        self.save()
         if self.saved.get("restore_pending"):
             return await self.restore(self.saved.pop("restore_pending"))
         await self.flush()  # first: a stopped mini still sends the reports that say so
@@ -341,6 +351,17 @@ class Job:
         return f"launch check of {failed['to']} failed ({failed['reason']}); restore {result}"
 
 
+def tick_report(state: Path) -> dict[str, Any]:
+    """The browser node's heartbeat field: the job's last tick as {"chrome_update_tick": <UTC
+    ISO time>}; {} when the job never ticked on this host (or its state is unreadable)."""
+    try:
+        saved = json.loads((state / "chrome-update" / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    tick = saved.get("last_tick") if isinstance(saved, dict) else None
+    return {"chrome_update_tick": tick} if isinstance(tick, str) else {}
+
+
 def register(commands) -> None:
     parser = commands.add_parser(
         "browser-chrome-update", help="One tick of the browser mini's automatic Chrome update"
@@ -357,6 +378,7 @@ def register(commands) -> None:
 def dispatch(args) -> int:
     settings = load_settings(args.settings).host(args.host)
     state = args.state.expanduser()
+    spool.own_temp(state)  # the node's STATE/tmp, not a daemon's /tmp; never emptied here
     if bool(args.client_cert) != bool(args.client_key):
         raise UserError("--client-cert and --client-key go together")
     client = (args.client_cert, args.client_key) if args.client_cert else None

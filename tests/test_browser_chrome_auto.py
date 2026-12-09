@@ -6,13 +6,16 @@ the manager are stand-ins; no test touches a real Chrome or a mini."""
 from __future__ import annotations
 
 import json
+import os
+import plistlib
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from browser_queue_cases import queue_document
 from test_browser_settings import write
 
-from atlas.browser import chrome, chrome_auto
+from atlas.browser import chrome, chrome_auto, spool
 from atlas.browser.chrome_auto import NEVER, Job, Offer, due, follower_offer, in_window
 from atlas.browser.settings import load_settings
 from atlas.errors import UserError
@@ -184,7 +187,7 @@ async def test_a_tick_after_minute_45_downloads_nothing(mini):
 
 async def test_nothing_runs_in_minutes_55_to_12_or_while_stopped(mini):
     assert (await mini.tick(T.replace(minute=58))).startswith("minutes 55 to 12")
-    (mini.state / "chrome-update").mkdir(parents=True)
+    # the tick made STATE/chrome-update: it writes its time first (CHROME-AUTO-UPDATE-2)
     (mini.state / "chrome-update" / "STOPPED").write_text("x")
     assert "remove" in await mini.tick()
     assert mini.calls == [] and mini.manager.reports == []
@@ -446,6 +449,9 @@ def test_the_command_reads_the_first_networks_token_and_ticks_once(mini, monkeyp
         return "nothing due"
 
     monkeypatch.setattr(Job, "tick", tick)
+    monkeypatch.setattr(spool, "TEMP_MAX_CHARS", 4096)  # pytest's own folders are long
+    kept = mini.state / "tmp" / "a-running-profile"
+    kept.mkdir(parents=True)
     args = argparse.Namespace(
         settings=mini.path,
         state=mini.state,
@@ -458,8 +464,107 @@ def test_the_command_reads_the_first_networks_token_and_ticks_once(mini, monkeyp
     assert chrome_auto.dispatch(args) == 0
     assert ticks == [("browser-1", {"Authorization": "Bearer secret-token"}, "http://127.0.0.1:9")]
     assert capsys.readouterr().out == "chrome-auto: nothing due\n"
+    # CHROME-AUTO-UPDATE-2: as a daemon, its temporary files go to the node's STATE/tmp, which
+    # it never empties (the node's own browsers use it).
+    assert os.environ["TMPDIR"] == str(mini.state.resolve() / "tmp") and kept.is_dir()
     with pytest.raises(UserError, match="go together"):
         chrome_auto.dispatch(argparse.Namespace(**vars(args) | {"client_cert": "c"}))
     token.unlink()
     with pytest.raises(UserError, match="node token not read"):
         chrome_auto.dispatch(args)
+
+
+# --- CHROME-AUTO-UPDATE-2: the system LaunchDaemon and the updater's own heartbeat --------------
+
+LAUNCHD = Path(__file__).resolve().parents[1] / "configs" / "launchd"
+
+
+def plist(name):
+    return plistlib.loads((LAUNCHD / name).read_bytes())
+
+
+def test_the_daemon_template_runs_as_the_nodes_user_with_the_nodes_arguments():
+    """The default (a system LaunchDaemon) parses as a plist (plistlib, as `plutil -lint`), runs
+    as the node's user with its HOME, every 15 minutes, with the browser node's arguments and
+    its logs under STATE/logs."""
+    daemon, agent = (
+        plist("io.atlas.chrome-update.daemon.plist.example"),
+        plist("io.atlas.chrome-update.plist.example"),
+    )
+    node = plist("io.atlas.browser-node.plist.example")
+    assert daemon["Label"] == agent["Label"] == "io.atlas.chrome-update"
+    assert daemon["UserName"] == "__USER__"
+    assert daemon["EnvironmentVariables"] == {
+        "HOME": "/Users/__USER__",
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+    assert (daemon["StartInterval"], daemon["RunAtLoad"]) == (900, False)
+    arguments = daemon["ProgramArguments"]
+    assert arguments[1] == "browser-chrome-update" and arguments == agent["ProgramArguments"]
+    assert [arguments[0], *arguments[2:]] == [
+        node["ProgramArguments"][0],
+        *node["ProgramArguments"][2:],
+    ]
+    assert daemon["StandardOutPath"] == "__STATE__/logs/chrome-update.out.log"
+    assert daemon["StandardErrorPath"] == "__STATE__/logs/chrome-update.err.log"
+    assert "UserName" not in agent  # the GUI-session alternative runs in its user's own domain
+
+
+async def test_every_tick_writes_its_time_first(mini):
+    """last_tick, whatever the tick then does: minutes 55 to 12, stopped, a restore pending,
+    an update."""
+    assert chrome_auto.tick_report(mini.state) == {}  # never ticked: no heartbeat field
+    late = T.replace(minute=58)
+    assert (await mini.tick(late)).startswith("minutes 55 to 12")
+    assert mini.saved()["last_tick"] == late.isoformat()
+    (mini.state / "chrome-update" / "STOPPED").write_text("x")
+    assert "remove" in await mini.tick(T)
+    assert chrome_auto.tick_report(mini.state) == {"chrome_update_tick": T.isoformat()}
+    (mini.state / "chrome-update" / "STOPPED").unlink()
+    mini.codes = [0, 3]  # the update swaps; its restore finds no quiet moment
+    mini.problems[MAJOR] = "launch failed"
+    assert "waits for a quiet moment" in await mini.tick(T + HOUR)
+    assert mini.saved()["restore_pending"]
+    assert (await mini.tick(T + 2 * HOUR)).startswith(f"launch check of {MAJOR} failed")
+    assert mini.saved()["last_tick"] == (T + 2 * HOUR).isoformat()
+
+
+async def test_a_tick_leaves_the_nodes_temporary_files_alone(mini):
+    """STATE/tmp holds the running node's browser profiles: the job only points its own
+    temporary files there, it never empties it."""
+    profile = mini.state / "tmp" / "playwright_chromiumdev_profile-x" / "Default"
+    profile.mkdir(parents=True)
+    (profile / "Preferences").write_text("{}")
+    assert (await mini.tick()).startswith("updated")
+    assert (profile / "Preferences").read_text() == "{}"
+
+
+def test_tick_report_ignores_an_unreadable_state(tmp_path):
+    folder = tmp_path / "chrome-update"
+    folder.mkdir()
+    for text in ("not json", "[]", '{"last_tick": 5}', "{}"):
+        (folder / "state.json").write_text(text)
+        assert chrome_auto.tick_report(tmp_path) == {}
+
+
+def test_the_browser_nodes_heartbeat_carries_the_tick(tmp_path):
+    """BrowserAgent.heartbeat_report: the spool's fields and what to call once sent, plus the
+    updater's last tick."""
+    from types import SimpleNamespace
+
+    from atlas.browser.node import BrowserAgent
+
+    folder = tmp_path / "chrome-update"
+    folder.mkdir()
+    (folder / "state.json").write_text(json.dumps({"last_tick": T.isoformat()}))
+    sent = []
+
+    def report(network):
+        return {"disk_high": {"percent": 85.0}}, lambda: sent.append(network)
+
+    host = SimpleNamespace(state=tmp_path, spool=SimpleNamespace(report=report))
+    agent = SimpleNamespace(browser_host=host, network=SimpleNamespace(name="example-10"))
+    fields, done = BrowserAgent.heartbeat_report(agent)
+    assert fields == {"disk_high": {"percent": 85.0}, "chrome_update_tick": T.isoformat()}
+    done()
+    assert sent == ["example-10"]
