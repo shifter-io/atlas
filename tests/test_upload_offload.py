@@ -34,10 +34,11 @@ THREAD_PATH = {"mkdtemp", "open", "_write", "close", "prepare", "reenrich"}
 async def served(database, db, monkeypatch):
     """Start an orchestrator whose DBIP_MMDB names the file given, with a CPU pool of one worker
     that prepares whole uploads (pool=False: none; prepares=False: the switch at 0); its client
-    and the pool calls it made (function name, args)."""
+    and the pool calls it made (function name, args). `swaps` maps a pool function's name to the
+    functions run in the worker in its place, one per call, then the real one again."""
     clients = []
 
-    async def start(mmdb, pool=True, prepares=True):
+    async def start(mmdb, pool=True, prepares=True, swaps=None):
         monkeypatch.setenv(MMDB_ENV, str(mmdb))
         app = build_app(database, with_scheduler=False, db=db)
         calls = []
@@ -47,7 +48,8 @@ async def served(database, db, monkeypatch):
 
             async def counted(key, function, *args):
                 calls.append((function.__name__, args))
-                return await real(key, function, *args)
+                instead = (swaps or {}).get(function.__name__)
+                return await real(key, instead.pop(0) if instead else function, *args)
 
             workers.call = counted
         clients.append(TestClient(TestServer(app)))

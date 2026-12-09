@@ -24,3 +24,7 @@ def refuse() -> None:
 
 def own_timeout() -> None:
     raise TimeoutError("the run's own")
+
+
+def out_of_memory(*_args) -> None:
+    raise MemoryError  # a run past the worker's cap (DATA_MAX), as RLIMIT_DATA makes it fail

@@ -508,23 +508,22 @@ def _answered(run: dict[str, Any]) -> web.Response | None:
 async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_prep.Upload) -> dict:
     """The upload received, extracted, checked as this node's run within its bounds (else 400 and
     a failed run) and, for a pulse run, re-enriched: its summary. With a pool that prepares, all
-    but the receiving is one pool call (LOOP-IO-1); else as before: a thread, the re-enrichment."""
+    but the receiving is one pool call (LOOP-IO-1), else (or out of its memory) a thread, then
+    the re-enrichment as before."""
     job = await _received(request, run, upload)
     db, batch_id, pulse = request.app[DB_KEY], run["batch_id"], run["kind"] == "pulse"
     async with _pool_errors(request, batch_id, pulse):
-        if upload.pool is None:  # then the re-enrichment, in the counters (PULSE-COUNTERS-1)
-            prepared = await _checked(request, run, asyncio.to_thread(upload_prep.prepare, job))
-            summary, enricher = prepared["summary"], pulse_enrich.for_app(request.app)
-            if pulse:
-                await pulse_enrich.enrich(
-                    db, enricher, batch_id, Path(job.folder, upload_prep.RUN), summary
-                )
-            return summary
-        prepared = await _checked(request, run, upload.pool.prepare(job, key=batch_id))
-    if prepared["summary"] is None:  # the body is not the sha256 sent: nothing was extracted
-        _check_sha256(upload.sent, prepared["digests"])
-    await pulse_enrich.report(db, batch_id, prepared["enrichment"])
-    return prepared["summary"]
+        work = upload_prep.run_job(upload, job, batch_id, request[NODE_KEY]["provider"])
+        prepared = await _checked(request, run, work)
+        if prepared["summary"] is None:  # the body is not the sha256 sent: nothing extracted
+            _check_sha256(upload.sent, prepared["digests"])
+        summary, run_dir = prepared["summary"], Path(job.folder, upload_prep.RUN)
+        if prepared["pooled"]:
+            await pulse_enrich.report(db, batch_id, prepared["enrichment"])
+        elif pulse:  # then the re-enrichment, in the counters (PULSE-COUNTERS-1)
+            enricher = pulse_enrich.for_app(request.app)
+            await pulse_enrich.enrich(db, enricher, batch_id, run_dir, summary)
+    return summary
 
 
 async def _received(

@@ -27,7 +27,7 @@ import secrets
 import shutil
 import tempfile
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -135,6 +135,33 @@ def prepare(job: Job, enricher: SharedEnricher | None = None) -> dict[str, Any]:
     if job.enrich and summary.get("pool_eligible"):
         outcome = reenrich(enricher, folder / RUN)
     return {"digests": found, "summary": summary, "enrichment": outcome}
+
+
+async def run_job(upload: Upload, job: Job, key: Any, network: str) -> dict[str, Any]:
+    """`job` prepared: by the pool's one task when it prepares whole uploads ("pooled" True),
+    else on a thread with the re-enrichment left to the caller ("pooled" False). A task that ran
+    out of the worker's memory cap is prepared on the thread instead, with one warning, so the
+    cap never refuses an upload the limits accept (PREP-POOL-OOM-1); other failures go up."""
+    if upload.pool is not None:
+        from .cpu_pool import PoolFailed  # cpu_pool imports this module
+
+        try:
+            return await upload.pool.prepare(job, key=key) | {"pooled": True}
+        except PoolFailed as exc:
+            if not exc.out_of_memory:
+                raise
+        log.warning(
+            "batch %s (%s): prepared on a thread after the worker ran out of memory", key, network
+        )
+        upload.pool.forget(key)  # its re-enrichment's failure must not count as a repeat
+        await asyncio.to_thread(clear, job)
+    return await asyncio.to_thread(prepare, replace(job, enrich=False)) | {"pooled": False}
+
+
+def clear(job: Job) -> None:
+    """What a pool task left: its extracted run, or a small upload's whole folder (its body is
+    written again)."""
+    shutil.rmtree(Path(job.folder, RUN) if job.body is None else job.folder, ignore_errors=True)
 
 
 @contextlib.asynccontextmanager
