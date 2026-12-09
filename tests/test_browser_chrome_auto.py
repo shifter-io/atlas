@@ -187,7 +187,7 @@ async def test_a_tick_after_minute_45_downloads_nothing(mini):
 
 async def test_nothing_runs_in_minutes_55_to_12_or_while_stopped(mini):
     assert (await mini.tick(T.replace(minute=58))).startswith("minutes 55 to 12")
-    (mini.state / "chrome-update").mkdir(parents=True)
+    # the tick made STATE/chrome-update: it writes its time first (CHROME-AUTO-UPDATE-2)
     (mini.state / "chrome-update" / "STOPPED").write_text("x")
     assert "remove" in await mini.tick()
     assert mini.calls == [] and mini.manager.reports == []
