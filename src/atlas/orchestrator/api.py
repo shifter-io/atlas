@@ -430,7 +430,7 @@ async def _upload(
     limits, bounds, spool_dir, (limit, wait) = await _upload_settings(db)
     early, off = upload_expect.expects(request), (None, wait, None)
     held = (limit, wait, wait if early else None)  # early: refused at once past the wait
-    pool, pulse = request.app.get(cpu_pool.CPU_POOL_KEY), run["kind"] == "pulse"
+    pool, pulse = cpu_pool.preparing(request.app), run["kind"] == "pulse"
     small = pool is not None and upload_prep.small(request.content_length, limits[0])
     async with upload_prep.temporary_folder("atlas-upload-", make=not small) as folder:
         upload = upload_prep.Upload(folder, sent, limits, bounds, pool, small)
@@ -507,19 +507,19 @@ def _answered(run: dict[str, Any]) -> web.Response | None:
 
 async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_prep.Upload) -> dict:
     """The upload received, extracted, checked as this node's run within its bounds (else 400 and
-    a failed run) and, for a pulse run, re-enriched: its summary. With the CPU pool all but the
-    receiving is one pool call (LOOP-IO-1); without it, on threads as before."""
+    a failed run) and, for a pulse run, re-enriched: its summary. With a pool that prepares, all
+    but the receiving is one pool call (LOOP-IO-1); else as before: a thread, the re-enrichment."""
     job = await _received(request, run, upload)
     db, batch_id, pulse = request.app[DB_KEY], run["batch_id"], run["kind"] == "pulse"
-    if upload.pool is None:
-        prepared = await _checked(request, run, asyncio.to_thread(upload_prep.prepare, job))
-        if pulse:  # its exit IPs with the manager's DB-IP, in the counters (PULSE-COUNTERS-1)
-            enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
-            await pulse_enrich.enrich(
-                db, enricher, batch_id, upload.folder / upload_prep.RUN, prepared["summary"]
-            )
-        return prepared["summary"]
     async with _pool_errors(request, batch_id, pulse):
+        if upload.pool is None:  # then the re-enrichment, in the counters (PULSE-COUNTERS-1)
+            prepared = await _checked(request, run, asyncio.to_thread(upload_prep.prepare, job))
+            summary, enricher = prepared["summary"], pulse_enrich.for_app(request.app)
+            if pulse:
+                await pulse_enrich.enrich(
+                    db, enricher, batch_id, Path(job.folder, upload_prep.RUN), summary
+                )
+            return summary
         prepared = await _checked(request, run, upload.pool.prepare(job, key=batch_id))
     if prepared["summary"] is None:  # the body is not the sha256 sent: nothing was extracted
         _check_sha256(upload.sent, prepared["digests"])
@@ -564,8 +564,7 @@ async def _checked(request: web.Request, run: dict[str, Any], work: Awaitable[di
 async def _pool_errors(request: web.Request, batch_id: int, pulse: bool) -> AsyncIterator[None]:
     """The CPU pool's refusals (PROC-OFFLOAD-1): 503 ingest_busy when it has no worker free or
     lost the call (the node retries), 422 and a failed run when it lost this batch's call before
-    (a run that hangs or kills its worker is not retried for ever); a census run's error names
-    the preparation."""
+    (a run that hangs or kills its worker is not retried for ever; census: "upload preparation")."""
     try:
         yield
     except cpu_pool.PoolBusy as exc:

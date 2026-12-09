@@ -55,6 +55,7 @@ from . import upload_prep
 log = logging.getLogger(__name__)
 
 WORKERS_ENV = "ATLAS_UPLOAD_CPU_WORKERS"
+PREP_ENV = "ATLAS_UPLOAD_PREP_POOL"  # 1: the pool prepares whole uploads (LOOP-IO-1); 0 default
 QUEUE_WAIT_S = 20.0  # the longest wait for a free worker: well inside the node's 60-s timeout
 RUN_TIMEOUT_S = 600.0  # one run's longest time in a worker; past it the worker is killed
 FORGET_S = 2 * 3600.0  # a batch's failed call is remembered this long
@@ -142,8 +143,9 @@ def _ready() -> None:
 class CpuPool:
     """The process pool and its guards. Calls are made from the event loop."""
 
-    def __init__(self, workers: int, mmdb: str | Path | None):
+    def __init__(self, workers: int, mmdb: str | Path | None, prepares: bool = False):
         self.workers, self.mmdb = workers, str(mmdb) if mmdb else None
+        self.prepares = prepares  # whole uploads (upload_prep.prepare), else re-enrichment only
         self._slots = asyncio.Semaphore(workers)  # a call that holds one starts at once
         self._failed: dict[Any, float] = {}  # key -> monotonic time of its call's failure
         self._killed: weakref.WeakSet[ProcessPoolExecutor] = weakref.WeakSet()
@@ -281,11 +283,25 @@ def _stop(executor: ProcessPoolExecutor, grace: float) -> None:
 CPU_POOL_KEY: web.AppKey[CpuPool] = web.AppKey("cpu_pool", CpuPool)
 
 
-def use_cpu_pool(app: web.Application, workers: int, mmdb: str | Path | None) -> CpuPool:
-    """The app's pulse uploads re-enrich in `workers` processes from its start to its cleanup."""
-    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb)
+def preparing(app: web.Application) -> CpuPool | None:
+    """The app's CPU pool when it prepares whole uploads (ATLAS_UPLOAD_PREP_POOL=1), else None."""
+    pool = app.get(CPU_POOL_KEY)
+    return pool if pool is not None and pool.prepares else None
+
+
+def use_cpu_pool(
+    app: web.Application, workers: int, mmdb: str | Path | None, prepares: bool = False
+) -> CpuPool:
+    """The app's pulse uploads re-enrich in `workers` processes from its start to its cleanup;
+    with `prepares` (ATLAS_UPLOAD_PREP_POOL=1) each upload's whole preparation runs there."""
+    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb, prepares)
     tempfile.gettempdir()  # found now: an upload's folder name then makes no system call
-    log.info("upload CPU workers: %d", workers)
+    log.info(
+        "upload CPU workers: %d; whole uploads prepared there: %s (%s)",
+        workers,
+        "on" if prepares else "off",
+        PREP_ENV,
+    )
 
     reporters: list[asyncio.Task] = []
 

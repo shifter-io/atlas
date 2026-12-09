@@ -1,7 +1,8 @@
-"""LOOP-IO-1: with the upload CPU pool, a small census or pulse upload is received in memory and
-prepared (written, hashed, extracted, checked, re-enriched) by one pool task; a larger one is
-streamed to disk as before and prepared by one pool task; without the pool the thread path is
-unchanged. Every path makes and removes its temporary folder off the event loop."""
+"""LOOP-IO-1: with the upload CPU pool and ATLAS_UPLOAD_PREP_POOL=1, a small census or pulse
+upload is received in memory and prepared (written, hashed, extracted, checked, re-enriched) by one
+pool task; a larger one is streamed to disk as before and prepared by one pool task. With the
+switch at 0 (the default) the pool only re-enriches, as before, and without the pool the thread
+path is unchanged. Every path makes and removes its temporary folder off the event loop."""
 
 import asyncio
 import logging
@@ -18,8 +19,8 @@ from test_upload_expect import full
 
 from atlas.browser.contracts import ERROR_CHECKSUM_MISMATCH, HEADER_SHA256
 from atlas.enrichment import MMDB_ENV
-from atlas.orchestrator import api, upload_prep
-from atlas.orchestrator.app import build_app
+from atlas.orchestrator import api, cpu_pool, upload_prep
+from atlas.orchestrator.app import build_app, prep_pool, use_upload_cpu_pool
 from atlas.orchestrator.archive import pack
 from atlas.orchestrator.cpu_pool import PoolFailed, use_cpu_pool
 
@@ -32,15 +33,16 @@ THREAD_PATH = {"mkdtemp", "open", "_write", "close", "prepare", "reenrich"}
 @pytest.fixture
 async def served(database, db, monkeypatch):
     """Start an orchestrator whose DBIP_MMDB names the file given, with a CPU pool of one worker
-    (pool=False: none); its client and the pool calls it made (function name, args)."""
+    that prepares whole uploads (pool=False: none; prepares=False: the switch at 0); its client
+    and the pool calls it made (function name, args)."""
     clients = []
 
-    async def start(mmdb, pool=True):
+    async def start(mmdb, pool=True, prepares=True):
         monkeypatch.setenv(MMDB_ENV, str(mmdb))
         app = build_app(database, with_scheduler=False, db=db)
         calls = []
         if pool:
-            workers = use_cpu_pool(app, 1, mmdb)
+            workers = use_cpu_pool(app, 1, mmdb, prepares)
             real = workers.call
 
             async def counted(key, function, *args):
@@ -135,6 +137,43 @@ async def test_without_the_pool_the_thread_path_is_unchanged(
     assert stored(database) == ([(0, [release])], [(3, 1)])
     assert calls == [] and receives == {"streamed": 1, "read": 0}
     assert THREAD_PATH | {"rmtree"} <= set(hops)  # extraction, then enrichment, on threads
+
+
+async def test_with_the_switch_at_0_the_pool_only_reenriches_as_before(
+    database, db, served, tmp_path, receives, hops
+):
+    path, release = mmdb_file(tmp_path / "manager.mmdb", low=DE, high=US)
+    client, calls = await served(path, prepares=False)
+    await upload_pulse(database, db, client, tmp_path)
+    assert stored(database) == ([(0, [release])], [(3, 1)])
+    ((name, _),) = calls  # the re-enrichment alone, in the worker
+    assert name == "_reenrich" and receives == {"streamed": 1, "read": 0}
+    assert THREAD_PATH - {"reenrich"} | {"rmtree"} <= set(hops) and "reenrich" not in hops
+
+
+async def test_the_switch_is_read_at_start_and_named_in_the_log(
+    database, db, monkeypatch, tmp_path, caplog
+):
+    monkeypatch.delenv(cpu_pool.PREP_ENV, raising=False)
+    assert prep_pool() is False
+    for value, wanted in (("0", False), ("1", True), (" 1 ", True)):
+        monkeypatch.setenv(cpu_pool.PREP_ENV, value)
+        assert prep_pool() is wanted
+    for bad in ("2", "on", "-1"):
+        monkeypatch.setenv(cpu_pool.PREP_ENV, bad)
+        with pytest.raises(ValueError, match="ATLAS_UPLOAD_PREP_POOL must be 0 or 1"):
+            prep_pool()
+    monkeypatch.setenv(MMDB_ENV, str(tmp_path / "manager.mmdb"))
+    monkeypatch.setenv(cpu_pool.WORKERS_ENV, "1")
+    monkeypatch.setenv(cpu_pool.PREP_ENV, "1")
+    app = build_app(database, with_scheduler=False, db=db)
+    with caplog.at_level(logging.INFO, logger="atlas.orchestrator.cpu_pool"):
+        use_upload_cpu_pool(app)
+    try:
+        assert cpu_pool.preparing(app) is app[cpu_pool.CPU_POOL_KEY]
+        assert "whole uploads prepared there: on (ATLAS_UPLOAD_PREP_POOL)" in caplog.text
+    finally:
+        app[cpu_pool.CPU_POOL_KEY].close()
 
 
 async def test_a_small_census_upload_goes_through_the_pool_and_is_imported(

@@ -2,10 +2,12 @@
 extract the archive, check its summary.json and, for a pulse run, re-enrich it with the
 manager's DB-IP file.
 
-With the upload CPU pool (cpu_pool.CpuPool.prepare) the whole of it runs in one worker process,
+With ATLAS_UPLOAD_PREP_POOL=1 (default 0) and the upload CPU pool (cpu_pool.CpuPool.prepare) the
+whole of it runs in one worker process,
 so the event loop makes no per-chunk thread hop and no filesystem call for the upload, and the
-tar and JSON work holds no orchestrator thread's GIL. Without the pool (ATLAS_UPLOAD_CPU_WORKERS=0)
-the upload is streamed to disk as before and only the extraction and checks run here, on a thread.
+tar and JSON work holds no orchestrator thread's GIL. Otherwise (the switch at 0, or no pool) the
+upload is streamed to disk as before, the extraction and checks run here on a thread and the
+re-enrichment as before (pulse_enrich.enrich).
 
 Only plain values go in (a Job) and out (a dict); an archive or summary that is refused raises
 the same errors as before (ArchiveError, json.JSONDecodeError, UnicodeDecodeError,
@@ -60,7 +62,7 @@ class Upload:
     sent: str | None  # the sender's sha256
     limits: tuple[int, float]  # body bytes, seconds
     bounds: tuple[int, int]  # extracted bytes, declared artifact rows
-    pool: CpuPool | None
+    pool: CpuPool | None  # the pool when it prepares whole uploads (cpu_pool.preparing)
     small: bool  # received in memory, its folder made and written by the pool task
 
     def job(self, body: bytes | None, node: dict[str, Any], run: dict[str, Any]) -> Job:
