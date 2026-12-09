@@ -495,7 +495,7 @@ def test_the_daemon_template_runs_as_the_nodes_user_with_the_nodes_arguments():
     assert daemon["Label"] == agent["Label"] == "io.atlas.chrome-update"
     assert daemon["UserName"] == "__USER__"
     assert daemon["EnvironmentVariables"] == {
-        "HOME": "/Users/__USER__",
+        "HOME": "__HOME__",
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
     }
     assert (daemon["StartInterval"], daemon["RunAtLoad"]) == (900, False)
