@@ -14,6 +14,7 @@
   host or path belongs in the repository. Add the browser node plist's client certificate
   arguments (`client-cert`, `client-key`, `ca-file`) when it has them.
     __USER__          the browser node's user (it owns /Applications/Google Chrome.app)
+    __HOME__          that user's home folder, the `dir:` line of dscacheutil -q user -a name <user>
     __CHECKOUT__      the repository checkout the browser node runs from
     __STATE__         the host state directory
     __HOST__          the logical host name, browser-<n>
@@ -45,7 +46,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>
-    <string>/Users/__USER__</string>
+    <string>__HOME__</string>
     <key>PATH</key>
     <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
