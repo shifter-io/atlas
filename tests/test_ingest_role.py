@@ -288,7 +288,7 @@ def _ingest_every_shape(server, login, tmp_path, batch_id):
         "(SELECT count(*) FROM provider_overlap),(SELECT batch_id FROM test_runs WHERE run_id=%s)",
         (summary["run_id"],),
     )
-    assert counts == [(1, 20, 0, batch_id)]  # the provider overlap is frozen (no row)
+    assert counts == [(1, 20, 1, batch_id)]
 
 
 async def test_the_upload_path_chooses_its_file_and_the_jobs_keep_theirs(tmp_path, monkeypatch):

@@ -48,7 +48,7 @@ def test_a_batch_stores_what_one_at_a_time_stores(databases, database_template, 
     with connect(alone) as one, connect(together) as other:
         stored = dump(other)
         assert stored == dump(one)
-    assert not stored["provider_overlap"] and len(stored["run_geo_buckets"]) == 3 * 70  # frozen
+    assert len(stored["provider_overlap"]) == 2 and len(stored["run_geo_buckets"]) == 3 * 70
 
 
 def test_pulses_without_ip_rows_store_what_one_at_a_time_stores(

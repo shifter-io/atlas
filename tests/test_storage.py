@@ -158,7 +158,7 @@ def test_cli_automatic_ingest_and_durable_fallback(
     assert "Results:" in capsys.readouterr().err
 
 
-async def test_shared_ip_memberships_are_deduplicated_and_not_overlapped(database, tmp_path):
+async def test_shared_ip_memberships_and_overlap_are_deduplicated(database, tmp_path):
     for provider, product in [
         ("alpha", "residential"),
         ("beta", "residential"),
@@ -175,7 +175,10 @@ async def test_shared_ip_memberships_are_deduplicated_and_not_overlapped(databas
     assert saved["counts"]["ip_addresses"] == saved["counts"]["ip_enrichment"] == 1
     assert saved["counts"]["product_ips"] == 5
     assert saved["counts"]["ip_observations"] == 6
-    assert saved["provider_overlaps"] == []  # frozen (INGEST-OVERLAP-OFF-1)
+    assert saved["provider_overlaps"] == [
+        {"provider_a": a, "provider_b": b, "shared_ips": 1, "window": "lifetime"}
+        for a, b in [("alpha", "beta"), ("alpha", "gamma"), ("beta", "gamma")]
+    ]
     with connect(database) as conn:
         row = conn.execute(
             "SELECT ip,observation_count,run_count,first_seen<=last_seen "

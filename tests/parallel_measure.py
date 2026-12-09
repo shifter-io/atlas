@@ -39,6 +39,7 @@ from atlas import partitions, sizing, storage, storage_parallel  # noqa: E402
 # Each waiting lock's kind: the import's advisory locks by key, else the lock's type.
 WAITS = f"""SELECT CASE WHEN locktype<>'advisory' THEN locktype
  WHEN objsubid=1 AND objid::bigint={storage.INGEST_LOCK} THEN 'ingest'
+ WHEN objsubid=1 AND objid::bigint={storage.OVERLAP_LOCK} THEN 'overlap'
  WHEN objsubid=2 AND classid::bigint={storage.RUN_LOCK} THEN 'run'
  WHEN objsubid=2 AND classid::bigint={storage.NETWORK_LOCK} THEN 'network' ELSE 'advisory' END,
  count(*) FROM pg_locks WHERE NOT granted GROUP BY 1"""

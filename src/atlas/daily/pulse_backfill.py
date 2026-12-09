@@ -5,7 +5,7 @@ DB-IP enrichment its droplet made. `backfill` reads those runs' uploads from the
 (ARCHIVE-RAW-1, the uploads as received), enriches each with the given DB-IP file in place of
 the droplet's (as the manager does at upload, enrichment.SharedEnricher) and imports it again
 with storage.ingest's counters: the run is stored, so only its enrichment is added and, with it
-and in its transaction, its exit IPs counted (ip_addresses, product_ips).
+and in its transaction, its exit IPs counted (ip_addresses, product_ips, provider_overlap).
 
 Safe and idempotent: a candidate is a pool-eligible pulse run without a run_enrichments row, and
 a run is counted with its first enrichment and only then (storage_batch.existing), so a run is

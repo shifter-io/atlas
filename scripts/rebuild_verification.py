@@ -30,7 +30,8 @@ def logical_snapshot(conn):
         else "SELECT p.provider,p.name,s.target,s.scope_hash,s.scope,s.metrics "
         "FROM scope_stats s JOIN products p USING(product_id) "
         "ORDER BY p.provider,p.name,s.target,s.scope_hash",
-        # No provider_overlap: frozen (INGEST-OVERLAP-OFF-1), a rebuild's imports leave it empty.
+        "overlap": "SELECT provider_a,provider_b,shared_ips FROM provider_overlap "
+        "ORDER BY provider_a,provider_b",
     }
     return {
         name: hashlib.sha256(

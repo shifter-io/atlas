@@ -134,9 +134,7 @@ def test_a_production_run_after_the_baseline_survives(staging, tmp_path, capsys)
         enrichment(directory)
         assert ingest(directory, staging)["imported"]
     overlap = "SELECT provider_a,provider_b,shared_ips FROM provider_overlap"
-    assert query(staging, overlap) == []  # imports no longer count it (INGEST-OVERLAP-OFF-1)
-    with replay.storage.connect(staging) as conn:  # the shared IP, as counted before the switch
-        conn.execute("INSERT INTO provider_overlap VALUES ('fixture','other',1)")
+    assert query(staging, overlap) == [("fixture", "other", 1)]
     own = growth(replayed, counts(staging))
     with replay.storage.connect(staging) as conn:  # as if the replay shared their IPs
         conn.execute("UPDATE provider_overlap SET shared_ips=shared_ips+4")

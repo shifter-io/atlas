@@ -19,7 +19,7 @@ from .stats import Histogram
 from .storage_batch import POOL
 from .storage_ingest import ADAPTER as ADAPTER
 from .storage_ingest import _profile, column
-from .storage_locks import INGEST_LOCK, NETWORK_LOCK, RUN_LOCK
+from .storage_locks import INGEST_LOCK, NETWORK_LOCK, OVERLAP_LOCK, RUN_LOCK
 from .storage_migrate import MIGRATION_CHECKS as MIGRATION_CHECKS
 from .storage_migrate import V6_CHECKS as V6_CHECKS
 from .storage_read import ENRICHMENT_FIELDS as ENRICHMENT_FIELDS
@@ -68,11 +68,10 @@ PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # Imports hold the ingest lock shared, so they run side by side (INGEST-PARALLEL-1) while a purge,
 # seed, migration or rebuild, which holds it exclusively, waits for them and they for it. Imports
 # of one network go one at a time: each takes its networks' locks before any write (so its
-# network's counts, _network, see every earlier import of it). No import takes the global overlap
-# lock (storage_locks.OVERLAP_LOCK) any more: the lifetime provider_overlap counter is frozen
-# (INGEST-OVERLAP-OFF-1; storage_status).
+# network's counts, _network, see every earlier import of it); only the cross-network overlap
+# (_overlap), the last statement, takes the overlap lock.
 # 817452902 is the calculation's lock, 817452903 detect's (detect.LOCK) and 817452907 the
-# planners' (orchestrator.batches.PLAN_LOCK). INGEST_LOCK is one number;
+# planners' (orchestrator.batches.PLAN_LOCK). INGEST_LOCK and OVERLAP_LOCK are one number;
 # RUN_LOCK and NETWORK_LOCK (storage_locks) the first of two integers (never equal to a one-number
 # key), taken at the start in this order, each set sorted: the batch's networks' (providers'), then
 # its runs' (two imports of one run go one after the other).
@@ -224,7 +223,7 @@ def _store_runs(conn, runs, fresh, existing):
     summaries = conn.execute(storage_batch.SUMMARIES)
     new_ips = _network(conn, runs[0].counters) if counted else None
     scopes = conn.execute(storage_batch.SCOPES)
-    return summaries, scopes, new_ips, enriched
+    return summaries, scopes, new_ips, enriched, bool(counted)
 
 
 def _scope_totals(runs, scopes, new_ips):
@@ -318,7 +317,8 @@ def _store(runs, conn, partitions_file=None):
 
 def _stored(runs, conn, partitions_file, marks):
     """Store read runs in one transaction and three round trips on conn: the shared lock with the
-    reads under it, every statement of the batch, the scope totals with COMMIT. A batch that
+    reads under it, every statement of the batch, the scope totals and the provider overlap
+    (under the overlap lock) with COMMIT. A batch that
     needs a new day's partitions creates them and begins again (one more round trip; with
     partitions_file, over a connection of that file's login)."""
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
@@ -334,7 +334,7 @@ def _stored(runs, conn, partitions_file, marks):
             marks.mark(conn, "partition")
             stored, existing = _begin(conn, pipeline, runs, marks)
         fresh = storage_batch.existing(runs, stored)
-        summaries, scopes, new_ips, enriched = _store_runs(conn, runs, fresh, existing)
+        summaries, scopes, new_ips, enriched, counted = _store_runs(conn, runs, fresh, existing)
         marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
@@ -347,6 +347,8 @@ def _stored(runs, conn, partitions_file, marks):
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
         marks.mark(conn, "write")
+        if counted:
+            _overlap(conn, marks)
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
     return [
@@ -406,7 +408,7 @@ def ingest(
 
     batch_id links the run to its test_batches row; ip_rows=False (browser) stores no per-IP rows.
     counters=True (pulse, PULSE-COUNTERS-1) keeps the run's IPs only in the lifetime counters
-    (ip_addresses, product_ips) with its enrichment, no ip_observations, pool_ips
+    (ip_addresses, product_ips, provider_overlap) with its enrichment, no ip_observations, pool_ips
     or scope_ips rows; they are counted with the run's first enrichment, in its transaction, and
     only then (storage_batch.existing): a run stored without one is counted by the import that
     adds it (a replay of its upload, daily.pulse_backfill), never twice.
@@ -445,13 +447,19 @@ def _add_addresses(conn, stored, counters):
 
 
 def _network(conn, counters):
-    """The network's counts (under its lock): the IPs new to each pool, the product memberships
-    and the IPs new to each scope; the cursor of (idx, IPs new to its scope). counters (pulse)
-    adds only the product memberships: no pool or scope memberships, so no cursor. The IPs new
-    to each provider (the lifetime provider_overlap) are no longer counted: that statement held
-    the network's lock for tens of seconds on a big import (INGEST-OVERLAP-OFF-1)."""
+    """The network's counts (under its lock): the IPs new to each pool, to each provider (before
+    its product memberships are added) and to each scope; the cursor of (idx, IPs new to its
+    scope). counters (pulse) adds only the product memberships and the provider's new IPs: no
+    pool or scope memberships, so no cursor."""
     if not counters:
         storage_ingest.add_pool_ips(conn)
+    # Only first-ever presence at this provider contributes to lifetime overlap (_overlap).
+    conn.execute(
+        "CREATE TEMP TABLE new_provider_ips ON COMMIT DROP AS "
+        "SELECT DISTINCT n.provider,n.ip_id FROM incoming_observations n "
+        "WHERE NOT EXISTS (SELECT 1 FROM product_ips m JOIN products p USING(product_id) "
+        "WHERE m.ip_id=n.ip_id AND p.provider=n.provider)"
+    )
     conn.execute(
         "INSERT INTO product_ips SELECT product_id,ip_id,min(first_seen),max(last_seen),"
         "sum(count),count(DISTINCT idx) FROM incoming_observations GROUP BY product_id,ip_id "
@@ -462,6 +470,24 @@ def _network(conn, counters):
         "run_count=product_ips.run_count+excluded.run_count"
     )
     return None if counters else storage_ingest.add_scope_ips(conn)
+
+
+def _overlap(conn, marks):
+    """The cross-network step, the last before COMMIT: each IP new to its provider counts once
+    per other provider with it, stored (product_ips, read after the overlap lock, so every
+    import committed before is seen) or in the batch; pairs in codepoint order."""
+    conn.execute(f"SELECT pg_advisory_xact_lock({OVERLAP_LOCK})")
+    marks.mark(conn, "overlap")
+    pair = 'n.provider COLLATE "C",o.provider COLLATE "C"'
+    conn.execute(
+        f"INSERT INTO provider_overlap(provider_a,provider_b,shared_ips) SELECT least({pair}),"
+        f"greatest({pair}),count(DISTINCT n.ip_id) FROM new_provider_ips n JOIN (SELECT "
+        "p.provider,m.ip_id FROM (SELECT DISTINCT ip_id FROM new_provider_ips) x JOIN product_ips "
+        "m USING(ip_id) JOIN products p USING(product_id) UNION ALL SELECT provider,ip_id FROM "
+        "new_provider_ips) o ON o.ip_id=n.ip_id AND o.provider<>n.provider GROUP BY 1,2 "
+        "ORDER BY 1,2 ON CONFLICT(provider_a,provider_b) DO UPDATE SET "
+        "shared_ips=provider_overlap.shared_ips+excluded.shared_ips,updated_at=now()"
+    )
 
 
 def _migration_start(versions, checksum, layer_stale):

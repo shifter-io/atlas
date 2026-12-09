@@ -1,5 +1,5 @@
 """PULSE-COUNTERS-1: storage.ingest(counters=True) keeps a run's exit IPs only in the lifetime
-counters (ip_addresses, product_ips) with its enrichment, no ip_observations,
+counters (ip_addresses, product_ips, provider_overlap) with its enrichment, no ip_observations,
 pool_ips or scope_ips rows; a run is counted with its first enrichment, and only then."""
 
 import gzip
@@ -50,8 +50,10 @@ async def test_counters_keep_a_run_s_ips_only_in_the_lifetime_counters(database,
     assert (first_seen, last_seen) == (seen(first)[0], seen(second)[1])
     other = await measurement(tmp_path / "c", provider="beta")
     enrichment(other)
-    ingest(other, database, counters=True)  # the shared IP: no provider overlap, frozen
-    assert status(database)["provider_overlaps"] == []
+    ingest(other, database, counters=True)  # the provider overlap still counts the shared IP
+    assert status(database)["provider_overlaps"] == [
+        {"provider_a": "beta", "provider_b": "fixture", "shared_ips": 1, "window": "lifetime"}
+    ]
 
 
 async def test_a_run_is_counted_with_its_first_enrichment_and_only_then(database, tmp_path):

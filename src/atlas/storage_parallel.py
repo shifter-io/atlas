@@ -3,9 +3,9 @@
 A group is what one `storage.ingest_many` transaction and then one `compute.estimate_runs`
 transaction store (daily.batches builds them). Each runs on one of N connections, a worker thread
 owning its connection for the whole store (psycopg releases the GIL while it waits on the
-network). Imports hold the ingest lock shared and each network's counts go under that network's
-lock (storage.NETWORK_LOCK); no global lock (the overlap lock is gone, INGEST-OVERLAP-OFF-1):
-N groups of different networks never wait for each other.
+network). Imports hold the ingest lock shared, each network's counts go under that network's lock
+(storage.NETWORK_LOCK) and only the cross-network overlap, their last statement, under the
+overlap lock (storage.OVERLAP_LOCK): N groups of different networks never wait for each other.
 
 INGEST-PROCESSES-1: the N connections are spread over P lanes, P worker processes (`spawn`) of
 about N / P threads each, so the client's row preparation uses P cores (P = 1: N threads in this
