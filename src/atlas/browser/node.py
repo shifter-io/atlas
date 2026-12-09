@@ -239,10 +239,8 @@ class BrowserAgent(NodeAgent):
         await super()._fail(batch_id, STALLED if self.watch.stalled(batch_id) else error)
 
     def heartbeat_report(self) -> spool.Report:
-        """Its dropped bundles and the disk (spool.report), and the Chrome updater's last tick
-        (chrome_auto.tick_report, CHROME-AUTO-UPDATE-2)."""
-        report, sent = self.browser_host.spool.report(self.network.name)
-        return report | tick_report(self.browser_host.state), sent
+        report, sent = self.browser_host.spool.report(self.network.name)  # its dropped bundles
+        return report | tick_report(self.browser_host.state), sent  # its Chrome updater's tick
 
     async def register(self) -> int:
         node_id = await super().register()
