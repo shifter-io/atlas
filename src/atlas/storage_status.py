@@ -1,8 +1,8 @@
 """storage.status: row counts and cached scope, pool and overlap totals.
 
 The provider overlap is frozen (INGEST-OVERLAP-OFF-1): imports stopped counting it, so each row
-says since when, the table's last update (the last import that counted it). Nothing else writes
-the table, or that date would move.
+says since when, the table's last update (the last import that added a shared IP: at or a
+little before the switch). Nothing else writes the table, or that date would move.
 """
 
 from __future__ import annotations
