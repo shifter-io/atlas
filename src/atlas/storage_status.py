@@ -1,10 +1,17 @@
-"""storage.status: row counts and cached scope, pool and overlap totals."""
+"""storage.status: row counts and cached scope, pool and overlap totals.
+
+The provider overlap is frozen (INGEST-OVERLAP-OFF-1): imports stopped counting it, so each row
+says since when, the table's last update (the last import that counted it). Nothing else writes
+the table, or that date would move.
+"""
 
 from __future__ import annotations
 
 from psycopg import sql
 
 from .storage_read import connect
+
+FROZEN = "lifetime, frozen since {} (INGEST-OVERLAP-OFF-1)"
 
 
 def status(credentials_file):
@@ -49,9 +56,10 @@ def status(credentials_file):
                 )
             ],
             "provider_overlaps": [
-                {"provider_a": a, "provider_b": b, "shared_ips": count, "window": "lifetime"}
-                for a, b, count in conn.execute(
-                    "SELECT provider_a,provider_b,shared_ips FROM provider_overlap "
+                {"provider_a": a, "provider_b": b, "shared_ips": n, "window": FROZEN.format(at)}
+                for a, b, n, at in conn.execute(
+                    "SELECT provider_a,provider_b,shared_ips,to_char(max(updated_at) OVER () "
+                    "AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI\"Z\"') FROM provider_overlap "
                     "ORDER BY provider_a,provider_b"
                 )
             ],

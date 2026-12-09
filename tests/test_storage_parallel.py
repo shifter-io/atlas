@@ -19,7 +19,7 @@ import pytest
 from estimates_cases import formula
 from ingest_cases import daily_test, dump, pulse, run_id
 
-from atlas import sizing, storage, storage_parallel, timing
+from atlas import sizing, storage, storage_locks, storage_parallel, timing
 from atlas.estimates import compute
 from atlas.storage import IngestBatchError, connect, seed
 from atlas.storage_parallel import Group
@@ -82,7 +82,7 @@ def test_groups_store_the_same_rows_over_1_4_and_20_connections(
             ips = conn.execute("SELECT count(*),count(DISTINCT ip) FROM ip_addresses").fetchone()
         assert ips[0] == ips[1] > 0  # no IP twice
     assert stored[4] == stored[1] and stored[20] == stored[1]
-    assert len(stored[1]["provider_overlap"]) == 3 and len(stored[1]["product_ips"]) > 2000
+    assert not stored[1]["provider_overlap"] and len(stored[1]["product_ips"]) > 2000  # frozen
     serial = databases(template=database_template)
     for directory in [d for group in groups for d in group.directories]:
         storage.ingest(directory, serial)
@@ -265,7 +265,7 @@ WAITING = (  # in this database only: other tests import at the same time
 
 def test_groups_of_two_networks_count_at_the_same_time(database, tmp_path):
     """While a group of net-a waits for its network's lock (taken elsewhere), a group of net-b
-    goes through its own network step and the overlap step, and commits."""
+    goes through its own network step and commits."""
     a, b = (  # pulses 0 and 5 share no IP: b never waits on a's rows
         Group([pulse(tmp_path / name, n, provider=name)], networks=frozenset({name}))
         for n, name in ((0, "net-a"), (5, "net-b"))
@@ -322,7 +322,7 @@ def test_the_import_locks_are_no_other_lock():
 
     assert storage.INGEST_LOCK == purge.INGEST_LOCK
     others = {detect.LOCK, rollups.LOCK, batches.PLAN_LOCK, storage.INGEST_LOCK}
-    assert storage.OVERLAP_LOCK not in others and len(others) == 4
+    assert storage_locks.OVERLAP_LOCK not in others and len(others) == 4  # retired, not reused
     assert storage.NETWORK_LOCK != storage.RUN_LOCK  # the two-integer keys
 
 
@@ -349,7 +349,7 @@ def test_groups_store_the_same_rows_over_1_2_and_4_processes(
         with connect(database) as conn:
             stored[processes] = dump(conn)
     assert stored[2] == stored[1] and stored[4] == stored[1]
-    assert len(stored[1]["provider_overlap"]) == 3 and len(stored[1]["product_ips"]) > 2000
+    assert not stored[1]["provider_overlap"] and len(stored[1]["product_ips"]) > 2000  # frozen
 
 
 def test_a_group_failing_in_a_worker_process_fails_alone_named(database, tmp_path, capsys):

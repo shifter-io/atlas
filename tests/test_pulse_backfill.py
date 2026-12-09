@@ -117,7 +117,7 @@ async def test_the_backfill_stores_what_the_import_now_stores(
     }
     after = tables(database)
     assert after == tables(reference)
-    assert after["overlap"] == [("alpha", "beta", 1)] and len(after["ip_observations"]) == 1
+    assert after["overlap"] == [] and len(after["ip_observations"]) == 1  # frozen, not counted
     assert [row[4:] for row in after["product_ips"]] == [(6, 2), (3, 1)]  # census + pulse, beta
     release = hashlib.sha256(mmdb.read_bytes()).hexdigest()
     assert after["releases"] == [(release,)]  # the manager's, not the droplet's
