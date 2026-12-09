@@ -290,6 +290,11 @@ about 1.5 GB**.
     the next up step. The script reads `server_version_num` and takes the parent path on 18 or
     newer.
   - The v24 code never relies on that key.
+  - The down step's header says that partitions created after a rollback carry no key until the
+    next up step. That affects integrity only: no reader depends on it.
+- **Going up again after a rollback.** The v25 up step also drops any leaf-level
+  `ip_observations → ip_addresses` keys an earlier down step left, so it is clean and
+  idempotent. IP-RETENTION-2 tests up → down → up on a scratch database.
 - **After a down step.** v24 code writing into the empty tables would count every IP as new
   again, so the frozen counters would jump. The down step's notes say so.
 - **Grants.** `scripts/db/ingest-role.sql` and `dbserver/ingest.py` lose the two tables.
