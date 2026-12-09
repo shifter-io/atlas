@@ -102,7 +102,8 @@ def done_run(database, node, target, started):
         "INSERT INTO test_batches(kind,country_code,region_id,target_id,scheduled_for,start_at,"
         "status) SELECT 'browser','DE',region_id,%s,%s,%s,'done' FROM nodes WHERE node_id=%s "
         "RETURNING batch_id",
-        (target, started, started, node["node_id"]),
+        # A batch is one slot per target: each node's run gets its own slot here.
+        (target, started + timedelta(seconds=node["node_id"]), started, node["node_id"]),
     )[0]
     query(
         database,
