@@ -333,9 +333,9 @@ def test_only_migrate_only_runs_db_migrate():
     """A full run never migrates: db-migrate is called once, in migrate_db, which only
     migrate_main calls."""
     text = setup.SCRIPT.read_text()
-    assert text.count("bin/atlas\" db-migrate") == 1
+    assert text.count('bin/atlas" db-migrate') == 1
     body = setup.block(text, "migrate_db()")
-    assert "bin/atlas\" db-migrate" in body
+    assert 'bin/atlas" db-migrate' in body
     callers = [line for line in text.splitlines() if line.strip() == "migrate_db"]
     assert callers == ["\tmigrate_db"]
     assert "\tmigrate_db\n" in setup.block(text, "migrate_main()")
