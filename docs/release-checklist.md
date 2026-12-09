@@ -69,6 +69,11 @@ change: it is the one list of the URLs to check.
 2. Open the website's start page and one network page in a browser.
 3. If anything fails, roll back to the previous release at once, then investigate. Do not try a
    fix forward on production first.
+   A release whose `atlas db-migrate` raised the schema version can only be rolled back after
+   its down step (a migration is forward-only; an older release refuses the newer schema). Schema
+   v24 has one, `scripts/db/down-v24-to-v23.sql`: stop the orchestrator, check that no calculate
+   scope is running, run its dry run and then `-v apply=1`, install the v23 release, start
+   (docs/campaign.html, "Rolling back over a schema migration").
 4. Post the check's summary line and table with the deploy report.
 5. Read the deploy's output for `NOTICE: ... differs from this release's unit` (UNIT-DRIFT-1). A
    deploy never installs the orchestrator's unit: the notice lists the lines where the installed
