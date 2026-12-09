@@ -195,3 +195,23 @@ def test_the_atlas_score_of_proxy_cheap_is_ready():
     for n in networks[1:3]:
         inputs = n["windows"]["7d"]["scores"]["balanced"]["components"]["value"]["inputs"]
         assert inputs["filled_targets"] == []
+
+
+def test_a_filled_cost_is_the_lower_bounds_worst_only_where_no_member_has_its_own():
+    """A network without a success on amazon_pdp is costed there at the kind's highest cost: a
+    network's own, never a filled one, unless no network has its own."""
+    failed = targets(WEEK, CARDS)
+    failed["amazon_pdp"]["metrics"] |= {"successes": 0}
+    others = [t for t in CARDS if t != "amazon_pdp"]
+
+    def members(*weeks):
+        return [network(targets(DAY, CARDS), w, targets(MONTH, CARDS))["7d"] for w in weeks]
+
+    # $4 on every own target; the filled amazon_pdp is $8 (4 tries per success).
+    low, filled, full = by_rank_all(members(failed, targets(WEEK, others), targets(WEEK, CARDS)), 3)
+    assert filled["inputs"]["cost_per_1k_all_targets"] == pytest.approx((7 * 4 + 8) / 8)
+    assert low["inputs"]["cost_is_lower_bound"] is True
+    assert low["inputs"]["cost_per_1k_all_targets"] == pytest.approx(4)  # full's own $4
+    low, filled = by_rank_all(members(failed, targets(WEEK, others)), 2)
+    assert low["inputs"]["cost_per_1k_all_targets"] == pytest.approx((7 * 4 + 8) / 8)
+    assert full["inputs"]["cost_per_1k_all_targets"] == pytest.approx(4)

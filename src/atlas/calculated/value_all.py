@@ -41,8 +41,8 @@ from the network's shortest longer range that has a cost for it (VALUE-FILL-1, f
 window's HTTP targets 7d then 30d, its browser targets 30d, the 7d window 30d), so the bill stays
 over all the card targets, comparable with every other member's; the component lists them in
 "filled_targets" ([{target, range}]). It is priced at its window's price and standard page, and
-the standard pages count a filled target's bytes only where no member measured it, so no other
-member's bill moves. A target without successes is the network's own result and is not filled;
+the standard pages and the lower bound's highest costs count a filled target only where no member
+has its own, so no other member's bill moves. A target without successes is the network's own result and is not filled;
 one with a cost in no range stays missing.
 """
 
@@ -206,7 +206,7 @@ def by_rank_all(raw, peers):
     leader() count kept in the inputs. The value is proportional() to the median bill."""
     pages = _pages(raw)
     found = [_figures(c, pages) for c in raw]
-    worst = _worst([f["costs"] for f in found])
+    worst = _worst(found)
     for c, f in zip(raw, found, strict=True):
         if c["value"] is not None:  # no lower bound without a price
             _lower_bound(f, worst)
@@ -244,14 +244,16 @@ def by_rank_all(raw, peers):
 def _pages(raw):
     """The standard pages of the members' raw value components: from their own figures, a
     filled one (fill()) counting only for a target no member measured in the window."""
-    own, filled = [], []
-    for c in raw:
-        inputs = c.get("inputs") or {}
-        names = {f["target"] for f in inputs.get("filled_targets") or []}
-        figures = inputs.get("all_targets") or {}
-        own.append({t: x for t, x in figures.items() if t not in names})
-        filled.append({t: x for t, x in figures.items() if t in names})
-    return standard_pages(filled) | standard_pages(own)
+    inputs = [c.get("inputs") or {} for c in raw]
+    split = [_split(i.get("all_targets") or {}, i.get("filled_targets")) for i in inputs]
+    return standard_pages([f for _, f in split]) | standard_pages([o for o, _ in split])
+
+
+def _split(figures, filled):
+    """(own, filled): a member's per-target figures without and with its filled targets."""
+    names = {x["target"] for x in filled or []}
+    own = {t: x for t, x in figures.items() if t not in names}
+    return own, {t: x for t, x in figures.items() if t in names}
 
 
 def _figures(c, pages):
@@ -275,7 +277,14 @@ def _figures(c, pages):
     }
 
 
-def _worst(all_costs):
+def _worst(found):
+    """The highest cost per target among the members (_figures()) that have one of their own, a
+    filled one counting only for a target no member has its own cost on."""
+    split = [_split(f["costs"], f["filled"]) for f in found]
+    return _highest([f for _, f in split]) | _highest([o for o, _ in split])
+
+
+def _highest(all_costs):
     """The highest cost per target among the members that have one."""
     worst = {}
     for costs in all_costs:
