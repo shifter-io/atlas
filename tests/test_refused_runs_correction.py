@@ -2,7 +2,8 @@
 as the operator runs it.
 
 The fixture: network alpha's pulses in [from, until): three mostly refused at login (proxy_auth
-30 of 40 requests), one partly refused (5 of 40) and one clean; a refused pulse before the span;
+30 of 40 requests), one partly refused (5 of 40) and one clean, and a mostly refused load run;
+a refused pulse before the span;
 a success_drop event of the partly refused run, an outage the first refused run opened with the
 'recovered' event of the clean run that ended it, and a pulse_finished event of the clean run.
 The removed runs' observations are on IPs no other run saw. An incremental build before the
@@ -13,7 +14,8 @@ and an apply with another run count than the dry run's; its dry run changes noth
 leaves the clean run and the run before the span untouched, the others failed with no test_runs
 row or child, the events and the outage gone (and off the tape's counts), the four hours in
 not_measured_hours and their rollup marks gone. The fleet IP memos still hold the removed runs'
-IPs and nothing else extra, and once emptied the incremental build equals the full one exactly;
+IPs and differ from a fold from scratch by exactly those; once emptied, the incremental build
+equals the full one exactly;
 with ip_refresh=1 it does at once, and the printed undo brings every row back.
 """
 
@@ -27,7 +29,7 @@ from pathlib import Path
 
 import pytest
 from calculated_cases import lenient_policy
-from test_calculated_hourly_reads import HOUR, PRODUCT_IPS, History, floor_hour
+from test_calculated_hourly_reads import BUCKET, HOUR, PRODUCT_IPS, History, floor_hour
 from test_calculated_incremental import assert_equal
 
 from atlas.calculated import fleet_verdicts
@@ -41,7 +43,7 @@ pytest_plugins = ["test_storage"]
 SCRIPT = Path(__file__).parents[1] / "scripts/db/refused-runs-correction.sql"
 REASON = "proxy-cheap traffic usage exhausted"
 CHILDREN = ("ip_observations", "run_buckets", "run_geo_buckets", "run_enrichments")
-CHILDREN += ("estimated_hours",)
+CHILDREN += ("estimated_hours", "calculation_roles")
 MARKS = ("calculated_geo_rollups", "calculated_pulse_rollups")
 EVENT = (
     "INSERT INTO test_events(at,kind,batch_id,product_id,country_code,target_id,signal,"
@@ -125,9 +127,10 @@ async def fixture(database, tmp_path):
     runs["refused"] = [await h.scheduled("pulse", "alpha", k * HOUR) for k in (5, 4, 3)]
     runs["partly"] = await h.scheduled("pulse", "alpha", 2 * HOUR)
     runs["clean"] = await h.scheduled("pulse", "alpha", HOUR)
-    removed = [*runs["refused"], runs["partly"]]
+    runs["load"] = await h.scheduled("load", "alpha", 4 * HOUR)
+    removed = [*runs["refused"], runs["partly"], runs["load"]]
     with connect(database) as conn:
-        for key in (runs["before"], *runs["refused"]):
+        for key in (runs["before"], *runs["refused"], runs["load"]):
             refuse(conn, key, 30)
         refuse(conn, runs["partly"], 5)
         ips = exclusive(conn, removed)
@@ -172,7 +175,8 @@ def state(conn):
         found[table] = found[table].fetchall()
     found["events"] = conn.execute("SELECT event_id FROM test_events ORDER BY 1").fetchall()
     found["outages"] = conn.execute("SELECT * FROM outages ORDER BY 1").fetchall()
-    found["hours"] = conn.execute("SELECT product_id,hour FROM not_measured_hours").fetchall()
+    found["hours"] = conn.execute("SELECT product_id,hour FROM not_measured_hours ORDER BY 1,2")
+    found["hours"] = found["hours"].fetchall()
     found["buckets"] = conn.execute(BUCKETS.format("test_event_buckets")).fetchall()
     for table in MARKS:
         found[table] = conn.execute(f"SELECT hour FROM {table} ORDER BY 1").fetchall()
@@ -189,13 +193,14 @@ def memos(database):
 
 def assert_refusals(database, fx, before):
     """A held calculation lock, an open outage and a wrong run count each change nothing."""
-    with connect(database) as holder:
-        holder.autocommit = True
-        holder.execute("SELECT pg_advisory_lock(817452908)")
-        done = correction(database, fx)
-        holder.execute("SELECT pg_advisory_unlock(817452908)")
-    assert done.returncode == 3 and "nothing was changed" in done.stderr, done.stderr
-    assert "817452908" in done.stderr and "817452902" in done.stderr
+    for key in (817452908, 817452902):  # run_lock.KEY, rollups.LOCK
+        with connect(database) as holder:
+            holder.autocommit = True
+            holder.execute("SELECT pg_advisory_lock(%s)", (key,))
+            done = correction(database, fx)
+            holder.execute("SELECT pg_advisory_unlock(%s)", (key,))
+        assert done.returncode == 3 and "nothing was changed" in done.stderr, done.stderr
+        assert "817452908" in done.stderr and "817452902" in done.stderr
     reopen = "UPDATE outages SET ended_at=%s WHERE outage_id=%s"
     outage = fx["events"]["outage"]
     with connect(database) as conn:
@@ -226,7 +231,7 @@ def assert_applied(conn, fx, before):
     for key in (runs["before"], runs["clean"]):
         assert linked[key][2] == "done", key
     failed = [r for r in after["batch_runs"] if r[2] == "failed"]
-    assert len(failed) == 4 and all(r[3] is None for r in failed)
+    assert len(failed) == 5 and all(r[3] is None for r in failed)
     assert {r[4] for r in failed} == {f"account refused: {REASON}"}
     events = {k for (k,) in after["events"]}
     assert events == {fx["events"]["finished"]}
@@ -258,29 +263,32 @@ async def test_a_correction_removes_the_refused_runs_and_their_hours_are_counted
     dry = correction(database, fx)
     assert dry.returncode == 0, dry.stderr
     assert re.search(r"pulse\s*\|\s*3\s*\|\s*1\s*\|\s*\d+\s*\|\s*1\s*$", dry.stdout, re.M)
-    assert "runs to remove: 4" in dry.stdout and "dry run: rolled back" in dry.stdout
+    assert re.search(r"load\s*\|\s*1\s*\|\s*0\s*\|\s*0\s*\|\s*0\s*$", dry.stdout, re.M)
+    assert "runs to remove: 5" in dry.stdout and "dry run: rolled back" in dry.stdout
     with connect(database) as conn:
         assert state(conn) == before
     backup = tmp_path / "backup.csv"
-    done = correction(database, fx, apply=1, expect=4, csv=backup)
+    done = correction(database, fx, apply=1, expect=5, csv=backup)
     assert done.returncode == 0, done.stderr
     assert "applied: backup schema refused_fix_" in done.stdout
     assert re.search(rf"\|\s*{len(fx['ips'])}\s*\|\s*f\s*$", done.stdout, re.M), done.stdout
     with backup.open() as stream:
         saved = [row[0] for row in csv.reader(stream)]
-    assert saved.count("test_runs") == 4 and saved.count("test_events") == 2
+    assert saved.count("test_runs") == 5 and saved.count("test_events") == 2
     with connect(database) as conn:
         assert_applied(conn, fx, before)
     calculate(database, fx["policy"], as_of=fx["end"], mode="incremental")
     stale = memos(database)
-    with connect(database) as conn:
+    assert fx["ips"] <= {ip for ip, _ in stale[0]}
+    with connect(database) as conn:  # what ip_refresh=1 does: the next build folds from scratch
         for statement in fleet_verdicts.EMPTY:
             conn.execute(statement)
-    calculate(database, fx["policy"], as_of=fx["end"], mode="incremental")
+    later = fx["end"] + BUCKET  # a new build: the same inputs at the same cutoff reuse the last
+    calculate(database, fx["policy"], as_of=later, mode="incremental")
     fresh = memos(database)
     assert {ip for ip, _ in stale[0] - fresh[0]} == fx["ips"] and fresh[0] <= stale[0]
     assert {ip for ip, *_ in stale[1] ^ fresh[1]} <= fx["ips"]
-    assert_equal(database, fx["policy"], fx["end"])
+    assert_equal(database, fx["policy"], later)
 
 
 @pytest.mark.asyncio
@@ -292,7 +300,7 @@ async def test_with_the_ip_refresh_the_next_build_equals_the_full_one_and_the_un
     fx = await fixture(database, tmp_path)
     with connect(database) as conn:
         before = state(conn)
-    done = correction(database, fx, apply=1, expect=4, ip_refresh=1)
+    done = correction(database, fx, apply=1, expect=5, ip_refresh=1)
     assert done.returncode == 0, done.stderr
     with connect(database) as conn:
         assert_applied(conn, fx, before)
@@ -305,4 +313,4 @@ async def test_with_the_ip_refresh_the_next_build_equals_the_full_one_and_the_un
         after = state(conn)
     for key in ("runs", "batch_runs", *CHILDREN, "events", "outages", "hours", "buckets"):
         assert after[key] == before[key], key
-    assert_equal(database, fx["policy"], fx["end"])
+    assert_equal(database, fx["policy"], fx["end"] + BUCKET)  # a new build, not the first one

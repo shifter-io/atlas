@@ -10,32 +10,37 @@
 --      -v browser=1: a browser run's proxy_auth can be Chrome's fault, a person judges it first)
 --      started in [from, until) with any refused request, and prints per kind how many were
 --      mostly refused, partly refused (with their successes) and clean;
---   3. backs up every row it changes or deletes into the schema refused_fix_<UTC time>_<reason>
+--   3. backs up every row it changes or deletes into the schema
+--      refused_fix_<product>_<UTC time>_<reason>
 --      (and, with -v csv=<file>, one CSV of (table, JSON row) lines of that schema);
 --   4. sets those batch_runs failed by our side (error 'account refused: <reason>', run_key
 --      NULL) and deletes their test_runs rows and every child of test_runs (found from the
 --      foreign keys, so a child added later is not missed);
 --   5. deletes the outages those runs opened that started in [from, until), with the
---      'recovered' event that ended each, and every tape event of those runs (their batch and
+--      'recovered' event that ended each (the data ended it), and every tape event of those runs
+--      (their batch and
 --      network), each listed first, and takes the events off test_event_buckets; it refuses
 --      while such an outage is still open (a person judges it);
 --   6. records every UTC hour a removed run touched in not_measured_hours (FREEZE-FAULT-1);
 --   7. deletes the rollup marks (calculated_geo_rollups, calculated_pulse_rollups) of those hours
 --      and of every hour that held one of their buckets, so the next build counts them again
 --      from the corrected rows (calculated/rollups.py);
---   8. commits only with -v apply=1 and -v expect=<the run count of the dry run>, and only when
---      the backups equal what was deleted.
+--   8. commits only with -v apply=1 and -v expect=<the run count of the dry run> (not 0), and
+--      only when the backups equal what was deleted and no tape count went negative.
 -- The fleet IP memos and the IP state only ever add (calculated/fleet_verdicts.py): the IPs the
 -- removed runs observed stay counted there until they leave the 31-day window or a recount.
 -- The script prints how many (removed_observed_ips). -v ip_refresh=1 empties those five tables
--- (fleet_verdicts.EMPTY, backed up), so the next build folds its whole window again: one slow
+-- (fleet_verdicts.EMPTY, backed up; the undo empties them again rather than restore them, which
+-- is right whatever ran since), so the next build folds its whole window again: one slow
 -- build. Use it only when the correction removes many real successful observations (an
 -- echo-host case like 27 Nov's), right after a build finished, never in HH:50-HH:15 and never
 -- near the first build of the UTC day.
 --   Dry run (the default): everything is done, printed and rolled back.
 --     psql "<connection>" -X -v product=<product_id> -v from='<UTC time>' -v until='<UTC time>' \
---       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] -f scripts/db/refused-runs-correction.sql
+--       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] \
+--       -f scripts/db/refused-runs-correction.sql
 --   Apply: the same with -v apply=1 -v expect=<runs to remove, as the dry run printed>.
+-- Times without an offset are UTC (the session's time zone is set to UTC).
 -- Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema).
 \set ON_ERROR_STOP on
 \if :{?apply}
@@ -58,6 +63,7 @@ DO $$BEGIN RAISE EXCEPTION 'apply without expect'; END$$;
 \endif
 \endif
 BEGIN;
+SET LOCAL TIME ZONE 'UTC';
 DO $$BEGIN
  IF NOT (pg_try_advisory_xact_lock(817452908) AND pg_try_advisory_xact_lock(817452902)) THEN
   RAISE EXCEPTION 'a calculation holds its lock (advisory lock 817452908, run_lock.KEY, or '
@@ -71,7 +77,8 @@ DO $$BEGIN
   RAISE EXCEPTION 'from must be before until and reason not empty: nothing was changed';
  END IF;
 END$$;
-SELECT 'refused_fix_' || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MI') || '_'
+SELECT 'refused_fix_' || (:'product')::integer || '_'
+ || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MI') || '_'
  || left(trim(BOTH '_' FROM regexp_replace(lower(:'reason'), '[^a-z0-9]+', '_', 'g')), 30)
  AS backup \gset
 SELECT set_config('refused_fix.backup', :'backup', true) IS NULL AS unset \gset
@@ -149,7 +156,8 @@ END$$;
 CREATE TABLE :"backup".test_events AS
 SELECT e.* FROM test_events e WHERE e.product_id = :'product'::integer
  AND (e.batch_id IN (SELECT batch_id FROM fix_runs) OR e.kind = 'recovered' AND EXISTS (
-  SELECT FROM :"backup".outages o WHERE o.country_code = e.country_code AND o.ended_at = e.at));
+  SELECT FROM :"backup".outages o WHERE o.country_code = e.country_code AND o.ended_at = e.at
+   AND o.end_reason IS NULL));
 SELECT event_id, at, kind, batch_id, country_code, target_id, severity
 FROM :"backup".test_events ORDER BY at, event_id;
 WITH removed AS (
@@ -200,8 +208,8 @@ SELECT (SELECT count(*) FROM :"backup".test_events) AS events_removed,
  (SELECT count(DISTINCT ip_id) FROM :"backup".ip_observations) AS removed_observed_ips,
  :'ip_refresh' = '1' AS ip_state_emptied;
 -- The undo, from the backup schema: the rows back, the memos of the changed hours counted again.
-\t on
-\a
+\pset tuples_only on
+\pset format unaligned
 SELECT line FROM (SELECT 0 AS n, 'BEGIN;' AS line UNION ALL
  SELECT 1, format('INSERT INTO test_runs OVERRIDING SYSTEM VALUE SELECT * FROM %I.test_runs;',
   :'backup') UNION ALL
@@ -231,26 +239,28 @@ SELECT format('COPY (SELECT %L, to_jsonb(t)::text FROM %I.%I t) TO STDOUT WITH (
  tablename, schemaname, tablename) FROM pg_tables WHERE schemaname = :'backup' ORDER BY 1 \gexec
 \o
 \endif
-\t off
-\a
+\pset tuples_only off
+\pset format aligned
 -- 8: each table's backup equals what was deleted, and the set is the one the dry run showed.
 SELECT (SELECT count(*) FROM :"backup".batch_runs) = :runs
  AND (SELECT count(*) FROM :"backup".test_runs) = :runs
  AND NOT EXISTS (SELECT FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs))
  AND NOT EXISTS (SELECT FROM test_events e JOIN :"backup".test_events k USING(event_id, at))
- AND NOT EXISTS (SELECT FROM outages o JOIN :"backup".outages k USING(outage_id)) AS exact \gset
+ AND NOT EXISTS (SELECT FROM outages o JOIN :"backup".outages k USING(outage_id))
+ AND NOT EXISTS (SELECT FROM test_event_buckets WHERE product_id = :'product'::integer
+  AND (events < 0 OR good < 0 OR bad < 0)) AS exact \gset
 \if :exact
 \else
 \echo 'the backups and the deletions differ: nothing was changed'
 DO $$BEGIN RAISE EXCEPTION 'backups and deletions differ'; END$$;
 \endif
 \if :apply
-SELECT :'expect'::bigint = :runs AS expected \gset
+SELECT :'expect'::bigint = :runs AND :runs > 0 AS expected \gset
 \if :expected
 COMMIT;
 \echo applied: backup schema :backup
 \else
-\echo expect= :expect but the set holds :runs runs: nothing was changed
+\echo expect= :expect but the set holds :runs runs, or none: nothing was changed
 DO $$BEGIN RAISE EXCEPTION 'expect differs from the set'; END$$;
 \endif
 \else
