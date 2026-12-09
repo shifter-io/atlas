@@ -64,7 +64,7 @@ async def test_a_droplet_moved_to_atlas_once_active_is_assigned_again_and_verifi
     lines = [(a["path"], a["id"], a["post"], a["verified"]) for a in audit(root, "assign")]
     assert lines == [("create", rid, 200, True), ("recheck", rid, 200, True)]
     assert audit(root, "assign")[-1]["droplet_status"] == "active"
-    assert "pulse assign recheck %s: POST 200, verified True, droplet active" % rid in caplog.text
+    assert f"pulse assign recheck {rid}: POST 200, verified True, droplet active" in caplog.text
     assert f"pulse droplet {rid} {NODE} not in Dev Resources once active: assigned" in caplog.text
     assert clock.t - 1000 >= scope.RECHECK_SECONDS  # read again after 10 s before repairing
     assert not fake.deleted
