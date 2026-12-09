@@ -90,3 +90,17 @@ def test_private_data_fails(text: str) -> None:
 @pytest.mark.parametrize("text", CLEAN)
 def test_documentation_and_noreply_pass(text: str) -> None:
     assert not _flagged(f'value = "{text}"')
+
+
+CONFIGS = WORKFLOW.parents[2] / "configs"
+
+
+@pytest.mark.parametrize(
+    "template", sorted(p for p in CONFIGS.rglob("*") if p.is_file()), ids=lambda p: p.name
+)
+def test_config_templates_pass_the_privacy_step(template: Path) -> None:
+    """#1555: a template's every line passes the step as if newly added (placeholders such as
+    __HOME__, never a home path), so a PR that adds or copies one keeps main green."""
+    match, allow = _patterns()
+    added = "".join(f"+{line}\n" for line in template.read_text().splitlines())
+    assert not _grep("-vE", allow, _grep("-nE", match, added)).strip()
