@@ -268,10 +268,13 @@ async def heartbeat(request: web.Request) -> web.Response:
     if isinstance(body.get("version"), str):
         values["version"] = body["version"][:64]
     dropped = node_reports.outbox_dropped(body)  # a browser host's dropped bundles, MINI-DISK-1
+    tick = node_reports.chrome_update_tick(body)  # its Chrome updater's, CHROME-AUTO-UPDATE-2
     async with request.app[DB_KEY].transaction() as conn:
         await nodework.online(conn, node["node_id"], values)
         if dropped is not None:
             await node_reports.alert_dropped(conn, node, dropped)
+        if tick is not None:
+            await node_reports.updater_tick(conn, node, tick)
     return web.json_response({"ok": True})
 
 

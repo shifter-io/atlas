@@ -159,6 +159,41 @@ async def test_a_heartbeat_reporting_dropped_bundles_opens_one_alert_per_node(da
     assert "(2.5 MB, slots 2026-12-01T10:00:00+00:00 to 2026-12-01T12:00:00+00:00)" in message
 
 
+async def test_a_chrome_updater_without_a_tick_for_a_day_opens_a_digest_alert(database, db, client):
+    """CHROME-AUTO-UPDATE-2: the browser node carries its Chrome updater's last tick; one more
+    than 24 h old while the host heartbeats opens browser_chrome_updater_stale (info, one per
+    host, written once per stale tick, not per heartbeat), and the next fresh tick closes it. No
+    field, or a malformed one, changes nothing and never fails the heartbeat."""
+    prepare(database)
+    a = issue_token(database, provider="alpha", product="res", region="fra1")
+    now = datetime.now(UTC)
+
+    async def beat(tick):
+        body = {} if tick is None else {"chrome_update_tick": tick}
+        response = await client.post("/v1/heartbeat", json=body, headers=bearer(a["token"]))
+        assert response.status == 200
+
+    for tick in (None, "yesterday", 5, (now - timedelta(days=2)).replace(tzinfo=None).isoformat()):
+        await beat(tick)
+    await beat((now - timedelta(hours=23)).isoformat())
+    assert query(database, "SELECT count(*) FROM alerts") == [(0,)]
+    stale = (now - timedelta(hours=25)).isoformat()
+    for _ in range(3):
+        await beat(stale)
+    rows = "SELECT kind,severity,dedupe_key,message,data,occurrences,acknowledged_at FROM alerts"
+    ((kind, severity, key, message, data, occurrences, acked),) = query(database, rows)
+    host = f"node {a['node_id']}"
+    assert (kind, severity, key) == ("browser_chrome_updater_stale", "info", f"{kind}:{host}")
+    assert (occurrences, acked) == (1, None)
+    assert data == {"host": host, "last_tick": stale, "node_id": a["node_id"]}
+    assert message.startswith(f"{host}: the Chrome updater has not ticked for 25 h")
+    assert "launchctl kickstart -k system/io.atlas.chrome-update" in message
+    await beat(now.isoformat())  # the next tick closes it
+    assert query(database, "SELECT acknowledged_at IS NOT NULL FROM alerts") == [(True,)]
+    await beat(stale)  # stale again: reopened
+    assert query(database, "SELECT occurrences,acknowledged_at FROM alerts") == [(2, None)]
+
+
 def test_only_a_well_formed_drop_report_is_read():
     from atlas.orchestrator.node_reports import outbox_dropped
 

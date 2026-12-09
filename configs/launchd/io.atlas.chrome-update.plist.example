@@ -3,7 +3,10 @@
 <!--
   The browser mini's automatic Chrome update (browser/chrome_auto.py, CHROME-AUTO-UPDATE-1;
   docs/browser.html, Keeping Chrome current): one tick every 15 minutes, as the browser node's own
-  user (a LaunchAgent in its gui domain, never root). Copy it to
+  user (a LaunchAgent in its gui domain, never root). Only an alternative for a host with a
+  guaranteed GUI login session: a LaunchAgent exists only while that user is logged in, so after a
+  reboot without a login it would not run. The default is the system LaunchDaemon,
+  io.atlas.chrome-update.daemon.plist.example (CHROME-AUTO-UPDATE-2). Copy it to
   ~/Library/LaunchAgents/io.atlas.chrome-update.plist of that user, replace every __PLACEHOLDER__
   with the values of io.atlas.browser-node.plist and load it with
   `launchctl bootstrap gui/$(id -u) <plist>`. Placeholders only: no user, host or path belongs in
