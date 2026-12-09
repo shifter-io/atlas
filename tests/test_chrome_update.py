@@ -322,15 +322,15 @@ def test_a_restore_whose_first_rename_fails_keeps_the_previous_chrome(mini):
     assert mini.leftovers() == []
 
 
-def test_a_restore_leaves_an_unrelated_staged_copy_alone(mini):
+def test_a_restore_never_makes_a_leftover_staged_copy_the_previous_one(mini):
     """Only the previous app the restore staged itself is put back; a leftover staged copy of
-    an interrupted update never becomes the previous Chrome."""
+    an interrupted update never becomes the previous Chrome: it is removed, as before."""
     mini.install("158.0.8127.37")
     stage = mini.apps / ".atlas-chrome-new.app" / "Contents"
     stage.mkdir(parents=True)
     (stage / "Info.plist").write_text("159.0.1.1")
     assert mini.run("--restore").returncode == 1
-    assert not mini.previous.exists()
+    assert not mini.previous.exists() and not stage.parent.exists()
 
 
 @pytest.mark.parametrize(("expect", "code"), [("158.0.8127.37", 0), ("158.0.8127.40", 4)])

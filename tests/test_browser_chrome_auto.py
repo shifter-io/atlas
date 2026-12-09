@@ -105,6 +105,7 @@ class Mini:
         self.state = tmp_path / "state"
         self.installed, self.previous, self.offered = OLD, None, MAJOR
         self.codes: list[int] = []
+        self.run_swaps_on_error = False  # exit 1 after the swap (a version read that differs)
         self.calls: list[list[str]] = []
         self.checks: list[str] = []
         self.problems: dict[str, str] = {}
@@ -121,9 +122,10 @@ class Mini:
         """chrome-update.sh: the next queued exit code, else a swap (or a restore)."""
         self.calls.append(argv[3:])
         code = self.codes.pop(0) if self.codes else 0
-        if code == 0 and "--restore" in argv:
+        swaps = code == 0 or (code == 1 and self.run_swaps_on_error)
+        if swaps and "--restore" in argv:
             self.installed, self.previous = self.previous, self.installed
-        elif code == 0:
+        elif swaps:
             self.previous, self.installed = self.installed, self.offered
         return code, f"exit {code}"
 
@@ -182,7 +184,9 @@ async def test_no_quiet_moment_or_another_offer_changes_nothing_and_is_not_repor
     assert "no quiet moment" in await mini.tick()
     assert "does not offer" in await mini.tick()
     assert mini.installed == OLD and mini.manager.reports == [] and mini.checks == []
-    assert not (mini.state / "chrome-update" / "state.json").exists()  # a major: no hold
+    assert mini.saved()["hold"] == {"version": MAJOR, "until": (T + HOUR).isoformat()}
+    assert (await mini.tick(T + HOUR / 2)).startswith("nothing due")  # a major: held an hour
+    assert (await mini.tick(T + HOUR)).startswith("updated")
 
 
 async def test_a_minor_the_installer_does_not_offer_is_held_for_6_hours(mini):
@@ -227,6 +231,30 @@ async def test_a_failed_launch_check_restores_and_pages_and_two_in_a_row_stop(mi
     assert second["marker"] == str(marker) and marker.exists()
     assert "remove" in await mini.tick(T + 2 * HOUR)
     assert len(mini.calls) == 4  # nothing more after the marker
+
+
+async def test_a_script_error_after_the_swap_still_runs_the_check(mini):
+    """chrome-update.sh exits 1 after the swap ("installed Chrome reads ..."): the new Chrome is
+    in place, so it is checked (and restored when it fails), never counted as nothing changed."""
+    mini.codes = [1]
+    mini.run_swaps_on_error = True
+    assert (await mini.tick()).startswith(f"updated Chrome {OLD} to {MAJOR}")
+    assert mini.checks == [MAJOR] and mini.saved()["update_failures"] == 0
+    mini.codes, mini.problems[MAJOR2] = [1], "launch failed"
+    mini.offered = mini.answer["releases"][0]["version"] = MAJOR2
+    assert "restore restored" in await mini.tick(T + 25 * HOUR)  # and a failing one is restored
+
+
+async def test_removing_the_marker_counts_failed_checks_afresh(mini):
+    mini.problems[MAJOR] = "launch failed"
+    await mini.tick()
+    await mini.tick(T + HOUR)
+    marker = mini.state / "chrome-update" / "STOPPED"
+    assert marker.exists()
+    marker.unlink()  # a person resumes the mini
+    await mini.tick(T + 2 * HOUR)
+    third = mini.manager.reports[-1]
+    assert third["failures"] == 1 and third["stopped"] is False and not marker.exists()
 
 
 async def test_a_new_chrome_whose_version_cannot_be_read_counts_as_a_failed_check(mini):

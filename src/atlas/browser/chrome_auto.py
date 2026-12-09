@@ -14,8 +14,8 @@ reports still waiting, then:
 - Every other host follows the canary: the manager says which version the canary runs, and
   whether a CURRENT_CHROME run has been done on it since (GET /v1/chrome-canary). It takes
   that major from that version on (a new major, --expect-major-min) or exactly that version (a
-  minor, --expect, at most once a day). A minor the installer does not offer is asked for again
-  after HOLD.
+  minor, --expect, at most once a day). A version the installer does not offer is asked for
+  again after HOLD (a minor) or HOLD_MAJOR (a new major).
 
 The update is scripts/chrome-update.sh, with its checks and its quiet moment. Its wait ends
 before minute 53. Then the launch check runs: one profile of the new Chrome through the node's
@@ -23,7 +23,7 @@ own launch path (driver.launch_chrome). It loads the local check page and its us
 claim the new major.
 A failed check restores the previous Chrome (--restore, never held by the minutes rule: the
 Chrome it replaces failed) and checks that one too. Two failed checks in a row write the
-marker. An update that changed nothing (the download or a signature check failed) is reported
+marker; once a person removes it, failed checks are counted afresh. An update that changed nothing (the download or a signature check failed) is reported
 after DOWNLOAD_REPORT of them in a row and never writes the marker.
 
 Every report goes to the manager (POST /v1/chrome-update, orchestrator/chrome_updates.py) and
@@ -33,6 +33,7 @@ waits in STATE/chrome-update/state.json until it is taken.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -57,6 +58,7 @@ SWAP_BY_MINUTE = 53  # the update's wait for a quiet moment ends before this min
 WAIT_S = 1800
 DAY = timedelta(hours=24)
 HOLD = timedelta(hours=6)  # a minor the installer does not offer is asked for again after this
+HOLD_MAJOR = timedelta(hours=1)  # and a new major (its download is not repeated every tick)
 STOP_AFTER = 2  # failed launch checks in a row
 DOWNLOAD_REPORT = 3  # failed updates that changed nothing, in a row
 CHECK_TIMEOUT_S = 180
@@ -137,7 +139,8 @@ async def launch_check(settings: BrowserSettings, version: str) -> str | None:
     except Exception as exc:  # boundary: any launch failure is the check's answer
         return f"launch failed ({type(exc).__name__}: {str(exc)[:200]})"
     identity = handle.identity
-    await handle.close()
+    with contextlib.suppress(Exception):  # boundary: a failed close leaves the answer as it is
+        await handle.close()
     if identity.get("version") != version:
         return f"launched Chrome {identity.get('version')}, not {version}"
     claimed = chrome.user_agent_major(identity.get("user_agent"))
@@ -238,6 +241,8 @@ class Job:
             return "minutes 55 to 12: nothing changes now"
         if self.marker.exists():
             return f"stopped after failed launch checks: remove {self.marker} to resume"
+        if self.saved.get("failures", 0) >= STOP_AFTER:
+            self.saved["failures"] = 0  # a person removed the marker: counted afresh
         await self.flush()
         host = self.installed()
         offer = await self.offer(host)
@@ -267,13 +272,13 @@ class Job:
         if code == 3:
             return "no quiet moment; tried again at the next tick"
         if code == 4:
-            if major(offer.version) == major(host):
-                self.saved["hold"] = {"version": offer.version, "until": (now + HOLD).isoformat()}
-                self.save()
+            hold = HOLD if major(offer.version) == major(host) else HOLD_MAJOR
+            self.saved["hold"] = {"version": offer.version, "until": (now + hold).isoformat()}
+            self.save()
             return f"the installer does not offer {offer.version} now: {out}"
-        if code != 0:
-            return self.update_failed(host, offer.version, out)
         new = self.installed()
+        if code != 0 and new == host:
+            return self.update_failed(host, offer.version, out)
         if new == host:
             return f"nothing installed: {out}"
         problem = "its --version failed" if new is None else await self.check(self.settings, new)
@@ -289,7 +294,7 @@ class Job:
         count = self.saved.get("update_failures", 0) + 1
         self.saved["update_failures"] = count
         self.save()
-        if count == DOWNLOAD_REPORT:
+        if count == DOWNLOAD_REPORT:  # once: the open alert stands until a person reads it
             fields = {"from": host, "to": version, "step": "update", "reason": out[-300:]}
             self.report("failed", **fields, restore="not needed", failures=count, stopped=False)
         return f"update failed ({count} in a row), nothing changed: {out}"
