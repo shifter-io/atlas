@@ -544,10 +544,10 @@ replay.py's step loop runs each step until it is done; a failed part is recorded
      (817452906 with each provider's hash, sorted), so imports of one network go one after the
      other while imports of different networks never wait for each other; its runs' locks
      (817452904 with each run id's hash), so two imports of one run go one after the other.
-     Only the last statement before COMMIT, the `provider_overlap` increments for the batch's
-     IPs new to their provider, takes the global overlap lock (817452905): milliseconds. Each
-     network's counts (`pool_ips`, the IPs new to the provider before its `product_ips` are
-     added, each scope's new IPs and totals) are read after its lock (READ COMMITTED), so they
+     No import takes a global lock: the `provider_overlap` increments and their overlap lock
+     (817452905) are gone since INGEST-OVERLAP-OFF-1 (the counter is frozen). Each
+     network's counts (`pool_ips`, `product_ips`, each scope's new IPs and totals) are read
+     after its lock (READ COMMITTED), so they
      see every import of the network committed before, as the serial path does. With N
      connections, at most as many are busy as there are networks with a batch pending (18
      networks: at most 18).

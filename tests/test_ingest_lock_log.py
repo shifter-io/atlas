@@ -69,12 +69,13 @@ def test_a_timeout_at_the_network_stage_names_the_networks_and_their_two_integer
     assert error.ingest_lock == (storage.NETWORK_LOCK, 2, ["net-a", "net-b"], True)
 
 
-def test_a_timeout_at_the_overlap_stage_names_the_one_number_overlap_lock():
+def test_there_is_no_overlap_stage_a_failure_after_the_writes_names_no_advisory_lock():
+    """INGEST-OVERLAP-OFF-1: the import takes no overlap lock, so the commit follows the writes."""
+    assert "overlap" not in storage_locks.WAITS
     found = marks(("start", 0), ("ingest_shared", 0), ("network", 0), ("run", 1), ("write", 2))
-    found.marks += [("overlap", Mark()), ("commit", Mark())]
+    found.marks += [("commit", Mark())]
     error = attached(found)
-    assert error.ingest_stage == "overlap"
-    assert error.ingest_lock == (0, 1, [str(storage.OVERLAP_LOCK)], False)
+    assert (error.ingest_stage, error.ingest_lock) == ("commit", None)
 
 
 def test_a_write_or_unmarked_failure_names_no_advisory_lock():
@@ -99,7 +100,7 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
     caplog.set_level(logging.INFO, "atlas.storage")
     stages = [("start", 0), ("ingest_shared", 1), ("network", 3), ("run", 3.5), ("partition", 5)]
     stages += [("start", 5), ("ingest_shared", 5), ("network", 6), ("run", 6), ("write", 7)]
-    found = marks(*stages, ("overlap", 9), ("commit", 9.5))
+    found = marks(*stages, ("commit", 9.5))
     found.began -= 4.9
     found.log_slow(RUNS)
     assert not caplog.records
@@ -107,8 +108,8 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
     assert line.startswith("slow import of batch 3,4 (net-a,net-b): 5.9s; waits ")
-    assert "ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s write=1.0s overlap=2.0s" in line
-    assert line.endswith("network lock held 3.5s; in _overlap 2.5s; 7 IP rows")
+    assert "waits ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s write=1.0s;" in line
+    assert line.endswith("network lock held 3.5s; commit 2.5s; 7 IP rows")
 
 
 class Database:
@@ -165,15 +166,16 @@ async def test_a_timeout_logs_its_stage_and_one_bounded_snapshot_per_ten_seconds
 async def test_a_snapshot_fails_quietly_and_never_runs_past_its_bound(caplog, monkeypatch):
     caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
     monkeypatch.setattr(lock_holders, "SECONDS", 0.05)
-    error = attached(marks(("write", 0), ("overlap", None)))
+    error = attached(marks(("ingest_shared", 0), ("network", None)))
     lock_holders.timed_out(Database(error=psycopg.errors.QueryCanceled("timeout")), 1, error, "30s")
     await settled()
     monkeypatch.setattr(lock_holders, "_last", [-lock_holders.SPACING])
     lock_holders.timed_out(Database(hang=True), 2, error, "30s")
     await settled()
     lines = [r.getMessage() for r in caplog.records]
-    assert "lock holders of batch 1 (overlap): snapshot failed: QueryCanceled('timeout')" in lines
-    assert "lock holders of batch 2 (overlap): snapshot failed: TimeoutError()" in lines
+    stage = "network:net-a,net-b"
+    assert f"lock holders of batch 1 ({stage}): snapshot failed: QueryCanceled('timeout')" in lines
+    assert f"lock holders of batch 2 ({stage}): snapshot failed: TimeoutError()" in lines
 
 
 async def test_a_stage_without_an_advisory_lock_or_a_pool_takes_no_snapshot(caplog):
@@ -225,18 +227,14 @@ def test_an_import_waiting_on_its_network_names_that_stage_and_its_holder(databa
         blocker.close()
 
 
-def test_an_import_waiting_on_the_overlap_lock_names_that_stage_and_its_holder(database, tmp_path):
+def test_an_import_takes_no_overlap_lock(database, tmp_path):
+    """INGEST-OVERLAP-OFF-1: with the retired overlap lock held elsewhere, an import of IPs
+    shared with another network's (first) still goes through at once."""
     storage.ingest(daily_test(tmp_path / "first", 0, ips=60, repeats=20), database)
-    blocker = held(database, storage.OVERLAP_LOCK)
-    pid = blocker.info.backend_pid
+    blocker = held(database, storage_locks.OVERLAP_LOCK)
     try:
-        with pytest.raises(psycopg.errors.LockNotAvailable) as raised:
-            storage.ingest(
-                daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database, lock_wait="1s"
-            )
-        error = raised.value
-        assert error.ingest_stage == "overlap"
-        assert holders(database, error.ingest_lock) == [(pid, "ExclusiveLock", True)]
+        other = daily_test(tmp_path / "d1", 1, ips=60, repeats=20, provider="other")
+        assert storage.ingest(other, database, lock_wait="1s")["imported"]
     finally:
         blocker.close()
 

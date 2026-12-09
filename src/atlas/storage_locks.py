@@ -21,8 +21,10 @@ log = logging.getLogger("atlas.storage")
 
 SLOW_SECONDS = 5.0  # an import taking longer logs its timing line
 # The stages whose time the timing line names: each mark closes the stage of the same name.
-WAITS = ("ingest_shared", "network", "run", "partition", "write", "overlap")
-INGEST_LOCK, OVERLAP_LOCK, RUN_LOCK, NETWORK_LOCK = 817452901, 817452905, 817452904, 817452906
+WAITS = ("ingest_shared", "network", "run", "partition", "write")
+INGEST_LOCK, RUN_LOCK, NETWORK_LOCK = 817452901, 817452904, 817452906
+# Retired, never reused: the global overlap lock that imports took until INGEST-OVERLAP-OFF-1.
+OVERLAP_LOCK = 817452905
 
 
 class Marks:
@@ -64,13 +66,13 @@ class Marks:
         took = self.seconds()
         log.info(
             "slow import of batch %s (%s): %.1fs; waits %s; network lock held %.1fs; "
-            "in _overlap %.1fs; %d IP rows",
+            "commit %.1fs; %d IP rows",
             ",".join(str(run.batch_id) for run in runs),
             ",".join(sorted({run.provider for run in runs})),
             total,
             " ".join(f"{stage}={took.get(stage, 0.0):.1f}s" for stage in WAITS),
             took.get("held", 0.0),
-            took.get("overlap", 0.0) + took.get("commit", 0.0),
+            took.get("commit", 0.0),
             sum(len(run.ips) for run in runs),
         )
 
@@ -95,7 +97,6 @@ def attach(error, marks: Marks, runs) -> None:
         "partition": (0, 1, [str(INGEST_LOCK)], False),  # the ingest lock, exclusively
         "network": (NETWORK_LOCK, 2, providers, True),
         "run": (RUN_LOCK, 2, [str(uuid.UUID(str(run.run_id))) for run in runs], True),
-        "overlap": (0, 1, [str(OVERLAP_LOCK)], False),
     }
     error.ingest_lock = locks.get(stage)
     error.ingest_stage = f"network:{','.join(providers)}" if stage == "network" else stage
