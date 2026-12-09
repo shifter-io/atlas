@@ -32,8 +32,8 @@ from .storage_seed import seed as seed
 from .storage_seed import seed_targets as seed_targets
 from .storage_status import status as status
 
-SCHEMA_VERSION = 23
-# Only an unmodified v4 to v22 schema (these checksums) is migrated in place; migrate().
+SCHEMA_VERSION = 24
+# Only an unmodified v4 to v23 schema (these checksums) is migrated in place; migrate().
 V4_CHECKSUM = "0ec5b6579c67bf883dead3e64312899dc6665cdb684ac617f06edb6d9cf1fee5"
 V5_CHECKSUM = "2e1d8e89ffcf0748a882e7c4cddfd3e33e86a0024cc757648a4cabb502e64e3b"
 V6_CHECKSUM = "1a06ee59c45bcaaaf14b11db107890a94dfc41b9f3b823472f7c8a22c984bc10"
@@ -55,13 +55,14 @@ V19_CHECKSUM = "83cbe32668e37b027c14ceb2935a93633b4624ae70c796e6c1f1799cc0c3ccc2
 V20_CHECKSUM = "36477ae0919c8ce90d8933d77c991b8b13bd2f334f9e71cd1c5baf318070004d"
 V21_CHECKSUM = "a06b3364382a026ce6f553182959fa6c8f7e89fde6b348eb44d41f59cafdcf4e"
 V22_CHECKSUM = "de4029ac1cd71305be62c1eff029ca8c168ae020b037da093c26e13426187cbf"
+V23_CHECKSUM = "4d08468cdbd83445438beb41ca1c3d22be5b160b5d0adc71503392c49d6ff711"
 MIGRATABLE = {(4, V4_CHECKSUM): 4, (5, V5_CHECKSUM): 5, (6, V6_CHECKSUM): 6, (7, V7_CHECKSUM): 7}
 MIGRATABLE |= {(8, V8_CHECKSUM): 8, (8, V8_PRE_RENAME_CHECKSUM): 8, (9, V9_CHECKSUM): 9}
 MIGRATABLE |= {(10, V10_CHECKSUM): 10, (11, V11_CHECKSUM): 11, (12, V12_CHECKSUM): 12}
 MIGRATABLE |= {(13, V13_CHECKSUM): 13, (14, V14_CHECKSUM): 14, (15, V15_CHECKSUM): 15}
 MIGRATABLE |= {(16, V16_CHECKSUM): 16, (17, V17_CHECKSUM): 17, (18, V18_CHECKSUM): 18}
 MIGRATABLE |= {(19, V19_CHECKSUM): 19, (20, V20_CHECKSUM): 20, (21, V21_CHECKSUM): 21}
-MIGRATABLE |= {(22, V22_CHECKSUM): 22}
+MIGRATABLE |= {(22, V22_CHECKSUM): 22, (23, V23_CHECKSUM): 23}
 PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # Imports hold the ingest lock shared, so they run side by side (INGEST-PARALLEL-1) while a purge,
 # seed, migration or rebuild, which holds it exclusively, waits for them and they for it. Imports
@@ -484,10 +485,10 @@ def _compact(credentials_file, tables):
 
 
 def migrate(credentials_file):
-    """Migrate an unmodified v4 to v22 database, and its calculated layer, in one transaction.
+    """Migrate an unmodified v4 to v23 database, and its calculated layer, in one transaction.
 
-    v4 runs migrate_v4_v5.sql (and calculated v1 → v2), then migrate_v5_v6.sql to v22_v23.sql in
-    turn; v5 to v22 start at the step for their version (v7 and v9 only add a table, v8 moves
+    v4 runs migrate_v4_v5.sql (and calculated v1 → v2), then migrate_v5_v6.sql to v23_v24.sql in
+    turn; v5 to v23 start at the step for their version (v7 and v9 only add a table, v8 moves
     names into the shared lists, v10 adds the batch kind browser, v11 swaps an index, v12 adds
     the live tape's bucket counts, filled from the stored events, and their trigger; v13 adds
     scope_ips, filled from the stored observations; v14 adds three partial test_events indexes; v15
@@ -495,7 +496,7 @@ def migrate(credentials_file):
     the nodes' host pressure columns; v17 adds batch_runs.start_at; v18 sets country_verdicts.counts
     by the two-days-in-a-row rule, a stored column now; v19 drops it: readers decide it; v20 lets
     an outage end not measured; v21 adds test_batches.paused_network; v22
-    adds not_measured_hours). A
+    adds not_measured_hours; v23 adds batch_runs.refused_count and payment_count). A
     calculated v2 layer then runs calculated/migrate_v2_v3.sql, then calculated v3 → v4
     (availability), v4 → v5 (city/network evidence), v5 → v6 (breakdowns partitioned by build),
     v6 → v7 (names), v7 → v8 (parts), v8 → v9 (lists), v9 → v10 (memo tables), v10 → v11 and

@@ -1,14 +1,16 @@
-"""How a node's run ends: finish_run and fail_run (nodework.py re-exports them), with the run
-lookup and the counters that nodework.py's other transitions share. The lock order is batches.py's.
+"""How a node's run ends: finish_run, fail_run and refuse_run (nodework.py re-exports them), with
+the run lookup and the counters that nodework.py's other transitions share. The lock order is
+batches.py's.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
 
+from .. import proxy_login
 from ..browser.contracts import BROWSER_KIND, CHROME_OUTDATED
 from .batches import (
     _moment,
@@ -50,6 +52,34 @@ FINISH_SQL = (
 )
 
 
+# A run whose upload was mostly refused for our account (refuse_run): failed, with its counters
+# and refusal counts, and its start (its own, else its batch's) for its not-measured hour.
+REFUSE_SQL = (
+    "UPDATE batch_runs br SET status='failed',finished_at=%(now)s,last_progress_at=%(now)s,"
+    "started_at=coalesce(br.started_at,%(now)s),stop_reason=coalesce(%(stop_reason)s,'error'),"
+    "error=%(error)s,refused_count=%(refused)s,payment_count=%(payment)s,"
+    + ",".join(f"{key}=%({key})s" for key in COUNTERS)
+    + " FROM test_batches b WHERE b.batch_id=br.batch_id AND br.batch_id=%(batch)s "
+    "AND br.node_id=%(node)s AND br.status IN ('running','uploading') "
+    "RETURNING br.product_id,coalesce(br.start_at,b.start_at) AS start_at"
+)
+NOT_MEASURED_SQL = (
+    "INSERT INTO not_measured_hours(product_id,hour,reason) VALUES (%s,%s,%s) "
+    "ON CONFLICT DO NOTHING"
+)
+NOT_MEASURED_REASON = "account refused (PULSE-REFUSED-SKIP-1)"
+
+
+def _counters(summary: dict[str, Any]) -> dict[str, int]:
+    """A run's final COUNTERS from its summary."""
+    return {
+        "requests": summary.get("completed") or 0,
+        "successes": summary.get("successes") or 0,
+        "unique_ips": summary.get("unique_ips") or 0,
+        **{key: summary.get(key) or 0 for key in COUNTERS[3:]},
+    }
+
+
 async def _run(conn: psycopg.AsyncConnection, node: dict, batch_id: int) -> dict | None:
     return await _row(
         conn,
@@ -77,12 +107,7 @@ async def finish_run(
     now = _now(now)
     ended = min(_moment(summary.get("finished_at")) or now, now)
     completed = summary.get("status") == "completed"
-    values = {
-        "requests": summary.get("completed") or 0,
-        "successes": summary.get("successes") or 0,
-        "unique_ips": summary.get("unique_ips") or 0,
-        **{key: summary.get(key) or 0 for key in COUNTERS[3:]},
-    }
+    values = _counters(summary)
     for moment in {_moment(summary.get("started_at")) or now, now}:  # its events' months
         await db.ensure_partition("test_events", moment)
     async with db.transaction() as conn:
@@ -114,6 +139,39 @@ async def finish_run(
         if updated["reaped"] and updated["status"] == "done":
             await finished(conn, batch_id)  # a run abandoned earlier closes its alert
         return updated["status"]
+
+
+async def refuse_run(
+    db: Database, node: dict, batch_id: int, summary: dict[str, Any], error: str
+) -> str | None:
+    """Fail a run whose upload was mostly refused for our account and not imported
+    (upload_refused.py): its summary's counters and refusal counts (refused_count and
+    payment_count, which the pulse evaluator reads), and the UTC hour it started in as not
+    measured (not_measured_hours), so a window held through the refusal lifts once it is
+    measured again.
+    No census outage, recovery or rerun: the refusal is ours, not the network's."""
+    now = _now(None)
+    values = _counters(summary) | {
+        "refused": (summary.get("errors") or {}).get(proxy_login.ERROR) or 0,
+        "payment": proxy_login.payments(summary.get("status_codes")),
+        "error": error[:500],
+        "stop_reason": summary.get("stop_reason"),
+        "now": now,
+        "batch": batch_id,
+        "node": node["node_id"],
+    }
+    await db.ensure_partition("test_events", now)
+    async with db.transaction() as conn:
+        await _row(conn, "SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
+        run = await _row(conn, REFUSE_SQL, values)
+        if run is None:
+            existing = await _run(conn, node, batch_id)
+            return existing["status"] if existing else None
+        start = run["start_at"].astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        await conn.execute(NOT_MEASURED_SQL, (run["product_id"], start, NOT_MEASURED_REASON))
+        await run_finished(conn, batch_id, run["product_id"], now)
+        await close_batch(conn, batch_id, now)
+        return "failed"
 
 
 async def fail_run(

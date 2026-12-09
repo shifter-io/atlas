@@ -1,6 +1,6 @@
 """Node-facing batch transitions: what a node's calls (api.py, browser_ingest.py) and the reaper
 jobs (jobs.py) drive. Planning and the barrier are in batches.py; the lock order is the same.
-How a run ends (finish_run, fail_run) is in nodework_finish.py.
+How a run ends (finish_run, fail_run, refuse_run) is in nodework_finish.py.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from .node_offline import mark_offline as mark_offline
 from .nodework_finish import COUNTERS, _run
 from .nodework_finish import fail_run as fail_run
 from .nodework_finish import finish_run as finish_run
+from .nodework_finish import refuse_run as refuse_run
 from .sqlrows import _now, _row, _rows
 
 # Nodes are handed runs this far ahead of start_at so they can wait on the wall clock.

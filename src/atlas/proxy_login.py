@@ -18,7 +18,11 @@ outages were published within 3 minutes). So:
 - detect judges no pulse run whose answers were mostly refused (no 'down', no success_drop)
   and leaves it out of the later pulses' baselines (outages._pulse_history, detect_replay);
 - a daily test whose answers were mostly refused is not imported (daily/ingest.py): its cell
-  fails, by our side, and the country keeps its previous verdict, estimates and counts.
+  fails, by our side, and the country keeps its previous verdict, estimates and counts;
+- a pulse or census upload whose answers were mostly refused is not imported either
+  (orchestrator/upload_refused.py, PULSE-REFUSED-SKIP-1): its run fails "account refused", its
+  refusal counts stay on batch_runs for the pulse evaluator above, and its hour is recorded as
+  not measured.
 
 The low-availability rule (country_status.py) agrees: a login refusal is never a "no exit"
 answer, so it never makes a country low availability. When at least MOSTLY of the refused
