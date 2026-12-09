@@ -17,6 +17,13 @@ counts), the four hours in not_measured_hours and their rollup marks gone. The f
 still hold the removed runs' IPs and differ from a fold from scratch by exactly those; once
 emptied, the incremental build equals the full one exactly; with ip_refresh=1 it does at once,
 and the printed undo brings every row back.
+
+REFUSED-FIX-2 (#1547): as a role without CREATE on the database, like production's operator role,
+the default backup schema is refused at the start with the hint, and -v backup=temp without a
+CSV or without TEMP. With both, the backups are temp tables named like the tables: the search
+path rule keeps every unqualified name on the tables (the real rows change; the backups keep the
+old ones and outlive the COMMIT in that session). The CSV is read back before the COMMIT, and
+refused-runs-restore.sql brings every row back from it in a new session.
 """
 
 import csv
@@ -24,6 +31,8 @@ import os
 import re
 import shutil
 import subprocess
+import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,10 +46,17 @@ from atlas.calculated.calculator import calculate
 from atlas.partitions import partition
 from atlas.providers.credentials import read_credentials
 from atlas.storage import connect
+from psycopg import sql
 
 pytest_plugins = ["test_storage"]
 
 SCRIPT = Path(__file__).parents[1] / "scripts/db/refused-runs-correction.sql"
+RESTORE = SCRIPT.with_name("refused-runs-restore.sql")
+GRANTS = (
+    "GRANT USAGE ON SCHEMA public TO {}",
+    "GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {}",
+    "GRANT USAGE,SELECT,UPDATE ON ALL SEQUENCES IN SCHEMA public TO {}",
+)
 REASON = "proxy-cheap traffic usage exhausted"
 CHILDREN = ("ip_observations", "run_buckets", "run_geo_buckets", "run_enrichments")
 CHILDREN += ("estimated_hours", "calculation_roles")
@@ -55,9 +71,9 @@ BUCKETS = (
 )
 
 
-def psql(database, args, text=None):
-    """psql as the operator runs it, with the database's credentials (not checked: refusals are
-    expected)."""
+def psql(database, args, text=None, login=None):
+    """psql as the operator runs it, with the database's credentials or login's user and
+    password (not checked: refusals are expected)."""
     binary = Path(os.environ["PG_BIN"], "psql") if os.environ.get("PG_BIN") else None
     binary = binary or shutil.which("psql")
     assert binary, "psql is needed: set PG_BIN (CI does) or put psql on PATH"
@@ -65,16 +81,54 @@ def psql(database, args, text=None):
     names = {"host": "PGHOST", "port": "PGPORT", "user": "PGUSER", "dbname": "PGDATABASE"}
     env = os.environ | {variable: str(credentials[key]) for key, variable in names.items()}
     env |= {"PGPASSWORD": credentials["password"], "PGSSLMODE": "disable"}
+    if login:
+        env |= {"PGUSER": login["user"], "PGPASSWORD": login["password"]}
     command = [str(binary), "-X", *args]
     return subprocess.run(command, input=text, env=env, capture_output=True, text=True)
 
 
-def correction(database, fx, **more):
-    """The script over the fixture's span (its dry run unless apply=1 is among more)."""
+def correction(database, fx, login=None, session="", **more):
+    """The script over the fixture's span (its dry run unless apply=1 is among more), as login;
+    with session, run by \\i from one psql session that then runs session's lines."""
     names = {"product": fx["product"], "from": fx["from"].isoformat()}
     names |= {"until": fx["until"].isoformat(), "reason": REASON} | more
     flags = [arg for key, value in names.items() for arg in ("-v", f"{key}={value}")]
-    return psql(database, [*flags, "-f", str(SCRIPT)])
+    if session:
+        return psql(database, [*flags, "-f", "-"], f"\\i '{SCRIPT}'\n{session}", login)
+    return psql(database, [*flags, "-f", str(SCRIPT)], login=login)
+
+
+@contextmanager
+def operator_role(database):
+    """A login like production's operator role (proxy_reviews): rights on the tables, no CREATE
+    on the database; dropped afterwards."""
+    name, password = f"refused_fix_{uuid.uuid4().hex[:12]}", uuid.uuid4().hex
+    role = sql.Identifier(name)
+    with connect(database) as conn:
+        create = sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}")
+        conn.execute(create.format(role, sql.Literal(password)))
+        for grant in GRANTS:
+            conn.execute(sql.SQL(grant).format(role))
+        found = conn.execute(
+            "SELECT has_database_privilege(%s,current_database(),'CREATE'),"
+            "has_database_privilege(%s,current_database(),'TEMP')",
+            (name, name),
+        ).fetchone()
+    assert found == (False, True)
+    try:
+        yield {"user": name, "password": password}
+    finally:
+        with connect(database) as conn:
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(role))
+            conn.execute(sql.SQL("DROP ROLE {}").format(role))
+
+
+def temp_privilege(database, verb):
+    """GRANT or REVOKE the TEMP privilege on the database to or from PUBLIC."""
+    with connect(database) as conn:
+        name = sql.Identifier(conn.execute("SELECT current_database()").fetchone()[0])
+        word = "FROM" if verb == "REVOKE" else "TO"
+        conn.execute(sql.SQL(f"{verb} TEMP ON DATABASE {{}} {word} PUBLIC").format(name))
 
 
 def refuse(conn, run_key, refused):
@@ -317,6 +371,95 @@ async def test_with_the_ip_refresh_the_next_build_equals_the_full_one_and_the_un
     assert_equal(database, fx["policy"], fx["end"])
     restored = psql(database, ["-v", "ON_ERROR_STOP=1", "-f", "-"], undo(done.stdout))
     assert restored.returncode == 0, restored.stderr
+    with connect(database) as conn:
+        after = state(conn)
+    for key in ("runs", "batch_runs", *CHILDREN, "events", "outages", "hours", "buckets"):
+        assert after[key] == before[key], key
+    assert_equal(database, fx["policy"], fx["end"] + BUCKET)  # a new build, not the first one
+
+
+# After the COMMIT, in the apply's session: an unqualified name finds the temp backup (the
+# collision is real), and the search path rule finds the table; the backups keep the old rows;
+# the header's optional checks of the real rows (0 runs left, 5 failed batch runs).
+PROBE = """\\pset format unaligned
+\\pset tuples_only on
+SELECT 'probe', to_regclass('batch_runs') = to_regclass('pg_temp.batch_runs'),
+ (SELECT count(*) FROM pg_temp.batch_runs WHERE run_key IS NOT NULL AND status = 'done'),
+ (SELECT count(*) FROM pg_temp.test_runs);
+SELECT 'check', (SELECT count(*) FROM public.test_runs
+ WHERE run_key IN (SELECT run_key FROM pg_temp.test_runs)),
+ (SELECT count(*) FROM public.batch_runs br JOIN pg_temp.batch_runs k USING(batch_id, product_id)
+  WHERE br.status = 'failed' AND br.run_key IS NULL);
+SET search_path = public, pg_temp;
+SELECT 'rule', to_regclass('batch_runs') = 'public.batch_runs'::regclass;
+"""
+
+
+def restore(database, login, backup, **more):
+    """refused-runs-restore.sql from the CSV backup, as login (its dry run unless apply=1)."""
+    names = {"csv": backup} | more
+    flags = [arg for key, value in names.items() for arg in ("-v", f"{key}={value}")]
+    return psql(database, [*flags, "-f", str(RESTORE)], login=login)
+
+
+def assert_temp_refusals(database, fx, login, backup):
+    """Without CREATE on the database the backup schema is refused with the hint; temp mode
+    without a CSV, or without TEMP, is refused; the restore without a CSV or with one that is no
+    backup is refused. Nothing changes."""
+    refusals = (({}, "-v backup=temp -v csv=<file>"), ({"backup": "temp"}, "needs -v csv=<file>"))
+    for more, refusal in refusals:
+        done = correction(database, fx, login, apply=1, expect=5, **more)
+        assert done.returncode == 3 and refusal in done.stderr, done.stderr
+        assert "nothing was changed" in done.stderr
+    temp_privilege(database, "REVOKE")
+    done = correction(database, fx, login, backup="temp", csv=backup)
+    temp_privilege(database, "GRANT")
+    assert done.returncode == 3 and "no TEMP privilege" in done.stderr, done.stderr
+    assert not backup.exists()
+    done = psql(database, ["-f", str(RESTORE)], login=login)
+    assert done.returncode == 3 and "needs -v csv=" in done.stderr, done.stderr
+    empty = backup.with_name("empty.csv")
+    empty.write_text("source_table,row\n")
+    done = restore(database, login, empty, apply=1)
+    assert done.returncode == 3 and "no batch_runs row" in done.stderr, done.stderr
+
+
+@pytest.mark.asyncio
+async def test_a_role_without_create_backs_up_to_temp_tables_and_restores_from_the_csv(
+    database, tmp_path
+):
+    """The module docstring's REFUSED-FIX-2 case."""
+    fx = await fixture(database, tmp_path)
+    backup = tmp_path / "backup.csv"
+    with connect(database) as conn:
+        before = state(conn)
+    with operator_role(database) as login:
+        assert_temp_refusals(database, fx, login, backup)
+        dry = correction(database, fx, login, backup="temp", csv=backup)
+        assert dry.returncode == 0 and "dry run: rolled back" in dry.stdout, dry.stderr
+        with connect(database) as conn:
+            assert state(conn) == before
+        more = {"backup": "temp", "csv": backup, "apply": 1, "expect": 5}
+        done = correction(database, fx, login, session=PROBE, **more)
+        assert done.returncode == 0, done.stderr
+        assert "applied: the backups are this session's temp tables" in done.stdout
+        for line in ("probe|t|5|5", "check|0|5", "rule|t"):
+            assert line in done.stdout.splitlines(), done.stdout
+        for table, rows in (("batch_runs", 5), ("test_runs", 5), ("fix_runs", 5)):
+            assert re.search(rf"^ *{table} *\| *{rows} *\| *{rows}$", done.stdout, re.M), table
+        with backup.open() as stream:
+            saved = [row[0] for row in csv.reader(stream)]
+        assert saved.count("test_runs") == 5 and saved.count("test_events") == 2
+        assert saved.count("batch_runs") == 5 and saved.count("fix_hours") == 4
+        with connect(database) as conn:
+            assert_applied(conn, fx, before)
+            applied = state(conn)
+        dry = restore(database, login, backup)
+        assert dry.returncode == 0 and "dry run: rolled back" in dry.stdout, dry.stderr
+        with connect(database) as conn:
+            assert state(conn) == applied
+        restored = restore(database, login, backup, apply=1)
+        assert restored.returncode == 0 and "restored from" in restored.stdout, restored.stderr
     with connect(database) as conn:
         after = state(conn)
     for key in ("runs", "batch_runs", *CHILDREN, "events", "outages", "hours", "buckets"):

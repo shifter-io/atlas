@@ -5,14 +5,15 @@
 -- loses are the smaller error (printed). Clean runs in the span are never touched. In one
 -- transaction it:
 --   1. takes the calculation's locks (advisory 817452908, calculated/run_lock.py KEY, and
---      817452902, rollups.LOCK) until it ends, or refuses while a calculation holds one;
+--      817452902, rollups.LOCK) until it ends, or refuses while a calculation holds one, and
+--      sets search_path to the tables' schema, then pg_temp (refused-runs-begin.sql);
 --   2. selects the product's pulse, census and load batch runs (browser runs only with
 --      -v browser=1: a browser run's proxy_auth can be Chrome's fault, a person judges it first)
 --      started in [from, until) with any refused request, and prints per kind how many were
 --      mostly refused, partly refused (with their successes) and clean;
---   3. backs up every row it changes or deletes into the schema
---      refused_fix_<product>_<UTC time>_<reason>
---      (and, with -v csv=<file>, one CSV of (table, JSON row) lines of that schema);
+--   3. backs up every row it changes or deletes (where: below) and, with -v csv=<file>, writes
+--      one CSV of (table, JSON row) lines of those backups before the COMMIT, reads it back and
+--      refuses unless each table's rows in it equal its backup's (printed);
 --   4. sets those batch_runs failed by our side (error 'account refused: <reason>', run_key
 --      NULL) and deletes their test_runs rows and every child of test_runs (found from the
 --      foreign keys, so a child added later is not missed);
@@ -36,13 +37,46 @@
 -- build. Use it only when the correction removes many real successful observations (an
 -- echo-host case like 27 Nov's), right after a build finished, never in HH:50-HH:15 and never
 -- near the first build of the UTC day.
+-- Where the backups go (REFUSED-FIX-2, #1547), refused at the start, before any change, when the
+-- role may not:
+--   -v backup=schema (the default): a new schema refused_fix_<product>_<UTC time>_<reason>,
+--     kept until someone drops it. It needs CREATE on the database.
+--   -v backup=temp: the session's temp tables (pg_temp, the TEMP privilege, PUBLIC's by
+--     default), named like the tables, and -v csv=<file> is required. Use it when the role has no
+--     CREATE on the database, as production's operator role proxy_reviews (9 Dec). The temp
+--     tables, and the printed undo that reads them, last only until the session ends; after
+--     that the CSV is the backup and refused-runs-restore.sql the undo. So run it from an
+--     interactive psql with \i, not -f, and keep the session open until the CSV and the rows
+--     are checked. An error leaves that session's transaction aborted: ROLLBACK; then.
+-- Times without an offset are UTC (the session's time zone is set to UTC).
 --   Dry run (the default): everything is done, printed and rolled back.
 --     psql "<connection>" -X -v product=<product_id> -v from='<UTC time>' -v until='<UTC time>' \
 --       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] \
 --       -f scripts/db/refused-runs-correction.sql
 --   Apply: the same with -v apply=1 -v expect=<runs to remove, as the dry run printed>.
--- Times without an offset are UTC (the session's time zone is set to UTC).
--- Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema).
+--   Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema).
+--   Temp mode, from the repository folder (the dry run, then the apply, in one session):
+--     psql "<connection>" -X
+--     \set product <product_id>
+--     \set from '<UTC time>'
+--     \set until '<UTC time>'
+--     \set reason '<why>'
+--     \set backup temp
+--     \set csv <file>
+--     \i scripts/db/refused-runs-correction.sql
+--     \set apply 1
+--     \set expect <runs to remove, as the dry run printed>
+--     \i scripts/db/refused-runs-correction.sql
+--   Then, in the same session, optionally, the rows themselves (after the COMMIT the temp schema
+--   is searched first again, so name the tables' schema, public in production): 0 runs left, and
+--   the failed batch runs equal the run count.
+--     SELECT count(*) FROM public.test_runs
+--      WHERE run_key IN (SELECT run_key FROM pg_temp.test_runs);
+--     SELECT count(*) FROM public.batch_runs br
+--      JOIN pg_temp.batch_runs k USING(batch_id, product_id)
+--      WHERE br.status = 'failed' AND br.run_key IS NULL;
+--   Undo in that session: the printed statements. Undo once it has ended, from the CSV:
+--     psql "<connection>" -X -v csv=<file> [-v apply=1] -f scripts/db/refused-runs-restore.sql
 \set ON_ERROR_STOP on
 \if :{?apply}
 \else
@@ -56,6 +90,10 @@
 \else
 \set ip_refresh 0
 \endif
+\if :{?backup}
+\else
+\set backup schema
+\endif
 \if :apply
 \if :{?expect}
 \else
@@ -63,14 +101,30 @@
 DO $$BEGIN RAISE EXCEPTION 'apply without expect'; END$$;
 \endif
 \endif
-BEGIN;
-SET LOCAL TIME ZONE 'UTC';
-DO $$BEGIN
- IF NOT (pg_try_advisory_xact_lock(817452908) AND pg_try_advisory_xact_lock(817452902)) THEN
-  RAISE EXCEPTION 'a calculation holds its lock (advisory lock 817452908, run_lock.KEY, or '
-   '817452902, rollups.LOCK): nothing was changed; run this again once it has finished';
- END IF;
+SELECT :'backup' = 'temp' AS temp_mode, :'backup' IN ('schema', 'temp') AS known_mode,
+ has_database_privilege(current_user, current_database(),
+  CASE WHEN :'backup' = 'temp' THEN 'TEMP' ELSE 'CREATE' END) AS may_back_up \gset
+\if :known_mode
+\else
+DO $$BEGIN RAISE EXCEPTION 'backup must be schema or temp: nothing was changed'; END$$;
+\endif
+\if :temp_mode
+\if :{?csv}
+\else
+DO $$BEGIN RAISE EXCEPTION 'backup=temp needs -v csv=<file>, the only backup once the session '
+ 'ends: nothing was changed'; END$$;
+\endif
+\endif
+\if :may_back_up
+\elif :temp_mode
+DO $$BEGIN RAISE EXCEPTION 'this role has no TEMP privilege on the database for the temp '
+ 'backups: nothing was changed'; END$$;
+\else
+DO $$BEGIN RAISE EXCEPTION 'this role has no CREATE on the database for the backup schema: run '
+ 'with -v backup=temp -v csv=<file> (session temp tables and the CSV); nothing was changed';
 END$$;
+\endif
+\ir refused-runs-begin.sql
 SELECT set_config('refused_fix.valid', (:'from'::timestamptz < :'until'::timestamptz
  AND :'reason' <> '')::text, true) IS NULL AS unset \gset
 DO $$BEGIN
@@ -78,12 +132,15 @@ DO $$BEGIN
   RAISE EXCEPTION 'from must be before until and reason not empty: nothing was changed';
  END IF;
 END$$;
-SELECT 'refused_fix_' || (:'product')::integer || '_'
- || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"t"HH24MI') || '_'
+SELECT CASE WHEN :'backup' = 'temp' THEN 'pg_temp' ELSE 'refused_fix_' || (:'product')::integer
+ || '_' || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"t"HH24MI') || '_'
  || left(trim(BOTH '_' FROM regexp_replace(lower(:'reason'), '[^a-z0-9]+', '_', 'g')), 30)
- AS backup \gset
-SELECT set_config('refused_fix.backup', :'backup', true) IS NULL AS unset \gset
-CREATE SCHEMA :"backup";
+ END AS backup_ns \gset
+SELECT set_config('refused_fix.backup', :'backup_ns', true) IS NULL AS unset \gset
+\if :temp_mode
+\else
+CREATE SCHEMA :"backup_ns";
+\endif
 CREATE TEMP TABLE fix_runs ON COMMIT DROP AS
 SELECT br.batch_id, br.product_id, br.run_key, b.kind, br.requests, br.successes,
  coalesce((r.summary->'errors'->>'proxy_auth')::bigint, 0) AS refused, r.started_at, r.finished_at
@@ -103,7 +160,7 @@ CREATE TEMP TABLE fix_hours ON COMMIT DROP AS
 SELECT DISTINCT h AS hour FROM fix_runs f, generate_series(date_trunc('hour', f.started_at, 'UTC'),
  greatest(f.started_at, f.finished_at - interval '1 microsecond'), interval '1 hour') h;
 -- 3 and 4: the batch runs, every child of test_runs, then the runs.
-CREATE TABLE :"backup".batch_runs AS
+CREATE TABLE :"backup_ns".batch_runs AS
 SELECT br.* FROM batch_runs br JOIN fix_runs f USING(batch_id, product_id);
 UPDATE batch_runs br SET status = 'failed', error = 'account refused: ' || :'reason',
  stop_reason = coalesce(br.stop_reason, 'error'), run_key = NULL
@@ -137,18 +194,18 @@ BEGIN
   RAISE NOTICE '%: % rows backed up and deleted', c.relname, gone;
  END LOOP;
 END$$;
-CREATE TABLE :"backup".test_runs AS
+CREATE TABLE :"backup_ns".test_runs AS
 SELECT r.* FROM test_runs r WHERE r.run_key IN (SELECT run_key FROM fix_runs);
 DELETE FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs);
 -- 5: the outages those runs opened (each in the span and ended, else refused), and the tape
 -- events (listed first).
-CREATE TABLE :"backup".outages AS
+CREATE TABLE :"backup_ns".outages AS
 SELECT o.* FROM outages o JOIN fix_runs f USING(batch_id, product_id);
 SELECT outage_id, country_code, source, batch_id, started_at, ended_at
-FROM :"backup".outages ORDER BY started_at, outage_id;
-SELECT set_config('refused_fix.open', (SELECT count(*) FROM :"backup".outages
+FROM :"backup_ns".outages ORDER BY started_at, outage_id;
+SELECT set_config('refused_fix.open', (SELECT count(*) FROM :"backup_ns".outages
  WHERE ended_at IS NULL)::text, true) IS NULL AS unset \gset
-SELECT set_config('refused_fix.outside', coalesce((SELECT min(started_at) FROM :"backup".outages
+SELECT set_config('refused_fix.outside', coalesce((SELECT min(started_at) FROM :"backup_ns".outages
  WHERE started_at < :'from'::timestamptz OR started_at >= :'until'::timestamptz)::text, ''),
  true) IS NULL AS unset \gset
 DO $$BEGIN
@@ -162,13 +219,13 @@ DO $$BEGIN
    current_setting('refused_fix.outside');
  END IF;
 END$$;
-CREATE TABLE :"backup".test_events AS
+CREATE TABLE :"backup_ns".test_events AS
 SELECT e.* FROM test_events e WHERE e.product_id = :'product'::integer
  AND (e.batch_id IN (SELECT batch_id FROM fix_runs) OR e.kind = 'recovered' AND EXISTS (
-  SELECT FROM :"backup".outages o WHERE o.country_code = e.country_code AND o.ended_at = e.at
+  SELECT FROM :"backup_ns".outages o WHERE o.country_code = e.country_code AND o.ended_at = e.at
    AND o.end_reason IS NULL));
 SELECT event_id, at, kind, batch_id, country_code, target_id, severity
-FROM :"backup".test_events ORDER BY at, event_id;
+FROM :"backup_ns".test_events ORDER BY at, event_id;
 WITH removed AS (
  SELECT date_bin('30 minutes', at, '2000-01-01 00:00+00') AS bucket_start,
   coalesce(product_id, 0) AS product_id, CASE WHEN left(kind, 7) = 'census_'
@@ -177,85 +234,93 @@ WITH removed AS (
   THEN 'audit' ELSE 'incident' END AS category, count(*)::integer AS n,
   (count(*) FILTER (WHERE signal > 0))::integer AS good,
   (count(*) FILTER (WHERE signal < 0))::integer AS bad
- FROM :"backup".test_events GROUP BY 1, 2, 3)
+ FROM :"backup_ns".test_events GROUP BY 1, 2, 3)
 UPDATE test_event_buckets b SET events = b.events - c.n, good = b.good - c.good,
  bad = b.bad - c.bad
 FROM removed c WHERE b.bucket_start = c.bucket_start AND b.product_id = c.product_id
  AND b.category = c.category;
-DELETE FROM test_events e USING :"backup".test_events k
+DELETE FROM test_events e USING :"backup_ns".test_events k
 WHERE e.event_id = k.event_id AND e.at = k.at;
-DELETE FROM outages WHERE outage_id IN (SELECT outage_id FROM :"backup".outages);
+DELETE FROM outages WHERE outage_id IN (SELECT outage_id FROM :"backup_ns".outages);
 -- 6 and 7: the hours the removed runs touched; the rollups of those and of their buckets' hours.
-CREATE TABLE :"backup".not_measured_hours (LIKE not_measured_hours);
+CREATE TABLE :"backup_ns".not_measured_hours (LIKE not_measured_hours);
 WITH added AS (
  INSERT INTO not_measured_hours(product_id, hour, reason)
  SELECT :'product'::integer, hour, :'reason' FROM fix_hours ON CONFLICT DO NOTHING RETURNING *)
-INSERT INTO :"backup".not_measured_hours SELECT * FROM added;
-CREATE TABLE :"backup".rollup_hours AS
+INSERT INTO :"backup_ns".not_measured_hours SELECT * FROM added;
+CREATE TABLE :"backup_ns".rollup_hours AS
 SELECT hour FROM fix_hours
-UNION SELECT date_bin('1 hour', bucket_start, '2000-01-01 00:00+00') FROM :"backup".run_buckets
+UNION SELECT date_bin('1 hour', bucket_start, '2000-01-01 00:00+00') FROM :"backup_ns".run_buckets
 UNION SELECT date_bin('1 hour', bucket_start, '2000-01-01 00:00+00')
-FROM :"backup".run_geo_buckets;
-DELETE FROM calculated_geo_rollups WHERE hour IN (SELECT hour FROM :"backup".rollup_hours);
-DELETE FROM calculated_pulse_rollups WHERE hour IN (SELECT hour FROM :"backup".rollup_hours);
+FROM :"backup_ns".run_geo_buckets;
+DELETE FROM calculated_geo_rollups WHERE hour IN (SELECT hour FROM :"backup_ns".rollup_hours);
+DELETE FROM calculated_pulse_rollups WHERE hour IN (SELECT hour FROM :"backup_ns".rollup_hours);
 \if :ip_refresh
-CREATE TABLE :"backup".calculated_bucket_ips AS SELECT * FROM calculated_bucket_ips;
-CREATE TABLE :"backup".calculated_ip_last_seen AS SELECT * FROM calculated_ip_last_seen;
-CREATE TABLE :"backup".calculated_scope_ip_last_seen AS SELECT * FROM calculated_scope_ip_last_seen;
-CREATE TABLE :"backup".calculated_ip_vectors AS SELECT * FROM calculated_ip_vectors;
-CREATE TABLE :"backup".calculated_ip_vector_state AS SELECT * FROM calculated_ip_vector_state;
+CREATE TABLE :"backup_ns".calculated_bucket_ips AS SELECT * FROM calculated_bucket_ips;
+CREATE TABLE :"backup_ns".calculated_ip_last_seen AS SELECT * FROM calculated_ip_last_seen;
+CREATE TABLE :"backup_ns".calculated_scope_ip_last_seen AS SELECT * FROM calculated_scope_ip_last_seen;
+CREATE TABLE :"backup_ns".calculated_ip_vectors AS SELECT * FROM calculated_ip_vectors;
+CREATE TABLE :"backup_ns".calculated_ip_vector_state AS SELECT * FROM calculated_ip_vector_state;
 DELETE FROM calculated_bucket_ips;
 DELETE FROM calculated_ip_last_seen;
 DELETE FROM calculated_scope_ip_last_seen;
 DELETE FROM calculated_ip_vectors;
 DELETE FROM calculated_ip_vector_state;
 \endif
-SELECT (SELECT count(*) FROM :"backup".test_events) AS events_removed,
- (SELECT count(*) FROM :"backup".outages) AS outages_removed,
- (SELECT count(*) FROM :"backup".not_measured_hours) AS hours_recorded,
- (SELECT count(*) FROM :"backup".rollup_hours) AS rollup_hours_to_recount,
- (SELECT count(DISTINCT ip_id) FROM :"backup".ip_observations) AS removed_observed_ips,
+SELECT (SELECT count(*) FROM :"backup_ns".test_events) AS events_removed,
+ (SELECT count(*) FROM :"backup_ns".outages) AS outages_removed,
+ (SELECT count(*) FROM :"backup_ns".not_measured_hours) AS hours_recorded,
+ (SELECT count(*) FROM :"backup_ns".rollup_hours) AS rollup_hours_to_recount,
+ (SELECT count(DISTINCT ip_id) FROM :"backup_ns".ip_observations) AS removed_observed_ips,
  :'ip_refresh' = '1' AS ip_state_emptied;
--- The undo, from the backup schema: the rows back, the memos of the changed hours counted again.
+-- 3: the CSV of every backup table (in temp mode also fix_runs and fix_hours, which a restore
+-- skips), written before the COMMIT and read back: each table's rows in it equal its backup's.
+\if :{?csv}
+SELECT CASE WHEN :'backup' = 'temp' THEN (SELECT nspname FROM pg_namespace
+ WHERE oid = pg_my_temp_schema()) ELSE :'backup_ns' END AS backup_at \gset
 \pset tuples_only on
 \pset format unaligned
-SELECT line FROM (SELECT 0 AS n, 'BEGIN;' AS line UNION ALL
- SELECT 1, format('INSERT INTO test_runs OVERRIDING SYSTEM VALUE SELECT * FROM %I.test_runs;',
-  :'backup') UNION ALL
- SELECT 2, format('INSERT INTO %I SELECT * FROM %I.%I;', c.relname, :'backup', c.relname)
- FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE k.contype = 'f'
-  AND k.confrelid = 'test_runs'::regclass AND k.conparentid = 0
-  AND k.conrelid <> 'batch_runs'::regclass UNION ALL
- SELECT 3, format('UPDATE batch_runs br SET status=k.status,error=k.error,'
-  'stop_reason=k.stop_reason,run_key=k.run_key FROM %I.batch_runs k WHERE '
-  'br.batch_id=k.batch_id AND br.product_id=k.product_id;', :'backup') UNION ALL
- SELECT 4, format('INSERT INTO outages OVERRIDING SYSTEM VALUE SELECT * FROM %I.outages;',
-  :'backup') UNION ALL
- SELECT 5, format('INSERT INTO test_events OVERRIDING SYSTEM VALUE SELECT * FROM %I.test_events;',
-  :'backup') UNION ALL
- SELECT 6, format('DELETE FROM not_measured_hours n USING %I.not_measured_hours k WHERE '
-  'n.product_id=k.product_id AND n.hour=k.hour;', :'backup') UNION ALL
- SELECT 7, format('DELETE FROM %I WHERE hour IN (SELECT hour FROM %I.rollup_hours);', m, :'backup')
- FROM unnest(ARRAY['calculated_geo_rollups', 'calculated_pulse_rollups']) m UNION ALL
- SELECT 8, format('DELETE FROM %I;', m) FROM unnest(ARRAY['calculated_bucket_ips',
-  'calculated_ip_last_seen', 'calculated_scope_ip_last_seen', 'calculated_ip_vectors',
-  'calculated_ip_vector_state']) m WHERE :'ip_refresh' = '1' UNION ALL
- SELECT 9, 'COMMIT;') u ORDER BY n, line;
-\if :{?csv}
 \o :csv
 \qecho source_table,row
 SELECT format('COPY (SELECT %L, to_jsonb(t)::text FROM %I.%I t) TO STDOUT WITH (FORMAT csv)',
- tablename, schemaname, tablename) FROM pg_tables WHERE schemaname = :'backup' ORDER BY 1 \gexec
+ tablename, schemaname, tablename) FROM pg_tables WHERE schemaname = :'backup_at' ORDER BY 1 \gexec
 \o
+\pset tuples_only off
+\pset format aligned
+CREATE TEMP TABLE fix_csv (source_table text, data text) ON COMMIT DROP;
+\setenv REFUSED_FIX_CSV :csv
+\copy fix_csv FROM PROGRAM 'cat "$REFUSED_FIX_CSV"' WITH (FORMAT csv, HEADER true)
+CREATE TEMP TABLE fix_csv_counts ON COMMIT DROP AS
+SELECT source_table, coalesce(b.n, 0) AS backup_rows, coalesce(c.n, 0) AS csv_rows
+FROM (SELECT tablename AS source_table, (xpath('/row/n/text()', query_to_xml(format(
+  'SELECT count(*) AS n FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint
+  AS n FROM pg_tables WHERE schemaname = :'backup_at'
+  AND tablename NOT IN ('fix_csv', 'fix_csv_counts')) b
+FULL JOIN (SELECT source_table, count(*) AS n FROM fix_csv GROUP BY 1) c USING(source_table);
+SELECT * FROM fix_csv_counts ORDER BY 1;
+SELECT coalesce(bool_and(backup_rows = csv_rows), false) AS csv_exact FROM fix_csv_counts \gset
+\if :csv_exact
+\else
+\echo 'the CSV differs from the backups: nothing was changed'
+DO $$BEGIN RAISE EXCEPTION 'the CSV differs from the backups'; END$$;
 \endif
+\endif
+-- The undo, from the backups: the rows back, the memos of the changed hours counted again
+-- (refused-runs-undo.sql, which refused-runs-restore.sql runs from the CSV).
+\ir refused-runs-undo.sql
+\pset tuples_only on
+\pset format unaligned
+\echo BEGIN;
+SELECT line FROM fix_undo ORDER BY n, line;
+\echo COMMIT;
 \pset tuples_only off
 \pset format aligned
 -- 8: each table's backup equals what was deleted, and the set is the one the dry run showed.
-SELECT (SELECT count(*) FROM :"backup".batch_runs) = :runs
- AND (SELECT count(*) FROM :"backup".test_runs) = :runs
+SELECT (SELECT count(*) FROM :"backup_ns".batch_runs) = :runs
+ AND (SELECT count(*) FROM :"backup_ns".test_runs) = :runs
  AND NOT EXISTS (SELECT FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs))
- AND NOT EXISTS (SELECT FROM test_events e JOIN :"backup".test_events k USING(event_id, at))
- AND NOT EXISTS (SELECT FROM outages o JOIN :"backup".outages k USING(outage_id))
+ AND NOT EXISTS (SELECT FROM test_events e JOIN :"backup_ns".test_events k USING(event_id, at))
+ AND NOT EXISTS (SELECT FROM outages o JOIN :"backup_ns".outages k USING(outage_id))
  AND NOT EXISTS (SELECT FROM test_event_buckets WHERE product_id = :'product'::integer
   AND (events < 0 OR good < 0 OR bad < 0)) AS exact \gset
 \if :exact
@@ -267,7 +332,11 @@ DO $$BEGIN RAISE EXCEPTION 'backups and deletions differ'; END$$;
 SELECT :'expect'::bigint = :runs AND :runs > 0 AS expected \gset
 \if :expected
 COMMIT;
-\echo applied: backup schema :backup
+\if :temp_mode
+\echo applied: the backups are this session's temp tables (pg_temp) and the CSV :csv
+\else
+\echo applied: backup schema :backup_ns
+\endif
 \else
 \echo expect= :expect but the set holds :runs runs, or none: nothing was changed
 DO $$BEGIN RAISE EXCEPTION 'expect differs from the set'; END$$;
