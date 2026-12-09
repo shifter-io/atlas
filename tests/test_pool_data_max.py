@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import logging
+import sys
 import tarfile
 
 import cpu_pool_cases as cases
@@ -110,7 +111,8 @@ def _dense_summary(size: int) -> bytes:
     return (head + bins + tail).encode()
 
 
-async def test_a_spawned_worker_runs_under_the_pool_s_cap(pools, monkeypatch):
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_DATA is enforced on Linux only")
+async def test_a_spawned_worker_runs_under_the_pool_s_cap(pools):
     """The cap reaches the spawned worker (its initializer), 1 GiB by default or the override,
     and an allocation past it is the pool's out-of-memory failure, not a dead worker."""
     assert cpu_pool.DATA_MAX == GiB
@@ -130,7 +132,7 @@ def test_the_cap_setting_is_refused_outside_its_range(monkeypatch, caplog):
         monkeypatch.setenv(cpu_pool.DATA_MAX_ENV, value)
         assert cpu_pool.data_max() == cap
     assert caplog.records == []
-    for value in ("511", "2049", "1.5", "x", "-600"):
+    for value in ("511", "2049", "1.5", "x", "-600", "\u0661\u0660\u0662\u0664"):
         caplog.clear()
         monkeypatch.setenv(cpu_pool.DATA_MAX_ENV, value)
         assert cpu_pool.data_max() == GiB
@@ -221,9 +223,7 @@ async def test_a_worker_at_512_mib_streams_a_member_bigger_than_its_cap(pools, t
         (extracted / "filler.bin").unlink(missing_ok=True)
 
 
-async def test_a_worker_at_the_default_cap_parses_a_dense_summary_4x_the_largest(
-    pools, tmp_path
-):
+async def test_a_worker_at_the_default_cap_parses_a_dense_summary_4x_the_largest(pools, tmp_path):
     """The largest real summary.json is a daily run's 6.3 MB; one of about 26 MB, histogram
     dense, parses in a worker at the 1 GiB default (the cap's reason, not 2 x VmData)."""
     summary = _dense_summary(26 * MiB)

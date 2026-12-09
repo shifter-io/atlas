@@ -108,7 +108,7 @@ def data_max() -> int:
     if not value:
         return DATA_MAX
     low, high = DATA_MAX_RANGE_MIB
-    if value.isdigit() and low <= int(value) <= high:
+    if value.isascii() and value.isdigit() and low <= int(value) <= high:
         return int(value) << 20
     log.error(
         "%s=%r refused: a whole number of MiB from %d to %d; the default %d MiB is kept",

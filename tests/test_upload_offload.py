@@ -166,6 +166,7 @@ async def test_the_switch_is_read_at_start_and_named_in_the_log(
     monkeypatch.setenv(MMDB_ENV, str(tmp_path / "manager.mmdb"))
     monkeypatch.setenv(cpu_pool.WORKERS_ENV, "1")
     monkeypatch.setenv(cpu_pool.PREP_ENV, "1")
+    monkeypatch.setattr(cpu_pool, "memory_max", lambda: (1 << 40, "test"))  # rule: its own test
     app = build_app(database, with_scheduler=False, db=db)
     with caplog.at_level(logging.INFO, logger="atlas.orchestrator.cpu_pool"):
         use_upload_cpu_pool(app)
