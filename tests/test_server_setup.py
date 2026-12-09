@@ -406,11 +406,33 @@ def stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+# A venv's fake python (@PKG@: its atlas package): installed-check.py runs with the real Python;
+# db-schema.py answers the database's rows from the FAKE_DB file (default `7 sum`, the default
+# tree's SCHEMA_VERSION) and the package's own row from FAKE_EXPECTED (default `7 sum`).
+VENV_PYTHON = r"""
+case "$*" in
+*installed-check.py*) exec "@PYTHON@" "$@" ;;
+*db-schema.py*--expected*) echo "${FAKE_EXPECTED:-7 sum}" ;;
+*db-schema.py*) if [ -n "$FAKE_DB" ]; then cat "$FAKE_DB"; else echo "7 sum"; fi ;;
+*) echo "@PKG@" ;;
+esac
+"""
+
+
+def venv_python(venv: Path) -> None:
+    """The fake python of a venv whose atlas package is venv/pkg."""
+    body = VENV_PYTHON.replace("@PYTHON@", sys.executable).replace("@PKG@", f"{venv}/pkg")
+    stub(venv / "bin" / "python", body)
+
+
 # A fake uv that logs each call to uv.log beside it. `build` zips src/atlas (and the
 # FAKE_UV_COPY file) into a wheel under --out-dir (FAKE_UV_BUILD_FAIL=1: then exits 1);
 # `python find` names the real Python; `sync` installs src/atlas into
-# $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python names as the atlas package (it runs
-# installed-check.py with the real Python); FAKE_UV_STALE=1 installs nothing (uv's cached build).
+# $UV_PROJECT_ENVIRONMENT/pkg, which the venv's fake python (VENV_PYTHON, copied from
+# venv-python beside uv) names as the atlas package; FAKE_UV_STALE=1 installs nothing (uv's
+# cached build). The venv's fake atlas logs its calls; its db-migrate (FAKE_LOG.migrate logs
+# PGOPTIONS) fails as a lock timeout while it has run at most FAKE_LOCKED times, fails otherwise
+# with FAKE_MIGRATE_FAIL, else records FAKE_MIGRATED (default FAKE_EXPECTED) in FAKE_DB.
 FAKE_UV = r"""
 echo "$*" >>"$(dirname "$0")/uv.log"
 case "$1 $2" in
@@ -435,8 +457,7 @@ sync*) ;;
 esac
 v=$UV_PROJECT_ENVIRONMENT
 mkdir -p "$v/bin" "$v/pkg"
-printf '#!/bin/sh\ncase "$*" in *installed-check.py*) exec "%s" "$@" ;; *) echo %s/pkg ;; esac\n' \
-    "@PYTHON@" "$v" >"$v/bin/python" && chmod 755 "$v/bin/python"
+sed "s#@PKG@#$v/pkg#" "$(dirname "$0")/venv-python" >"$v/bin/python" && chmod 755 "$v/bin/python"
 [ -n "$FAKE_UV_STALE" ] || cp -R src/atlas/. "$v/pkg/"
 # FAKE_UV_COPY=<source>=<path in the package>: one force-included file, as the real wheel has it.
 if [ -n "$FAKE_UV_COPY" ]; then
@@ -446,6 +467,15 @@ fi
 cat >"$v/bin/atlas" <<'ATLAS'
 #!/bin/sh
 [ -z "$FAKE_LOG" ] || echo "$*" >>"$FAKE_LOG.atlas"
+if [ "$1" = db-migrate ]; then
+    echo "PGOPTIONS=$PGOPTIONS" >>"$FAKE_LOG.migrate"
+    fail() { echo "Command failed ($1). Check configuration and file paths." >&2; exit 2; }
+    [ "$(wc -l <"$FAKE_LOG.migrate")" -gt "${FAKE_LOCKED:-0}" ] || fail LockNotAvailable
+    [ -z "$FAKE_MIGRATE_FAIL" ] || fail ValueError
+    echo "${FAKE_MIGRATED:-$FAKE_EXPECTED}" >"$FAKE_DB"
+    echo '{"migrated": true}'
+    exit 0
+fi
 [ -z "$FAKE_SEED_FAIL" ] || { echo "site.targets lacks or differs for social_web" >&2; exit 2; }
 ATLAS
 chmod 755 "$v/bin/atlas"
@@ -456,7 +486,11 @@ def one_commit_repo(tmp_path: Path, files: dict[str, str] | None = None) -> tupl
     """A bare repository whose main is one commit (a tiny api/ and src/atlas, plus `files`), and
     the server's tools stubbed under the temporary home; returns the commit and the repository."""
     work = tmp_path / "work"
-    tree = {"api/go.mod": "module example\n\ngo 1.0\n", "src/atlas/__init__.py": "VERSION = 2\n"}
+    tree = {
+        "api/go.mod": "module example\n\ngo 1.0\n",
+        "src/atlas/__init__.py": "VERSION = 2\n",
+        "src/atlas/storage.py": "SCHEMA_VERSION = 7\n",
+    }
     for name, text in {**tree, **(files or {})}.items():
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text(text)
@@ -471,6 +505,7 @@ def one_commit_repo(tmp_path: Path, files: dict[str, str] | None = None) -> tupl
     subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
     root = tmp_path / "home" / "atlas"
     stub(root / "bin" / "uv", FAKE_UV.replace("@PYTHON@", sys.executable))
+    stub(root / "bin" / "venv-python", VENV_PYTHON.replace("@PYTHON@", sys.executable))
     stub(root / "bin" / "caddy", 'echo "v2.11.9 h1:x"')
     stub(root / "bin" / "psql", 'echo "psql (PostgreSQL) 17.0"')
     stub(root / f"go-{GO}" / "bin" / "go", "exit 0")
