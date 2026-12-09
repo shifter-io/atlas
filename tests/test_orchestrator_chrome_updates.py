@@ -60,8 +60,8 @@ async def test_each_report_becomes_one_alert(database, client):
     assert "failed at its check (launch failed); restore: restored 158" in texts[1]
     assert "updates Chrome no more" not in texts[1]
     assert f"Chrome {NEW} failed its launch check; Chrome {OLD} restored (restored" in texts[2]
-    stop = "2 failed launch checks in a row: this mini updates Chrome no more until a person removes"
-    assert f"{stop} {MARKER}" in texts[3]
+    stop = "2 failed launch checks in a row: this mini updates Chrome no more until"
+    assert f"{stop} a person removes {MARKER}" in texts[3]
     assert texts[4].endswith("restore: not needed; nothing changed, 3 tries in a row")
 
 

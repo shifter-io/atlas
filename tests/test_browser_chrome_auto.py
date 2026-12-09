@@ -357,7 +357,8 @@ async def test_the_launch_check_uses_the_nodes_launch_path(mini, monkeypatch, id
     monkeypatch.setattr(driver, "launch_chrome", launch)
     assert await chrome_auto.launch_check(mini.settings, MAJOR) == problem
     settings = mini.settings
-    expected = (settings.chrome.executable, settings.schedule.countries[0], settings.browser.headless)
+    country, headless = settings.schedule.countries[0], settings.browser.headless
+    expected = (settings.chrome.executable, country, headless)
     assert seen == [expected] and handle.closed
 
 

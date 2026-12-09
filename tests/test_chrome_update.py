@@ -328,7 +328,7 @@ def test_a_restore_never_makes_a_leftover_staged_copy_the_previous_one(mini):
     mini.install("158.0.8127.37")
     stage = mini.apps / ".atlas-chrome-new.app" / "Contents"
     stage.mkdir(parents=True)
-    (stage / "Info.plist").write_text("159.0.1.1")
+    (stage / "Info.plist").write_text("159.0.8154.1")
     assert mini.run("--restore").returncode == 1
     assert not mini.previous.exists() and not stage.parent.exists()
 

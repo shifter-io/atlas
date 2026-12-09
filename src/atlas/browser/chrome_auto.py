@@ -23,8 +23,9 @@ own launch path (driver.launch_chrome). It loads the local check page and its us
 claim the new major.
 A failed check restores the previous Chrome (--restore, never held by the minutes rule: the
 Chrome it replaces failed) and checks that one too. Two failed checks in a row write the
-marker; once a person removes it, failed checks are counted afresh. An update that changed nothing (the download or a signature check failed) is reported
-after DOWNLOAD_REPORT of them in a row and never writes the marker.
+marker; once a person removes it, failed checks are counted afresh. An update that changed
+nothing (the download or a signature check failed) is reported once, after DOWNLOAD_REPORT of
+them in a row, and never writes the marker.
 
 Every report goes to the manager (POST /v1/chrome-update, orchestrator/chrome_updates.py) and
 waits in STATE/chrome-update/state.json until it is taken.

@@ -513,7 +513,11 @@ def test_one_off_rules_repeat_after_30_days_and_the_others_after_6_hours() -> No
         "event:atlas-pulse-*",
         "event:test machines",
     }
-    daily = {"manager:browser_run_abandoned*"}  # one alert per host and UTC day (ALERT-ABANDONED-1)
+    daily = {
+        "manager:browser_run_abandoned*",  # one alert per host and UTC day (ALERT-ABANDONED-1)
+        "manager:browser_chrome_update_failed*",  # one reminder a day (CHROME-AUTO-UPDATE-1)
+        "manager:browser_chrome_restored*",
+    }
     hourly = {"manager:network_pause_ask*"}  # until a person decides (PAUSE-ASK-1)
     assert {r.name for r in rules if r.repeat == 3600} == hourly
     assert {r.name for r in rules if r.repeat == 720 * 3600} == one_off
