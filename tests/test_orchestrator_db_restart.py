@@ -78,11 +78,13 @@ async def raise_rows(db, *rows):
 
 
 async def test_its_own_rows_are_acknowledged_once_an_hour_old_and_no_other(db):
-    await raise_rows(db, (db_restart.KIND, "info"), ("other", "info"))
+    """And the other digest-only info rows, a Chrome update's (CHROME-AUTO-UPDATE-1)."""
+    updated = ("browser_chrome_updated", "info")
+    await raise_rows(db, (db_restart.KIND, "info"), ("other", "info"), updated)
     async with db.connection() as conn:
         await conn.execute("UPDATE alerts SET first_at=now()-interval '61 minutes'")
         await raise_rows(db, (db_restart.KIND, "minor"))  # a newer one waits for its hour
-    assert (await db_restart.check(db))["acknowledged"] == 1
+    assert (await db_restart.check(db))["acknowledged"] == 2
     async with db.connection() as conn:
         rows = await conn.execute(
             "SELECT dedupe_key FROM alerts WHERE acknowledged_at IS NULL ORDER BY 1"

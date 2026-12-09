@@ -7,7 +7,9 @@ The job `db_restart` (every 5 minutes) reads the server's start time
 and `current`), and stores the new one. The server alerts read the open info rows of this kind
 (server-alerts.sh, DIGEST_INFO_KINDS) and the policy sends `manager:db_restarted*` to the daily
 digest only: it never pages. The job acknowledges its rows once they are an hour old, so the
-digest lists a restart once and never as open for more than 24 hours. A read that fails (the
+digest lists a restart once and never as open for more than 24 hours; it does the same for the
+other digest-only info rows, browser_chrome_updated (orchestrator/chrome_updates.py, CHROME-AUTO-
+UPDATE-1). A read that fails (the
 server is down) raises nothing and logs one line; the calculate job's own failure and retry cover
 that moment.
 """
@@ -24,9 +26,10 @@ from .db import Database, put_setting
 from .events import raise_alert
 
 KIND = "db_restarted"
+DIGEST_KINDS = [KIND, "browser_chrome_updated"]  # info rows acknowledged once an hour old
 KEY = "db_postmaster_start"
 ACKNOWLEDGE = (
-    "UPDATE alerts SET acknowledged_at=now() WHERE kind=%s AND acknowledged_at IS NULL "
+    "UPDATE alerts SET acknowledged_at=now() WHERE kind=ANY(%s) AND acknowledged_at IS NULL "
     "AND first_at < now() - interval '1 hour'"
 )
 
@@ -38,7 +41,7 @@ async def check(db: Database) -> dict[str, Any]:
     try:
         async with db.transaction() as conn:
             result = await _compare(conn)
-            acknowledged = (await conn.execute(ACKNOWLEDGE, (KIND,))).rowcount
+            acknowledged = (await conn.execute(ACKNOWLEDGE, (DIGEST_KINDS,))).rowcount
     except psycopg.Error as error:
         log.warning("db_restart: the database server's start time cannot be read (%s)", error)
         return {"skipped": "the database server cannot be read"}

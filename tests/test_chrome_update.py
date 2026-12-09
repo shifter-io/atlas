@@ -308,6 +308,61 @@ def test_restore_swaps_the_previous_chrome_back_and_again(mini):
     assert mini.version() == "158.0.8127.37" and mini.version(mini.previous) == "157.0.8103.79"
 
 
+def test_a_restore_whose_first_rename_fails_keeps_the_previous_chrome(mini):
+    """#1540's edge (CHROME-AUTO-UPDATE-1): the installed app cannot be moved aside, so the swap
+    stops after the previous app was staged; the staged previous app goes back, never away."""
+    mini.install("157.0.8103.79")
+    assert mini.run().returncode == 0
+    mv = mini.bin / "mv"
+    mv.write_text(f'#!/bin/bash\n[ "$1" = "{mini.app}" ] && exit 1\nexec /bin/mv "$@"\n')
+    mv.chmod(0o755)
+    result = mini.run("--restore", "--state", str(mini.state))
+    assert result.returncode == 1 and "could not be moved aside" in result.stderr
+    assert mini.version() == "158.0.8127.37" and mini.version(mini.previous) == "157.0.8103.79"
+    assert mini.leftovers() == []
+
+
+def test_a_restore_leaves_an_unrelated_staged_copy_alone(mini):
+    """Only the previous app the restore staged itself is put back; a leftover staged copy of
+    an interrupted update never becomes the previous Chrome."""
+    mini.install("158.0.8127.37")
+    stage = mini.apps / ".atlas-chrome-new.app" / "Contents"
+    stage.mkdir(parents=True)
+    (stage / "Info.plist").write_text("159.0.1.1")
+    assert mini.run("--restore").returncode == 1
+    assert not mini.previous.exists()
+
+
+@pytest.mark.parametrize(("expect", "code"), [("158.0.8127.37", 0), ("158.0.8127.40", 4)])
+def test_expect_installs_only_that_version(mini, expect, code):
+    """CHROME-AUTO-UPDATE-1: the automatic update names the version the canary proved; Stable
+    offering another one changes nothing (exit 4)."""
+    mini.install("157.0.8103.79")
+    result = mini.run("--expect", expect)
+    assert result.returncode == code, result.stderr
+    assert mini.version() == ("158.0.8127.37" if code == 0 else "157.0.8103.79")
+    if code == 4:
+        assert "not the expected 158.0.8127.40; nothing changed" in result.stdout
+        assert mini.calls("ditto") == [] and mini.leftovers() == []
+
+
+@pytest.mark.parametrize(
+    ("floor", "offered", "code"),
+    [
+        ("160.0.8200.1", "160.0.8200.2", 0),  # the canary proved the major: a later build is fine
+        ("160.0.8200.1", "160.0.8200.1", 0),
+        ("160.0.8200.2", "160.0.8200.1", 4),  # older than what the canary proved
+        ("160.0.8200.1", "161.0.8300.1", 4),  # another major the canary did not prove
+    ],
+)
+def test_expect_major_min_installs_that_major_from_that_version_on(mini, floor, offered, code):
+    mini.install("159.0.8154.1")
+    mini.set("offered", offered)
+    result = mini.run("--expect-major-min", floor)
+    assert result.returncode == code, result.stderr
+    assert mini.version() == (offered if code == 0 else "159.0.8154.1")
+
+
 def test_restore_without_a_previous_chrome_changes_nothing(mini):
     mini.install("158.0.8127.37")
     result = mini.run("--restore")
@@ -333,6 +388,8 @@ def test_status_reports_and_changes_nothing(mini):
         ("--state", "/nonexistent-node-state"),
         ("--color",),
         ("--app",),
+        ("--expect",),
+        ("--expect-major-min",),
     ],
 )
 def test_bad_arguments_are_refused(mini, args):

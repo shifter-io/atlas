@@ -14,6 +14,9 @@ of the next major does not count. Watch keeps both majors, refreshed every CHECK
 the host's from `--version` (chrome.detect), so a Chrome updated on disk counts without a
 restart, and Google's, the last one read kept when a fetch fails. While either is unknown,
 nothing is refused.
+
+The automatic update (chrome_auto.py, CHROME-AUTO-UPDATE-1) reads the same releases with
+stable_release(): the newest full version among them, and since when Google serves it.
 """
 
 from __future__ import annotations
@@ -22,8 +25,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +46,7 @@ PLATFORMS = {"macos": "mac", "linux": "linux"}
 MAJORITY = 0.5  # the share of users a release must be served to
 CHECK_S = 600.0
 FETCH_TIMEOUT_S = 20.0
+FULL_VERSION = re.compile(r"\d{1,4}(\.\d{1,6}){3}")
 
 
 class Outdated(RunRefused):
@@ -65,15 +71,50 @@ def stable_major(answer: Any) -> int | None:
     return max((major for major in majors if major is not None), default=None)
 
 
-def fetch_stable_major(os_name: str) -> int | None:
-    """The current Stable major for this host OS from Google; None when it cannot be read."""
+def version_key(version: str) -> tuple[int, ...]:
+    """A dotted version's numbers, for comparing (158.0.8127.37 < 158.0.8127.40)."""
+    return tuple(int(part) for part in version.split("."))
+
+
+def _serving_since(release: dict) -> datetime | None:
+    serving = release.get("serving")
+    start = serving.get("startTime") if isinstance(serving, dict) else None
+    try:
+        return datetime.fromisoformat(start) if isinstance(start, str) else None
+    except ValueError:
+        return None
+
+
+def stable_release(answer: Any) -> tuple[str, datetime] | None:
+    """The newest full version of the releases stable_major() reads (served to at least
+    MAJORITY of users) and the earliest start of its serving; None when it names none."""
+    releases = answer.get("releases") if isinstance(answer, dict) else None
+    since: dict[str, datetime] = {}
+    for release in releases if isinstance(releases, list) else []:
+        start = _serving_since(release) if served_major(release) is not None else None
+        if start is None or not FULL_VERSION.fullmatch(release["version"]):
+            continue
+        since[release["version"]] = min(since.get(release["version"], start), start)
+    if not since:
+        return None
+    newest = max(since, key=version_key)
+    return newest, since[newest]
+
+
+def fetch_answer(os_name: str) -> Any:
+    """Google's answer of the Stable releases for this host OS; None when it cannot be read."""
     url = RELEASES.format(platform=PLATFORMS[os_name])
     try:
         with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_S) as answer:
-            return stable_major(json.load(answer))
+            return json.load(answer)
     except (OSError, ValueError) as exc:
         log.warning("Chrome Stable version not read (%s)", type(exc).__name__)
         return None
+
+
+def fetch_stable_major(os_name: str) -> int | None:
+    """The current Stable major for this host OS from Google; None when it cannot be read."""
+    return stable_major(fetch_answer(os_name))
 
 
 def behind(host: int | None, stable: int | None) -> bool:

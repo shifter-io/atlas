@@ -4,6 +4,7 @@
 # Written for macOS bash 3.2.
 #
 #   chrome-update.sh [--state <dir>] [--app <path>] [--wait <s>] [--run-minutes <m>] [--dry-run]
+#                    [--expect <version> | --expect-major-min <version>]
 #   chrome-update.sh --restore [--state <dir>] [--app <path>] [--wait <s>] [--run-minutes <m>]
 #   chrome-update.sh --status [--state <dir>] [--app <path>]
 #
@@ -18,12 +19,18 @@
 # Restore: swap that previous app back in, at a quiet moment too (the replaced one is kept in
 # its place, so a second --restore undoes the first). Status: the installed and previous
 # versions and the open runs, changing nothing.
-# Exit: 0 done (or nothing to do), 3 no quiet moment within --wait (nothing changed), 1 an error
-# (the installed app unchanged).
+# The automatic update (browser/chrome_auto.py, CHROME-AUTO-UPDATE-1) names what it may install:
+# --expect only that exact version, --expect-major-min a version of that major at or above it;
+# Stable offering another one changes nothing.
+# Exit: 0 done (or nothing to do), 3 no quiet moment within --wait (nothing changed), 4 Stable
+# offers a version --expect or --expect-major-min refuses (nothing changed), 1 an error (the
+# installed app unchanged).
 set -euo pipefail
 
 APP="/Applications/Google Chrome.app"
 STATE=""
+EXPECT=""
+MAJOR_MIN=""
 MODE=update
 WAIT=3600
 RUN_MINUTES=180
@@ -39,6 +46,8 @@ while [ $# -gt 0 ]; do
     --app) APP=${2:?--app needs a path}; shift 2 ;;
     --state) STATE=${2:?--state needs a folder}; shift 2 ;;
     --wait) WAIT=${2:?--wait needs seconds}; shift 2 ;;
+    --expect) EXPECT=${2:?--expect needs a version}; shift 2 ;;
+    --expect-major-min) MAJOR_MIN=${2:?--expect-major-min needs a version}; shift 2 ;;
     --run-minutes) RUN_MINUTES=${2:?--run-minutes needs minutes}; shift 2 ;;
     --dry-run) MODE=dry; shift ;;
     --restore) MODE=restore; shift ;;
@@ -128,10 +137,18 @@ if [ "$MODE" = status ]; then
 fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/atlas-chrome.XXXXXX")
 MOUNT="$WORK/mnt"
+# A restore stages the previous app itself: one left staged goes back to its place, never away
+# (a swap whose first rename failed must not lose it; #1540).
 cleanup() {
   if [ -d "$MOUNT" ]; then hdiutil detach -quiet "$MOUNT" || true; fi
-  rm -rf "$WORK" "$STAGE"
+  if [ -n "$STAGED" ]; then
+    if [ -e "$STAGE" ] && [ ! -e "$PREV" ]; then mv "$STAGE" "$PREV" || true; fi
+  else
+    rm -rf "$STAGE"
+  fi
+  rm -rf "$WORK"
 }
+STAGED=
 trap cleanup EXIT
 
 if [ "$MODE" = restore ]; then
@@ -139,6 +156,7 @@ if [ "$MODE" = restore ]; then
   [ -n "$previous" ] || die "no previous Chrome kept beside $APP"
   quiet
   mv "$PREV" "$STAGE" || die "the previous app could not be staged"
+  STAGED=1
   swap
   say "restored Chrome ${previous} (Chrome ${installed:-none} kept as the previous one)"
   exit 0
@@ -152,6 +170,16 @@ NEW="$MOUNT/Google Chrome.app"
 offered=$(version_of "$NEW")
 [ -n "$offered" ] || die "the installer's app has no version"
 
+# Whether the offered version is one --expect or --expect-major-min allows.
+allowed() {
+  if [ -n "$EXPECT" ] && [ "$offered" != "$EXPECT" ]; then return 1; fi
+  [ -n "$MAJOR_MIN" ] || return 0
+  [ "${offered%%.*}" = "${MAJOR_MIN%%.*}" ] && ! newer "$MAJOR_MIN" "$offered"
+}
+if ! allowed; then
+  say "Stable offers Chrome ${offered}, not the expected ${EXPECT:-${MAJOR_MIN} or newer}; nothing changed"
+  exit 4
+fi
 if ! newer "$offered" "$installed"; then
   say "current: Chrome ${installed} (Stable offers ${offered})"
   exit 0

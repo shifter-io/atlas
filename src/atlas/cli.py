@@ -367,8 +367,12 @@ def _build_parser() -> tuple[argparse.ArgumentParser, dict]:
     from .browser import node as browser_node
 
     browser_node.register(commands)
+    from .browser import chrome_auto
+
+    chrome_auto.register(commands)
     handlers = _HANDLERS | dict.fromkeys(_CALCULATED, calculated.dispatch)
     handlers |= {"browser": browser_release.dispatch, "browser-node": browser_node.dispatch}
+    handlers["browser-chrome-update"] = chrome_auto.dispatch
     handlers |= dict.fromkeys(fleet.COMMANDS, fleet.dispatch)
     return parser, handlers | _operator_groups(commands)
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import shutil
 import sys
@@ -316,6 +317,15 @@ class ChromeSetup:
     os_name: str
 
 
+def app_file(executable: str | None) -> tuple[int, int] | None:
+    """The executable file's identity (inode, change time); None when it cannot be read."""
+    try:
+        info = os.stat(executable) if executable else None
+    except OSError:
+        return None
+    return (info.st_ino, info.st_mtime_ns) if info else None
+
+
 class ChromeBrowser:
     """The host's Google Chrome: one Playwright driver, and a new Chrome process with a fresh
     profile and fingerprint per try. `identity` is {engine, version, user_agent} once
@@ -325,9 +335,13 @@ class ChromeBrowser:
         self._playwright, self.setup = playwright, setup
         self._tries, self._closed = 0, False
         self.identity: dict[str, str] = {}
+        self._app = app_file(getattr(setup, "executable", None))
 
     def alive(self) -> bool:
-        return not self._closed
+        """Not closed, and its Chrome still the file it launched: a Chrome replaced on disk (an
+        update, chrome_auto.py) is retired before its next try, so the pool launches the new
+        one and its user agent claims the new major (CHROME-AUTO-UPDATE-1)."""
+        return not self._closed and app_file(getattr(self.setup, "executable", None)) == self._app
 
     def abandon(self) -> None:
         """Hung: never leased again; the pool's close stops its driver and the hung Chrome."""

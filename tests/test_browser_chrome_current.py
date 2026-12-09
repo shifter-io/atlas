@@ -17,11 +17,19 @@ from test_browser_node_engines import chrome_state, launches
 from test_browser_rawfiles_host import Kbp7, serve_while
 
 from atlas.browser import chrome, chrome_current
-from atlas.browser.chrome_current import Outdated, Watch, behind, served_major, stable_major
+from atlas.browser.chrome_current import (
+    Outdated,
+    Watch,
+    behind,
+    served_major,
+    stable_major,
+    stable_release,
+)
 from atlas.browser.node import BrowserHost
 from atlas.targets import registry
 
 FETCH = chrome_current.fetch_stable_major  # conftest.py replaces it in every test
+FETCH_ANSWER = chrome_current.fetch_answer  # and this one
 
 
 def release(version, fraction):
@@ -46,6 +54,36 @@ def test_the_current_stable_is_the_newest_major_served_to_most_users():
     # 158 not yet to most users: 157 is the current one.
     assert stable_major({"releases": ANSWER["releases"][:3] + [release("157.0.8103.2", 1)]}) == 157
     assert stable_major({"releases": [release("159.0.8154.1", 0.5)]}) == 159
+
+
+def served(version, fraction, start):
+    return release(version, fraction) | {"serving": {"startTime": start}}
+
+
+def test_the_stable_release_is_the_newest_version_served_to_most_users_and_its_start():
+    """CHROME-AUTO-UPDATE-1: the same releases as stable_major, the newest full version among
+    them and the earliest start of its serving (a version served in two groups started twice)."""
+    answer = {
+        "releases": [
+            served("158.0.8127.37", 1, "2026-11-20T18:00:00.123Z"),
+            served("158.0.8127.40", 0.6, "2026-11-23T17:00:00Z"),
+            served("158.0.8127.40", 0.5, "2026-11-23T09:00:00Z"),
+            served("158.0.8127.51", 0.2, "2026-11-24T09:00:00Z"),  # not to most users yet
+            served("159.0.8154.1", 0.005, "2026-11-24T09:00:00Z"),
+            served("158.0.8127.60", 1, "never"),  # no readable start: not counted
+            release("158.0.8127.61", 1),
+        ]
+    }
+    version, since = stable_release(answer)
+    assert version == "158.0.8127.40" and since.isoformat() == "2026-11-23T09:00:00+00:00"
+    assert stable_major(answer) == 158
+
+
+@pytest.mark.parametrize(
+    "answer", [{}, None, {"releases": [served("158.0", 1, "2026-11-20T18:00:00Z")]}]
+)
+def test_an_answer_with_no_served_full_version_has_no_stable_release(answer):
+    assert stable_release(answer) is None
 
 
 @pytest.mark.parametrize(
@@ -93,6 +131,7 @@ def test_the_fetch_reads_googles_stable_releases_for_the_host_os(monkeypatch, ca
         asked.append((url, timeout))
         return Answer(json.dumps(ANSWER).encode())
 
+    monkeypatch.setattr(chrome_current, "fetch_answer", FETCH_ANSWER)
     monkeypatch.setattr(chrome_current.urllib.request, "urlopen", urlopen)
     assert FETCH("macos") == 158
     assert FETCH("linux") == 158

@@ -304,3 +304,23 @@ async def test_launch_chrome_refusals_leave_nothing_running(monkeypatch, tmp_pat
     with pytest.raises(UserAgentRefused):
         await driver.launch_chrome(fake_chrome(tmp_path, VERSION), country="US", headless=True)
     assert playwright.stopped
+
+
+def test_a_chrome_replaced_on_disk_is_no_longer_alive(tmp_path):
+    """CHROME-AUTO-UPDATE-1: the pool retires a handle whose Chrome file was swapped (an update's
+    two renames), so its next try launches the new Chrome and claims the new major."""
+    app = tmp_path / "Google Chrome"
+    app.write_text("158")
+    browser = handle(Chromium(), executable=str(app))
+    assert browser.alive()
+    staged = tmp_path / "new"
+    staged.write_text("159")
+    app.rename(tmp_path / "previous")
+    staged.rename(app)
+    assert not browser.alive()
+    current = handle(Chromium(), executable=str(app))
+    assert current.alive()  # the new launch is alive
+    app.unlink()
+    assert not current.alive()  # its Chrome is gone
+    browser.abandon()
+    assert not browser.alive()
