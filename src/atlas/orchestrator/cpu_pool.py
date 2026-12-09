@@ -89,11 +89,12 @@ class PoolBusy(Exception):
 
 class PoolFailed(Exception):
     """A call's worker hung past RUN_TIMEOUT_S or died; `repeated` when the same key's call
-    failed so before (within FORGET_S)."""
+    failed so before (within FORGET_S); `out_of_memory` when its run hit the worker's cap
+    (DATA_MAX), which a whole upload's preparation answers on a thread (PREP-POOL-OOM-1)."""
 
-    def __init__(self, reason: str, repeated: bool = False):
+    def __init__(self, reason: str, repeated: bool = False, out_of_memory: bool = False):
         super().__init__(reason)
-        self.repeated = repeated
+        self.repeated, self.out_of_memory = repeated, out_of_memory
 
 
 def default_workers() -> int:
@@ -281,20 +282,24 @@ class CpuPool:
             self._renew(executor, f"a run took over {RUN_TIMEOUT_S:g} s", killed=True)
             raise self._failure(key, f"it ran over {RUN_TIMEOUT_S:g} s") from None
         except MemoryError:  # the worker's cap (DATA_MAX); the worker itself goes on
-            raise self._failure(key, "it ran out of memory") from None
+            raise self._failure(key, "it ran out of memory", out_of_memory=True) from None
         except asyncio.CancelledError:
             if _cancelling() or future is None or not future.cancelled():
                 raise
             raise PoolFailed("its run was cancelled with the workers") from None
 
-    def _failure(self, key: Any, reason: str) -> PoolFailed:
+    def _failure(self, key: Any, reason: str, out_of_memory: bool = False) -> PoolFailed:
         self._stats["failed"] += 1
         now = time.monotonic()
         self._failed = {k: at for k, at in self._failed.items() if now - at < FORGET_S}
         repeated = key is not None and key in self._failed
         if key is not None:
             self._failed[key] = now
-        return PoolFailed(reason, repeated=repeated)
+        return PoolFailed(reason, repeated=repeated, out_of_memory=out_of_memory)
+
+    def forget(self, key: Any) -> None:
+        """Forget `key`'s failed call: its next failure is a first one (PREP-POOL-OOM-1)."""
+        self._failed.pop(key, None)
 
     def _renew(self, executor: ProcessPoolExecutor, reason: str, killed: bool = False) -> None:
         """Replace `executor` (once, however many calls saw it fail) and kill its workers;
