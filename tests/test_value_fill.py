@@ -26,7 +26,7 @@ from atlas.calculated.value_all import (
 
 CONFIG, _ = load("configs/methodology.toml")
 CARDS = card_targets(CONFIG)
-HTTP, BROWSER = CARDS[:2], CARDS[2:]
+BROWSER = CARDS[2:]
 AS_OF = datetime(2027, 1, 10, 12, tzinfo=UTC)
 # Two tries per success, 0.5 MB a try in 24 hours; 4 tries per success, 1 MB a try in 30 days.
 DAY = {"completed": 1000, "successes": 500, "bytes_up": 1e8, "bytes_down": 4e8}
@@ -215,3 +215,16 @@ def test_a_filled_cost_is_the_lower_bounds_worst_only_where_no_member_has_its_ow
     low, filled = by_rank_all(members(failed, targets(WEEK, others)), 2)
     assert low["inputs"]["cost_per_1k_all_targets"] == pytest.approx((7 * 4 + 8) / 8)
     assert full["inputs"]["cost_per_1k_all_targets"] == pytest.approx(4)
+
+
+def test_a_browser_target_without_bytes_in_7_days_is_filled_not_carried_over():
+    """No amazon_pdp run in 24 hours and tries without wire bytes in 7 days: the 24h bill costs
+    it from 30 days, and it is not listed as carried over from the 7 days."""
+    day = targets(DAY, [t for t in CARDS if t != "amazon_pdp"])
+    week = targets(WEEK, CARDS)
+    week["amazon_pdp"]["metrics"] |= {"bytes_up": None, "bytes_down": None}
+    values = network(day, week, targets(MONTH, CARDS))
+    assert values["24h"]["inputs"]["filled_targets"] == [{"target": "amazon_pdp", "range": "30d"}]
+    [scored] = by_rank_all([values["24h"]], 1)
+    assert scored["inputs"]["carried_over_all_targets"] == {}
+    assert scored["inputs"]["stale"] is False

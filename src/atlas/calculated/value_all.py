@@ -40,10 +40,11 @@ our side: a paused browser entry, runs left out) takes its tries per success and
 from the network's shortest longer range that has a cost for it (VALUE-FILL-1, fill(): the 24h
 window's HTTP targets 7d then 30d, its browser targets 30d, the 7d window 30d), so the bill stays
 over all the card targets, comparable with every other member's; the component lists them in
-"filled_targets" ([{target, range}]). It is priced at its window's price and standard page, and
-the standard pages and the lower bound's highest costs count a filled target only where no member
-has its own, so no other member's bill moves. A target without successes is the network's own result and is not filled;
-one with a cost in no range stays missing.
+"filled_targets" ([{target, range}]); it is not carried over. It is priced at its window's price
+and standard page, and the standard pages and the lower bound's highest costs count a filled
+target only where no member has its own, so no other member's bill moves. A target without
+successes is the network's own result and is not filled; one with a cost in no range stays
+missing.
 """
 
 from __future__ import annotations
@@ -264,10 +265,12 @@ def _figures(c, pages):
     carried = (c.get("inputs") or {}).get("carried_over_all_targets") or {}
     if c["value"] is None:  # nothing is carried over into a component without a price
         carried = {}
+    filled = (c.get("inputs") or {}).get("filled_targets") or []
+    kept = set(missing) | {x["target"] for x in filled}  # a filled target is not carried over
     return {
         "window": (c.get("inputs") or {}).get("browser_window"),
-        "carried": {t: hours for t, hours in carried.items() if t not in missing},
-        "filled": (c.get("inputs") or {}).get("filled_targets") or [],
+        "carried": {t: hours for t, hours in carried.items() if t not in kept},
+        "filled": filled,
         "costs": costs,
         "cost": cost,
         "partial": partial,
