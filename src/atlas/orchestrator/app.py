@@ -34,7 +34,8 @@ PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in 
 ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads; 0 turns
 the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1). LOOP-IO-1: with the pool
 and ATLAS_UPLOAD_PREP_POOL=1 (default 0, off), each census and pulse upload is prepared
-(extracted, checked, re-enriched) in one of its tasks. POOL-DATA-MAX-1: each worker's memory
+(extracted, checked, re-enriched) in one of its tasks; one that runs out of the worker's memory
+is prepared on threads instead (PREP-POOL-OOM-1). POOL-DATA-MAX-1: each worker's memory
 cap is ATLAS_UPLOAD_CPU_DATA_MAX MiB (512 to 2048, default 1024), and the start keeps N x cap +
 3.5 GiB within the unit's MemoryMax (its cgroup's, else 12 GiB), lowering N with a warning.
 """
