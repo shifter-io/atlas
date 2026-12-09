@@ -56,6 +56,10 @@ type WindowFigures struct {
 	// the hours since its last run (COVERAGE-ALERT-1); {} when none, nil
 	// without a snapshot product.
 	CarriedOverTargetsAllTargets map[string]Num `json:"carriedOverTargetsAllTargets"`
+	// FilledTargetsAllTargets is each card target with no cost in the range
+	// that the bill costs from the network's shortest longer range that has
+	// one (VALUE-FILL-1); [] when none, nil without a snapshot product.
+	FilledTargetsAllTargets []model.FilledTarget `json:"filledTargetsAllTargets"`
 	// SuccessRateAllTargets is the success rate behind the 8-target bill:
 	// the mean over the card targets of successes ÷ tries, the same tries
 	// the bill prices (successRateOver, SUCCESS-ALL-1); null when a card

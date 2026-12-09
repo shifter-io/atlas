@@ -34,6 +34,17 @@ window is carried over: the component lists it with the hours since its last obs
 wider window ("carried_over_all_targets") and is "stale"; with no run in the wider window either,
 it is missing as before. The component names the window ("browser_window", None when its
 own window priced every target), so the site API costs each target the same way.
+
+A card target that still has no run or no wire bytes in the window it is priced from (a gap on
+our side: a paused browser entry, runs left out) takes its tries per success and bytes per try
+from the network's shortest longer range that has a cost for it (VALUE-FILL-1, fill(): the 24h
+window's HTTP targets 7d then 30d, its browser targets 30d, the 7d window 30d), so the bill stays
+over all the card targets, comparable with every other member's; the component lists them in
+"filled_targets" ([{target, range}]); it is not carried over. It is priced at its window's price
+and standard page, and the standard pages and the lower bound's highest costs count a filled
+target only where no member has its own, so no other member's bill moves. A target without
+successes is the network's own result and is not filled; one with a cost in no range stays
+missing.
 """
 
 from __future__ import annotations
@@ -50,6 +61,8 @@ HOURS = {"24h": 24, "7d": 168, "30d": 720}  # a window label's length
 SPAN = 4
 # Why a target has no cost of its own (the API's naReason codes).
 NO_RUN, NO_SUCCESSES, NOT_MEASURED, CATALOG = "no_run", "no_successes", "not_measured", "catalog"
+# The reasons a target's cost is filled from a longer range (fill()): gaps on our side.
+FILLED = (NO_RUN, NOT_MEASURED)
 COST_MISSING = (
     "A card target without a run or wire bytes, or without a cost on any network, to price "
     "1,000 successful requests over the card targets"
@@ -144,11 +157,33 @@ def reprice(value, own, wide, config, as_of):
 
 def reprice_windows(windows, values, config, as_of):
     """reprice() each window's value component (values: {label: component}) whose window is
-    shorter than the browser window, from windows ({label: {"targets": ...}})."""
+    shorter than the browser window, from windows ({label: {"targets": ...}}), then fill() it."""
     for label, value in values.items():
         wide = wider(label, config)
         if wide in windows and value.get("inputs"):
             reprice(value, windows[label]["targets"], windows[wide]["targets"], config, as_of)
+        if value.get("inputs"):
+            fill(value, label, windows, config)
+
+
+def fill(value, label, windows, config):
+    """Give each card target of window `label`'s value component without a run or wire bytes
+    the cost figures of the network's shortest range longer than the window it is priced from
+    (its browser window for a repriced browser target) that has a cost (VALUE-FILL-1), in place,
+    and list them in inputs["filled_targets"] ([{target, range}]). Without a price nothing is."""
+    figures, filled = value["inputs"].get("all_targets") or {}, []
+    browser = value["inputs"].get("browser_window")
+    for t, (_, why, _) in figures.items():
+        if value["value"] is None or why not in FILLED:
+            continue
+        own = browser if browser and t not in http_difficulty(config) else label
+        for longer in sorted((w for w in windows if HOURS[w] > HOURS[own]), key=HOURS.get):
+            found = target_cost(value["value"], _metrics(windows[longer]["targets"], t))
+            if found[1] is None:
+                figures[t] = found
+                filled.append({"target": t, "range": longer})
+                break
+    value["inputs"]["filled_targets"] = filled
 
 
 def _metrics(targets, target):
@@ -170,9 +205,9 @@ def by_rank_all(raw, peers):
     """Value components on the all-targets cost: raw are the members' value components from
     product_inputs() (the price as value, target_costs() in inputs["all_targets"]); peers is the
     leader() count kept in the inputs. The value is proportional() to the median bill."""
-    pages = standard_pages([(c.get("inputs") or {}).get("all_targets") or {} for c in raw])
+    pages = _pages(raw)
     found = [_figures(c, pages) for c in raw]
-    worst = _worst([f["costs"] for f in found])
+    worst = _worst(found)
     for c, f in zip(raw, found, strict=True):
         if c["value"] is not None:  # no lower bound without a price
             _lower_bound(f, worst)
@@ -196,6 +231,7 @@ def by_rank_all(raw, peers):
                     "browser_window": f["window"],
                     "carried_over_all_targets": f["carried"],
                     "stale": bool(f["carried"]),
+                    "filled_targets": f["filled"],
                     "page_bytes_all_targets": pages,
                     "rank": rank,
                     "ranked": n,
@@ -206,6 +242,21 @@ def by_rank_all(raw, peers):
     return out
 
 
+def _pages(raw):
+    """The standard pages of the members' raw value components: from their own figures, a
+    filled one (fill()) counting only for a target no member measured in the window."""
+    inputs = [c.get("inputs") or {} for c in raw]
+    split = [_split(i.get("all_targets") or {}, i.get("filled_targets")) for i in inputs]
+    return standard_pages([f for _, f in split]) | standard_pages([o for o, _ in split])
+
+
+def _split(figures, filled):
+    """(own, filled): a member's per-target figures without and with its filled targets."""
+    names = {x["target"] for x in filled or []}
+    own = {t: x for t, x in figures.items() if t not in names}
+    return own, {t: x for t, x in figures.items() if t in names}
+
+
 def _figures(c, pages):
     """A raw value component's target costs (priced() at the standard pages) and bill."""
     figures = (c.get("inputs") or {}).get("all_targets") or {}
@@ -214,9 +265,12 @@ def _figures(c, pages):
     carried = (c.get("inputs") or {}).get("carried_over_all_targets") or {}
     if c["value"] is None:  # nothing is carried over into a component without a price
         carried = {}
+    filled = (c.get("inputs") or {}).get("filled_targets") or []
+    kept = set(missing) | {x["target"] for x in filled}  # a filled target is not carried over
     return {
         "window": (c.get("inputs") or {}).get("browser_window"),
-        "carried": {t: hours for t, hours in carried.items() if t not in missing},
+        "carried": {t: hours for t, hours in carried.items() if t not in kept},
+        "filled": filled,
         "costs": costs,
         "cost": cost,
         "partial": partial,
@@ -226,7 +280,14 @@ def _figures(c, pages):
     }
 
 
-def _worst(all_costs):
+def _worst(found):
+    """The highest cost per target among the members (_figures()) that have one of their own, a
+    filled one counting only for a target no member has its own cost on."""
+    split = [_split(f["costs"], f["filled"]) for f in found]
+    return _highest([f for _, f in split]) | _highest([o for o, _ in split])
+
+
+def _highest(all_costs):
     """The highest cost per target among the members that have one."""
     worst = {}
     for costs in all_costs:

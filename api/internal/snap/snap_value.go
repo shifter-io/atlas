@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/shifter-io/atlas/api/internal/jsnum"
+	"github.com/shifter-io/atlas/api/internal/model"
 )
 
 // AllTargets is the 8-target bill the value component publishes with its
@@ -29,6 +30,10 @@ type AllTargets struct {
 	// try is priced at (VALUE-FAIL-1: the median of the kind's networks);
 	// nil in a payload from before it, whose costs priced their own bytes.
 	Pages map[string]float64
+	// Filled is each card target with no cost in the range, costed from the
+	// network's shortest longer range that has one (VALUE-FILL-1), in card
+	// order; [] when none.
+	Filled []model.FilledTarget
 }
 
 // AllTargets is the component's published 8-target bill; published is false
@@ -36,17 +41,18 @@ type AllTargets struct {
 // VALUE-ALL-RANK-1, or a component that is not the value one).
 func (c Component) AllTargets() (a AllTargets, published bool) {
 	var in struct {
-		Cost       *float64           `json:"cost_per_1k_all_targets"`
-		Partial    *float64           `json:"partial_cost_per_1k_all_targets"`
-		Counted    *float64           `json:"targets_counted_all_targets"`
-		Missing    []string           `json:"missing_targets_all_targets"`
-		LowerBound *bool              `json:"cost_is_lower_bound"`
-		Window     *string            `json:"browser_window"`
-		Carried    map[string]float64 `json:"carried_over_all_targets"`
-		Pages      map[string]float64 `json:"page_bytes_all_targets"`
+		Cost       *float64             `json:"cost_per_1k_all_targets"`
+		Partial    *float64             `json:"partial_cost_per_1k_all_targets"`
+		Counted    *float64             `json:"targets_counted_all_targets"`
+		Missing    []string             `json:"missing_targets_all_targets"`
+		LowerBound *bool                `json:"cost_is_lower_bound"`
+		Window     *string              `json:"browser_window"`
+		Carried    map[string]float64   `json:"carried_over_all_targets"`
+		Pages      map[string]float64   `json:"page_bytes_all_targets"`
+		Filled     []model.FilledTarget `json:"filled_targets"`
 	}
 	if len(c.Inputs) == 0 || json.Unmarshal(c.Inputs, &in) != nil || in.LowerBound == nil {
-		return AllTargets{Cost: jsnum.NaN, Partial: jsnum.NaN, Missing: []string{}, Carried: map[string]float64{}}, false
+		return AllTargets{Cost: jsnum.NaN, Partial: jsnum.NaN, Missing: []string{}, Carried: map[string]float64{}, Filled: []model.FilledTarget{}}, false
 	}
 	a = AllTargets{Cost: numOf(in.Cost), Partial: numOf(in.Partial), Missing: in.Missing, LowerBound: *in.LowerBound}
 	if in.Counted != nil {
@@ -58,9 +64,12 @@ func (c Component) AllTargets() (a AllTargets, published bool) {
 	if in.Window != nil {
 		a.BrowserWindow = *in.Window
 	}
-	a.Carried, a.Pages = in.Carried, in.Pages
+	a.Carried, a.Pages, a.Filled = in.Carried, in.Pages, in.Filled
 	if a.Carried == nil {
 		a.Carried = map[string]float64{}
+	}
+	if a.Filled == nil {
+		a.Filled = []model.FilledTarget{}
 	}
 	return a, true
 }

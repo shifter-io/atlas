@@ -115,6 +115,7 @@ def test_eighteen_places_score_in_proportion_to_the_median_bill():
         "browser_window": None,
         "carried_over_all_targets": {},
         "stale": False,
+        "filled_targets": [],
         "page_bytes_all_targets": dict.fromkeys(CARDS, PAGE),
         "rank": 3,
         "ranked": 18,
