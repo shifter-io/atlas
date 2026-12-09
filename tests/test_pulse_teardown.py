@@ -146,7 +146,8 @@ async def test_a_marked_pulse_droplet_made_before_its_request_is_refused(tmp_pat
         reason = await pulse_fleet.retire_recorded(
             tmp_path, records_, NODE, DEV, cloud, FakeClock()
         )
-    assert reason == "OwnershipError" and rid in fake.droplets and not fake.deleted
+    assert reason == "OwnershipError (in none of ours)"  # LeftClick Production: not ours
+    assert rid in fake.droplets and not fake.deleted
     [line] = audit(tmp_path)
     assert (line["result"], line["path"], line["checks"]["project"]) == ("refused", "normal", False)
 

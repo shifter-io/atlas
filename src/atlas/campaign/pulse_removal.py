@@ -120,6 +120,16 @@ async def adopt_unsure(hour_root: Path, cloud, exclude=frozenset()) -> list[dict
     ]
 
 
+def recovered(records: dict) -> list[dict]:
+    """The records whose droplet the guard recovered from our project Atlas into Dev Resources
+    before removing it (scope._recover, PULSE-TEARDOWN-3): name, id and the project it was in."""
+    return [
+        {"name": name, "id": r.droplet_id, "from": r.error_detail["assign_recovered_from"]}
+        for name, r in sorted(records.items())
+        if (r.error_detail or {}).get("assign_recovered_at")
+    ]
+
+
 def pending(hour_root: Path) -> list[str]:
     """The ledger's recorded nodes not destroyed: the only ones an hour's removal and the
     dead-run sweep remove; never an unsure create (PULSE-TEARDOWN-2)."""
@@ -224,18 +234,21 @@ async def remove_leftovers(root: Path, old: list, cloud, clock, watch: Watch) ->
         if droplet.id in ledgers:
             hour_root, name, _ = ledgers[droplet.id]
             by_root.setdefault(hour_root, {})[name] = droplet.id
-    reasons, stuck = {}, {}
+    reasons, stuck, moved = {}, {}, {}
     for hour_root, names in sorted(by_root.items()):
         may_go, kept, runs = await _idle_only(watch, hour_root, sorted(names), clock)
         removed = await retire_many(hour_root, may_go, cloud, clock)
         for name, reason in (kept | removed).items():
             reasons[names[name]] = reason
         stuck |= {names[name]: list(of) for name, of in runs.items()}
+        mine = {name: r for name, r in pulse_fleet.load_nodes(hour_root).items() if name in may_go}
+        moved |= {item["id"]: item["from"] for item in recovered(mine)}
     return [
         {"name": d.name, "id": d.id, "created_at": d.created_at.isoformat()}
         | {"removed": d.id in reasons and not reasons[d.id]}
         | {"reason": reasons[d.id] if d.id in reasons else "in no hour ledger"}
         | ({"stuck": stuck[d.id]} if d.id in stuck else {})
+        | ({"recovered_from": moved[d.id]} if d.id in moved else {})
         for d in sorted(old, key=lambda d: d.name)
     ]
 
