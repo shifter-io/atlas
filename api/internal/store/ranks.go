@@ -34,7 +34,7 @@ const RankHistoryDays = 30
 // rankHistorySQL is every ranked head network of each published build of the
 // RankHistoryDays before the build $1, oldest first, and every one the API
 // ranks by its expired last good score (RankRow.Expired: a measured 30d
-// window, its rank 0). The calculator keeps one published build a day for
+// window, its rank 0, its value by the build's methodology). The calculator keeps one published build a day for
 // 30 days (calculated/store_retention.py).
 const rankHistorySQL = `SELECT b.as_of, n->>'id', coalesce((n->'windows'->'30d'->'scores'->'balanced'->>'rank')::integer, 0),
  coalesce((n->'windows'->'30d'->'scores'->'balanced'->>'score')::float8, 'NaN'::float8),
@@ -49,6 +49,7 @@ const rankHistorySQL = `SELECT b.as_of, n->>'id', coalesce((n->'windows'->'30d'-
   AND (jsonb_typeof(n->'windows'->'30d'->'scores'->'balanced'->'rank') = 'number'
    OR (n->'windows'->'30d'->'scores'->'balanced'->>'state' = 'expired'
     AND jsonb_typeof(n->'windows'->'30d'->'scores'->'balanced'->'score') = 'number'
+    AND n->'windows'->'30d'->'scores'->'balanced'->>'methodology_id' = b.methodology_id
     AND coalesce(n->'windows'->'30d'->'standing'->>'status', 'measured') NOT IN ('frozen', 'stopped')))
  ORDER BY b.as_of, 2`
 

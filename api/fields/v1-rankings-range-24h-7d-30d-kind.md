@@ -158,7 +158,9 @@ value (no floor), in the same ranking and numbering as above, and serves it with
 Every row carries `scoreState` (`ready`, `retained`, `expired`, `historical`, `incomplete`; the
 `score_state` set of `/v1/codes`) and `scoredAt` (ISO; null without a value). A held network's
 expired score keeps the held rule; an expired score without a value (never ready) stays
-unranked; the Success x/10, challenge, browser and target score ranks are not affected.
+unranked, and so does one whose value is by an earlier methodology (its `methodology_id` is not
+the snapshot's: a retained score of an earlier methodology is `historical`, unranked, and stays
+so when it expires, though the framework then marks it `expired`); the Success x/10, challenge, browser and target score ranks are not affected.
 `previousRank`: the framework's previous ranks of the other networks come from a ranking without
 a network that was already expired in the build before, so each network below such a network
 has its `previousRank` moved one place down per such network above it, and a network that kept

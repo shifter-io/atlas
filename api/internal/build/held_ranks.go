@@ -50,7 +50,7 @@ const scoreHeld = "held"
 type heldGroup struct{ kind, cohort, label string }
 
 // rankHeld ranks, in place, every kind, cohort and range of s that holds a
-// held window or a last good one (lastGood).
+// held window or a last good one (lastGoodRule).
 func rankHeld(s *snap.Snapshot) {
 	if s == nil {
 		return
@@ -62,9 +62,10 @@ func rankHeld(s *snap.Snapshot) {
 			groups[g] = append(groups[g], w)
 		}
 	}
+	lastGood := lastGoodRule(s.Methodology.ID)
 	for _, ws := range groups {
 		if slices.ContainsFunc(ws, snap.Window.Held) || slices.ContainsFunc(ws, lastGood) {
-			rankHeldGroup(ws)
+			rankHeldGroup(ws, lastGood)
 		}
 	}
 }
@@ -72,11 +73,11 @@ func rankHeld(s *snap.Snapshot) {
 // rankHeldGroup ranks one group's balanced scores, overalls and target
 // scores; a ranking without a held member (the balanced one: nor a last good
 // one) keeps the calculation's ranks.
-func rankHeldGroup(ws []snap.Window) {
-	balanced, others, above := &heldRanking{}, map[string]*heldRanking{}, expiredAbove(ws)
+func rankHeldGroup(ws []snap.Window, lastGood func(snap.Window) bool) {
+	balanced, others, above := &heldRanking{}, map[string]*heldRanking{}, expiredAbove(ws, lastGood)
 	for _, w := range ws {
 		if s, ok := w.Scores[RankingProfile]; ok {
-			balanced.add(w, scoreRef{s.Score, s.Rank, balancedRanked(w, s), true, false, balancedSetter(w, above(s.Score))})
+			balanced.add(w, scoreRef{s.Score, s.Rank, balancedRanked(w, s, lastGood), true, false, balancedSetter(w, above(s.Score))})
 			balanced.held = balanced.held || lastGood(w)
 		}
 		for key, ref := range scoreRefs(w) {

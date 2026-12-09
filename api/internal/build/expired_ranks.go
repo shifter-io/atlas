@@ -22,16 +22,21 @@ import (
 // scoreExpired is the state of a score past its valid_until.
 const scoreExpired = "expired"
 
-// lastGood is whether window w is measured (not held) and its balanced
-// score is expired with a value: ranked by that value.
-func lastGood(w snap.Window) bool {
-	s, ok := w.Scores[RankingProfile]
-	return ok && !w.Held() && s.State == scoreExpired && s.Score.OK()
+// lastGoodRule is, for the snapshot's methodology id, whether window w is
+// measured (not held) and its balanced score is expired with a value by
+// that methodology: ranked by that value. An expired value of an earlier
+// methodology is not (retain() keeps a retained one of an earlier
+// methodology as historical, unranked, but an expired one stays expired).
+func lastGoodRule(methodology string) func(w snap.Window) bool {
+	return func(w snap.Window) bool {
+		s, ok := w.Scores[RankingProfile]
+		return ok && !w.Held() && s.State == scoreExpired && s.Score.OK() && s.MethodologyID == methodology
+	}
 }
 
 // balancedRanked is whether window w's balanced score s is ranked by its
 // value: ready or retained (window_scoring.py rank()), or a last good one.
-func balancedRanked(w snap.Window, s snap.Score) bool {
+func balancedRanked(w snap.Window, s snap.Score, lastGood func(snap.Window) bool) bool {
 	return s.State == "ready" || s.State == "retained" || lastGood(w)
 }
 
@@ -44,7 +49,7 @@ func balancedRanked(w snap.Window, s snap.Score) bool {
 // network turns ready again, the stored previous ranks of the build before
 // lack it the same way for that one build: the snapshot cannot tell a
 // returning network from a new one.
-func expiredAbove(ws []snap.Window) func(Num) Num {
+func expiredAbove(ws []snap.Window, lastGood func(snap.Window) bool) func(Num) Num {
 	var values []Num
 	for _, w := range ws {
 		if s := w.Scores[RankingProfile]; lastGood(w) && !s.PreviousRank.OK() {

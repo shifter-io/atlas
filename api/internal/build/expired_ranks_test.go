@@ -15,20 +15,25 @@ import (
 // EXPIRED-LASTGOOD-1: a measured network's expired Atlas Score is ranked and
 // served as its last good value, never N/A.
 
-const expiredScoredAt = "2026-12-08T10:00:00+00:00"
+const (
+	expiredScoredAt = "2026-12-08T10:00:00+00:00"
+	// expiredMethod is the test snapshot's methodology id.
+	expiredMethod = "method-now"
+)
 
 // expiredWindow is a 7d window with a balanced score of value, state, rank
 // and previous rank, measured or held (status).
 func expiredWindow(value Num, state string, rank, previous Num, status string) snap.Window {
 	at := expiredScoredAt
 	return snap.Window{
-		Scores:   map[string]snap.Score{RankingProfile: {Score: value, Rank: rank, PreviousRank: previous, State: state, ScoredAt: &at}},
+		Scores: map[string]snap.Score{RankingProfile: {Score: value, Rank: rank, PreviousRank: previous, State: state, ScoredAt: &at,
+			MethodologyID: expiredMethod}},
 		Standing: &snap.WindowStanding{Status: status},
 	}
 }
 
 func expiredSnapshot(windows map[string]snap.Window) *snap.Snapshot {
-	s := &snap.Snapshot{}
+	s := &snap.Snapshot{Methodology: snap.Methodology{ID: expiredMethod}}
 	for _, id := range slices.Sorted(maps.Keys(windows)) {
 		s.Products = append(s.Products, snap.Product{Provider: id, Kind: "residential", Cohort: "c", Windows: map[string]snap.Window{"7d": windows[id]}})
 	}
@@ -117,11 +122,18 @@ func TestAHeldExpiredScoreFollowsTheHeldRule(t *testing.T) {
 	sameRanks(t, ranks("ready"), want)
 }
 
-// No expired window with a value, or one without a value (never ready),
-// leaves every rank as published, even ranks no rule would give.
+// No expired window with a value, one without a value (never ready), or
+// one whose value is by an earlier methodology (expired from historical:
+// retain() keeps it expired) leaves every rank as published, even ranks no
+// rule would give.
 func TestWithoutALastGoodScoreRanksAreLeftAsPublished(t *testing.T) {
 	t.Parallel()
+	old := expiredWindow(85, scoreExpired, nan, nan, snap.StandingMeasured)
+	score := old.Scores[RankingProfile]
+	score.MethodologyID = "method-before"
+	old.Scores[RankingProfile] = score
 	s := expiredSnapshot(map[string]snap.Window{
+		"old":   old,
 		"a":     expiredWindow(80, "ready", 2, 5, snap.StandingMeasured),
 		"b":     expiredWindow(90, "retained", 1, 1, snap.StandingMeasured),
 		"never": expiredWindow(nan, scoreExpired, nan, nan, snap.StandingMeasured),
@@ -161,6 +173,7 @@ func TestTheRankingsServeAnExpiredScore(t *testing.T) {
 			editWindow(doc, slug, "7d", func(w map[string]any) {
 				b := w["scores"].(map[string]any)["balanced"].(map[string]any)
 				b["rank"], b["previous_rank"], b["state"], b["scored_at"] = rank, rank, "ready", expiredScoredAt
+				b["methodology_id"] = doc["methodology"].(map[string]any)["id"]
 			})
 		}
 		editWindow(doc, "net01", "7d", func(w map[string]any) {

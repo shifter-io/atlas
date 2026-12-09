@@ -141,35 +141,22 @@ func TestTheRankHistoryMarksAHeldNetwork(t *testing.T) {
 // expired score the calculation left unranked (rank 0, Expired), and the
 // movers place that build by score as the API ranked it. Three days ago
 // acme's 95 had expired: the API ranked it 1st and shifter 2nd, as now, so
-// neither moved (shifter's stored 1st was from a ranking without acme).
+// neither moved (shifter's stored 1st was from a ranking without acme). Ten
+// days ago acme's expired value was by an earlier methodology: not read.
 func TestTheRankHistoryReadsAnExpiredScore(t *testing.T) {
 	t.Parallel()
 	db, _ := networkLists(t)
 	now := time.Date(2026, 11, 17, 3, 5, 0, 0, time.UTC)
-	var doc map[string]any
-	if err := json.Unmarshal(rankedHead(t, now.Add(-3*24*time.Hour), 1, 0), &doc); err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range doc["networks"].([]any) {
-		n := raw.(map[string]any)
-		b := n["windows"].(map[string]any)["30d"].(map[string]any)["scores"].(map[string]any)["balanced"].(map[string]any)
-		b["score"], b["state"] = 90.0, "ready"
-		if n["provider"] == "acme" {
-			b["score"], b["state"], b["rank"], b["previous_rank"] = 95.0, "expired", nil, nil
-		}
-	}
-	expired, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Publish(t, expired)
+	db.Publish(t, expiredHead(t, now.Add(-10*24*time.Hour), "method-before"))
+	db.Publish(t, expiredHead(t, now.Add(-3*24*time.Hour), ""))
 	db.Publish(t, rankedHead(t, now, 2, 1))
 	in := load(t, db)
 	var got []string
 	for _, r := range in.Ranks {
 		got = append(got, r.Network+" "+strconv.Itoa(int(r.Rank))+" "+strconv.FormatBool(r.Expired)+" "+strconv.FormatFloat(r.Score, 'f', -1, 64))
 	}
-	if want := []string{"acme:residential:network 0 true 95", "shifter:residential:network 1 false 90"}; !slices.Equal(got, want) {
+	if want := []string{"shifter:residential:network 1 false 90",
+		"acme:residential:network 0 true 95", "shifter:residential:network 1 false 90"}; !slices.Equal(got, want) {
 		t.Fatalf("ranks %v, want %v", got, want)
 	}
 	res, err := build.Build(in)
@@ -179,4 +166,31 @@ func TestTheRankHistoryReadsAnExpiredScore(t *testing.T) {
 	if m := res.Pages.Changelog["7d"].Movers; len(m) != 0 {
 		t.Errorf("acme and shifter kept their places: movers %+v", m)
 	}
+}
+
+// expiredHead is rankedHead as of asOf with shifter ready at 90, ranked 1st,
+// and acme's 95 expired, unranked, its value by methodology (the build's
+// when "").
+func expiredHead(t *testing.T, asOf time.Time, methodology string) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(rankedHead(t, asOf, 1, 0), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if methodology == "" {
+		methodology = doc["methodology"].(map[string]any)["id"].(string)
+	}
+	for _, raw := range doc["networks"].([]any) {
+		n := raw.(map[string]any)
+		b := n["windows"].(map[string]any)["30d"].(map[string]any)["scores"].(map[string]any)["balanced"].(map[string]any)
+		b["score"], b["state"] = 90.0, "ready"
+		if n["provider"] == "acme" {
+			b["score"], b["state"], b["rank"], b["previous_rank"], b["methodology_id"] = 95.0, "expired", nil, nil, methodology
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
