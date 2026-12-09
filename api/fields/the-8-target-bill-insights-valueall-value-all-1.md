@@ -23,3 +23,17 @@ detail (`byTarget`), which shows each target's own cost only, at the published s
 (`mbPerTry` stays the network's own): a target counted at the kind's highest cost in a lower-bound
 bill keeps a null cost there (`no_successes`).
 
+**A filled target (VALUE-FILL-1).** A card target with no cost of its own in the window its cost
+is priced from, for a gap on our side (no run, or runs without wire bytes), takes its tries per
+success and wire bytes per try from the network's shortest longer range that has a cost: the 24h
+range's HTTP targets from 7d, then 30d; its browser targets (priced over 7 days) and the 7d
+range's targets from 30d. The calculation prices it at the range's list rate and standard page,
+counts it in the bill over all 8 targets (so the bill stays comparable with the other networks'
+8-target bills, and is ranked like any other), and lists it in the value component's
+`inputs.filled_targets` (`[{target, range}]`), which the API serves as
+`insights.valueAll.rows[].filledTargets` and the range figures' `filledTargetsAllTargets` (`[]`
+when none). A standard page counts a filled target's bytes only when no network of the kind
+measured the target in the window, so no other network's bill moves. A target without a success
+is the network's own result and is not filled; a target with a cost in no range stays missing.
+`byTarget` shows the range's own detail for a filled target (no run).
+

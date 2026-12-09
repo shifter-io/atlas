@@ -3,6 +3,7 @@ package build
 import (
 	"sort"
 
+	"github.com/shifter-io/atlas/api/internal/model"
 	"github.com/shifter-io/atlas/api/internal/snap"
 )
 
@@ -62,6 +63,10 @@ type ValueAllRow struct {
 	// CarriedOverTargets is each card target priced from the last 7 days
 	// with no run in the range: the hours since its last run (pricedWindow).
 	CarriedOverTargets map[string]Num `json:"carriedOverTargets"`
+	// FilledTargets is each card target with no cost in the range that the
+	// bill costs from the network's shortest longer range that has one
+	// (VALUE-FILL-1); [] when none.
+	FilledTargets []model.FilledTarget `json:"filledTargets"`
 	NAList
 	priced bool
 }
@@ -166,7 +171,7 @@ func homeValueAll(c *Context, rows []RankingRow, rangeID string) HomeValueAll {
 // valueAllRow is r's bill over targets from e's residential window.
 func valueAllRow(r RankingRow, e *entry, targets []string, rangeID string) ValueAllRow {
 	price, w, value := nan, snap.EmptyWindow(), snap.Component{}
-	row := ValueAllRow{Slug: r.Slug, Name: r.Name, BasisPlanGb: nan, CarriedOverTargets: map[string]Num{}}
+	row := ValueAllRow{Slug: r.Slug, Name: r.Name, BasisPlanGb: nan, CarriedOverTargets: map[string]Num{}, FilledTargets: []model.FilledTarget{}}
 	if e != nil {
 		if pm := e.P.ProductMeasurements.Get(valueAllKind); pm != nil {
 			price, row.PriceBasis, row.BasisPlanGb = costRate(pm.Pricing), pm.Pricing.PriceBasis, pm.Pricing.BasisPlanGb
@@ -184,7 +189,7 @@ func valueAllRow(r RankingRow, e *entry, targets []string, rangeID string) Value
 	if published {
 		row.CostPer1k, row.PartialCostPer1k, row.TargetsCounted = a.Cost, a.Partial, a.Counted
 		row.MissingTargets, row.CostIsLowerBound = a.Missing, a.LowerBound
-		row.CarriedOverTargets = carriedOver(a)
+		row.CarriedOverTargets, row.FilledTargets = carriedOver(a), a.Filled
 	}
 	row.listNA(targets, b.reasons)
 	return row
