@@ -61,9 +61,6 @@ manager:browser_run_abandoned* | page | 60 | 24 | The alert's text names the hos
 # an update that passed its launch check is a digest line (an info row, DIGEST_INFO_KINDS); a failed
 # update and a restored Chrome page at once, one reminder a day. browser_chrome_outdated stays the backstop.
 manager:browser_chrome_updated* | digest | 0 | 6 |
-# A mini's Chrome updater that has not ticked for 24 h while its node heartbeats (CHROME-AUTO-UPDATE-2, an
-# info row): a digest line; its next tick closes it. browser_chrome_outdated still pages if Chrome falls behind.
-manager:browser_chrome_updater_stale* | digest | 0 | 6 |
 manager:browser_chrome_update_failed* | now | 0 | 24 | Read the alert: it names the mini, the step and the restore's result. A failed launch check restored the previous Chrome; after 2 in a row the mini stops updating until a person removes the marker file the alert names. Check the mini's chrome-update log (STATE/logs/chrome-update.out.log), then update by hand if needed (docs/browser.html, Keeping Chrome current).
 manager:browser_chrome_restored* | now | 0 | 24 | The new Chrome failed its launch check and the previous one is back: read the alert's check result; if the restored Chrome failed too, the mini runs no Chrome target: update or restore it by hand (docs/browser.html, Keeping Chrome current).
 manager:* | page | 15 | 6 | Open the manager's alerts list and follow the alert's text.

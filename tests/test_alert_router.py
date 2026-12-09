@@ -335,8 +335,6 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "manager:browser_chrome_update_failed:browser-2:159.0.8154.13:update:3": ("now", 0),
         "manager:browser_chrome_restored:browser-2:158.0.8127.37": ("now", 0),
         "manager:browser_chrome_outdated:browser-2:2026-12-08": ("page", 15 * MIN),
-        # CHROME-AUTO-UPDATE-2: an updater that stopped ticking is a digest line, never a page.
-        "manager:browser_chrome_updater_stale:browser-2": ("digest", 0),
         # Every pause reason (407 login, 402 payment, forbidden host) has the same key forms.
         "manager:network_paused:7:20261128T103000": ("digest", 0),
         "manager:proxy_login_refused:7:20261128T10": ("digest", 0),

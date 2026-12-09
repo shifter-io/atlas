@@ -215,9 +215,8 @@ check_alerts() {
 # The open major and critical rows of the alerts table, for the router (ALERT-POLICY-1): a row
 # is open until it is acknowledged; a failed job's row also until the job ran ok after it.
 # Info rows are read only for the kinds below, which the policy sends to the digest
-# (CALC-DBRESTART-2, CHROME-AUTO-UPDATE-1, CHROME-AUTO-UPDATE-2); check_alerts never reads them,
-# so they never page.
-DIGEST_INFO_KINDS="db_restarted browser_chrome_updated browser_chrome_updater_stale"
+# (CALC-DBRESTART-2, CHROME-AUTO-UPDATE-1); check_alerts never reads them, so they never page.
+DIGEST_INFO_KINDS="db_restarted browser_chrome_updated"
 route_alerts() {
   local rows key kind level since message SQL_DB=$CONFIG/$ENV/database.toml info
   if [ ! -f "$SQL_DB" ] || ! manager_on; then return 0; fi  # nothing new; the open ones wait
