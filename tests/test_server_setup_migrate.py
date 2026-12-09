@@ -227,6 +227,18 @@ def test_migrate_only_stops_after_three_lock_timeouts(tmp_path):
     assert (tmp_path / "db").read_text() == "6 old\n"
 
 
+def test_a_committed_migration_whose_compaction_waited_is_not_retried(tmp_path):
+    commit = server(tmp_path, "6 old")
+    out = run(tmp_path, commit, "--migrate-only", FAKE_COMPACT_LOCKED="1")
+    assert out.returncode == 0, out.stderr
+    assert len(migrations(tmp_path)) == 1
+    assert "db-migrate recorded v7 and stopped after it (above)" in out.stdout
+    assert "waited too long for a lock" not in out.stdout
+    assert out.stdout.splitlines()[-1].startswith(
+        f"server-setup: the database is on {commit}'s schema; next: bash scripts/server-setup.sh"
+    )
+
+
 def test_migrate_only_stops_at_once_on_another_failure(tmp_path):
     commit = server(tmp_path, "6 old")
     out = run(tmp_path, commit, "--migrate-only", FAKE_MIGRATE_FAIL="1")

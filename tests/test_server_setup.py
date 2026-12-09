@@ -432,7 +432,8 @@ def venv_python(venv: Path) -> None:
 # venv-python beside uv) names as the atlas package; FAKE_UV_STALE=1 installs nothing (uv's
 # cached build). The venv's fake atlas logs its calls; its db-migrate (FAKE_LOG.migrate logs
 # PGOPTIONS) fails as a lock timeout while it has run at most FAKE_LOCKED times, fails otherwise
-# with FAKE_MIGRATE_FAIL, else records FAKE_MIGRATED (default FAKE_EXPECTED) in FAKE_DB.
+# with FAKE_MIGRATE_FAIL, else records FAKE_MIGRATED (default FAKE_EXPECTED) in FAKE_DB and then,
+# with FAKE_COMPACT_LOCKED, fails as a lock timeout (its compaction after the commit).
 FAKE_UV = r"""
 echo "$*" >>"$(dirname "$0")/uv.log"
 case "$1 $2" in
@@ -473,6 +474,7 @@ if [ "$1" = db-migrate ]; then
     [ "$(wc -l <"$FAKE_LOG.migrate")" -gt "${FAKE_LOCKED:-0}" ] || fail LockNotAvailable
     [ -z "$FAKE_MIGRATE_FAIL" ] || fail ValueError
     echo "${FAKE_MIGRATED:-$FAKE_EXPECTED}" >"$FAKE_DB"
+    [ -z "$FAKE_COMPACT_LOCKED" ] || fail LockNotAvailable  # committed; the VACUUM FULL waited
     echo '{"migrated": true}'
     exit 0
 fi
