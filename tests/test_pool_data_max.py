@@ -44,11 +44,11 @@ FULL = {
 
 @pytest.fixture
 def pools():
-    """CpuPool(workers, mmdb, cap), each stopped after the test."""
+    """CpuPool(workers, mmdb, cap=cap), each stopped after the test."""
     made = []
 
-    def make(*args):
-        made.append(CpuPool(*args))
+    def make(workers, mmdb, cap=cpu_pool.DATA_MAX):
+        made.append(CpuPool(workers, mmdb, cap=cap))
         return made[-1]
 
     yield make
@@ -180,6 +180,7 @@ async def test_the_start_keeps_the_rule_and_logs_the_cap(
     caplog.set_level(logging.INFO)
     monkeypatch.setenv(MMDB_ENV, str(tmp_path / "manager.mmdb"))
     monkeypatch.delenv(cpu_pool.DATA_MAX_ENV, raising=False)
+    monkeypatch.delenv(cpu_pool.PREP_ENV, raising=False)
     cgroup(str(12 * GiB))
     for wanted, workers in (("4", 4), ("20", 8)):
         monkeypatch.setenv(cpu_pool.WORKERS_ENV, wanted)
@@ -191,7 +192,8 @@ async def test_the_start_keeps_the_rule_and_logs_the_cap(
         pool.close()
         lines = [r.getMessage() for r in caplog.records if r.name == LOGGER]
         assert lines[-1] == (
-            f"upload CPU workers: {workers}, memory cap 1024 MiB each (ATLAS_UPLOAD_CPU_DATA_MAX)"
+            f"upload CPU workers: {workers}, memory cap 1024 MiB each (ATLAS_UPLOAD_CPU_DATA_MAX);"
+            " whole uploads prepared there: off (ATLAS_UPLOAD_PREP_POOL)"
         )
         assert len(lines) == (1 if wanted == "4" else 2)  # the warning before it
     monkeypatch.setenv(cpu_pool.DATA_MAX_ENV, "512")
@@ -208,8 +210,8 @@ async def test_the_start_keeps_the_rule_and_logs_the_cap(
 
 
 async def test_a_worker_at_512_mib_streams_a_member_bigger_than_its_cap(pools, tmp_path):
-    """Extraction copies in chunks: a 768 MiB member goes through _open_upload in a worker
-    capped at 512 MiB, within the real extraction bound."""
+    """Extraction copies in chunks: a 768 MiB member goes through upload_prep.open_upload (what
+    a prepared upload runs, LOOP-IO-1) in a worker capped at 512 MiB, within the real bound."""
     archive = _archive(tmp_path / "big.tar.gz", b'{"schema_version":"1"}', filler=768 * MiB)
     pool, extracted = pools(1, None, 512 * MiB), tmp_path / "x"
     try:

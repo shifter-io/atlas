@@ -6,12 +6,14 @@ the process shares one GIL. So the CPU-bound part of an upload, the manager's DB
 rewrite of each exit IP (enrichment.SharedEnricher.reenrich, PULSE-ENRICH-1), runs in worker
 processes: a ProcessPoolExecutor using spawn, ATLAS_UPLOAD_CPU_WORKERS processes (default
 max(2, CPUs / 4)), each opening the DB-IP file once (its initializer) and none a database
-connection. Extraction and the import stay in threads: they mostly wait on zlib and the
-database, which release the GIL.
+connection. The import stays in threads: it mostly waits on the database, which releases the
+GIL. LOOP-IO-1: an upload's whole preparation (upload_prep.prepare: a small body written and
+hashed, extracted, its summary checked, re-enriched) is one call, so its tar and JSON work
+leaves the orchestrator's threads too.
 
-Only a run directory's path goes in and a plain dict comes out; the run's own errors
-(Unavailable, ValueError, OSError ...) come back as they are and take today's branches. The pool
-never wedges an upload:
+Only plain values (a run directory's path, an upload_prep.Job) go in and a plain dict comes
+out; the run's own errors (Unavailable, ValueError, OSError ...) come back as they are and take
+today's branches. The pool never wedges an upload:
 - a call waits at most QUEUE_WAIT_S for a free worker, else PoolBusy (the upload's 503
   ingest_busy, which the node retries);
 - a call running past RUN_TIMEOUT_S, one whose worker died or one that ran out of the memory
@@ -47,6 +49,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import tempfile
 import time
 import weakref
 from collections import Counter
@@ -58,10 +61,12 @@ from typing import Any
 from aiohttp import web
 
 from ..enrichment import SharedEnricher, Unavailable
+from . import upload_prep
 
 log = logging.getLogger(__name__)
 
 WORKERS_ENV = "ATLAS_UPLOAD_CPU_WORKERS"
+PREP_ENV = "ATLAS_UPLOAD_PREP_POOL"  # 1: the pool prepares whole uploads (LOOP-IO-1); 0 default
 QUEUE_WAIT_S = 20.0  # the longest wait for a free worker: well inside the node's 60-s timeout
 RUN_TIMEOUT_S = 600.0  # one run's longest time in a worker; past it the worker is killed
 FORGET_S = 2 * 3600.0  # a batch's failed call is remembered this long
@@ -187,6 +192,11 @@ def _reenrich(directory: str) -> dict[str, Any]:
     return _enricher.reenrich(directory)
 
 
+def _prepare(job: upload_prep.Job) -> dict[str, Any]:
+    """In a worker: a whole upload's preparation (LOOP-IO-1) with the worker's own reader."""
+    return upload_prep.prepare(job, _enricher)
+
+
 def _ready() -> None:
     """In a worker: nothing; submitted at start so the workers spawn before the first upload."""
 
@@ -194,8 +204,11 @@ def _ready() -> None:
 class CpuPool:
     """The process pool and its guards. Calls are made from the event loop."""
 
-    def __init__(self, workers: int, mmdb: str | Path | None, cap: int = DATA_MAX):
+    def __init__(
+        self, workers: int, mmdb: str | Path | None, prepares: bool = False, cap: int = DATA_MAX
+    ):
         self.workers, self.mmdb = workers, str(mmdb) if mmdb else None
+        self.prepares = prepares  # whole uploads (upload_prep.prepare), else re-enrichment only
         self.cap = cap  # each worker's RLIMIT_DATA in bytes
         self._slots = asyncio.Semaphore(workers)  # a call that holds one starts at once
         self._failed: dict[Any, float] = {}  # key -> monotonic time of its call's failure
@@ -221,6 +234,9 @@ class CpuPool:
 
     async def reenrich(self, directory: str | Path, key: Any = None) -> dict[str, Any]:
         return await self.call(key, _reenrich, str(directory))
+
+    async def prepare(self, job: upload_prep.Job, key: Any = None) -> dict[str, Any]:
+        return await self.call(key, _prepare, job)
 
     async def call(self, key: Any, function: Any, *args: Any) -> Any:
         """function(*args) in a worker; `key` (a batch id) names the call for repeated
@@ -331,15 +347,29 @@ def _stop(executor: ProcessPoolExecutor, grace: float) -> None:
 CPU_POOL_KEY: web.AppKey[CpuPool] = web.AppKey("cpu_pool", CpuPool)
 
 
+def preparing(app: web.Application) -> CpuPool | None:
+    """The app's CPU pool when it prepares whole uploads (ATLAS_UPLOAD_PREP_POOL=1), else None."""
+    pool = app.get(CPU_POOL_KEY)
+    return pool if pool is not None and pool.prepares else None
+
+
 def use_cpu_pool(
-    app: web.Application, workers: int, mmdb: str | Path | None, cap: int = DATA_MAX
+    app: web.Application,
+    workers: int,
+    mmdb: str | Path | None,
+    prepares: bool = False,
+    cap: int = DATA_MAX,
 ) -> CpuPool:
     """The app's pulse uploads re-enrich in `workers` processes, each capped at `cap` bytes,
-    from its start to its cleanup."""
-    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb, cap)
+    from its start to its cleanup; with `prepares` (ATLAS_UPLOAD_PREP_POOL=1) each upload's
+    whole preparation runs there."""
+    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb, prepares, cap)
+    tempfile.gettempdir()  # found now: an upload's folder name then makes no system call
     log.info(
-        "upload CPU workers: %d, memory cap %d MiB each (%s)", workers, cap >> 20, DATA_MAX_ENV
-    )
+        "upload CPU workers: %d, memory cap %d MiB each (%s); whole uploads prepared there: %s"
+        " (%s)",
+        workers, cap >> 20, DATA_MAX_ENV, "on" if prepares else "off", PREP_ENV,
+    )  # fmt: skip
 
     reporters: list[asyncio.Task] = []
 

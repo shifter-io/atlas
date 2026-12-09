@@ -2,8 +2,8 @@
 
 import pytest
 
-from atlas.orchestrator.api import _check_summary
 from atlas.orchestrator.archive import ArchiveError
+from atlas.orchestrator.upload_prep import check_summary as _check_summary
 
 NODE = {"provider": "fixture", "product": "residential"}
 RUN = {"target_id": 7}

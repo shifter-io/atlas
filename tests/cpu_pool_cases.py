@@ -41,9 +41,9 @@ def open_upload(archive: str, directory: str, limit: int) -> int:
     """The upload's own extraction and summary parse, in this worker; the summary's keys."""
     from pathlib import Path
 
-    from atlas.orchestrator.api import _open_upload
+    from atlas.orchestrator.upload_prep import open_upload as opened
 
-    return len(_open_upload(Path(archive), Path(directory), limit))
+    return len(opened(Path(archive), Path(directory), limit))
 
 
 def cached() -> int:

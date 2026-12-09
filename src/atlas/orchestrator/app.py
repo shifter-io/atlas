@@ -32,10 +32,11 @@ default as before. It is a systemd drop-in and a restart, like the settings abov
 
 PROC-OFFLOAD-1: while serving with a DB-IP file, the pulse uploads re-enrich in a process pool of
 ATLAS_UPLOAD_CPU_WORKERS workers (cpu_pool.py), read at start like the import threads; 0 turns
-the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1). POOL-DATA-MAX-1: each
-worker's memory cap is ATLAS_UPLOAD_CPU_DATA_MAX MiB (512 to 2048, default 1024), and the start
-keeps N x cap + 3.5 GiB within the unit's MemoryMax (its cgroup's, else 12 GiB), lowering N
-with a warning.
+the pool off and they re-enrich on a thread as before (CPU-POOL-OFF-1). LOOP-IO-1: with the pool
+and ATLAS_UPLOAD_PREP_POOL=1 (default 0, off), each census and pulse upload is prepared
+(extracted, checked, re-enriched) in one of its tasks. POOL-DATA-MAX-1: each worker's memory
+cap is ATLAS_UPLOAD_CPU_DATA_MAX MiB (512 to 2048, default 1024), and the start keeps N x cap +
+3.5 GiB within the unit's MemoryMax (its cgroup's, else 12 GiB), lowering N with a warning.
 """
 
 from __future__ import annotations
@@ -202,7 +203,16 @@ def use_upload_cpu_pool(app: web.Application) -> None:
     if not workers:
         log.warning("upload CPU pool off: not one worker fits the memory rule")
         return
-    cpu_pool.use_cpu_pool(app, workers, enricher.path, cap)
+    cpu_pool.use_cpu_pool(app, workers, enricher.path, prep_pool(), cap)
+
+
+def prep_pool() -> bool:
+    """ATLAS_UPLOAD_PREP_POOL: 1 prepares each upload in the CPU pool (LOOP-IO-1), 0 (the
+    default, unset) keeps the re-enrichment alone there; anything else is refused at start."""
+    value = os.environ.get(cpu_pool.PREP_ENV, "").strip() or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{cpu_pool.PREP_ENV} must be 0 or 1")
+    return value == "1"
 
 
 def ingest_threads(wanted: int, role_limit: int | None, pool: int) -> int:
