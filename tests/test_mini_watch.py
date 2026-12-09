@@ -1,6 +1,7 @@
 """scripts/mini-watch.sh (MONITOR-1, #1094), the browser mini's own watchdog, against fake
-launchctl, sysctl, df, du, id and curl on PATH, a fake clock and a fake home. It runs under the
-Linux bash of CI; the script keeps to bash 3.2 (macOS) and tries GNU date before BSD date."""
+launchctl, sysctl, df, du, id, osascript, mdutil and curl on PATH, a fake clock and a fake home.
+It runs under the Linux bash of CI; the script keeps to bash 3.2 (macOS) and tries GNU date
+before BSD date."""
 
 from __future__ import annotations
 
@@ -49,7 +50,14 @@ elif tool == "sysctl":
         print(text("loadavg", "{ 1.00 1.00 1.00 }") if args[-1] == "vm.loadavg" else 4)
 elif tool == "df":
     print("Filesystem 1024-blocks Used Available Capacity Mounted")
-    print(f"/dev/disk1 100 {text('used', '50')} 50 {text('disk', '40')}% /")
+    print(f"/dev/disk1 100 {text('used', '50')} {text('free', '50')} {text('disk', '40')}% /")
+elif tool == "osascript":  # the important-usage read: "<capacity KB> <free KB>", else it fails
+    if not (fake / "important").exists():
+        print("execution error: Error: no volume (-2700)", file=sys.stderr)
+        sys.exit(1)
+    print(text("important"))
+elif tool == "mdutil":
+    print(text("mdutil", "/System/Volumes/Data:\n\tIndexing disabled.\n"), end="")
 elif tool == "id":
     print(501)
 elif tool == "du":
@@ -73,7 +81,7 @@ class Mini:
         self.node = tmp / "node-state"
         for d in (self.home, self.fake, self.bin, self.node / "logs"):
             d.mkdir(parents=True)
-        for tool in ("launchctl", "sysctl", "df", "id", "curl", "du"):
+        for tool in ("launchctl", "sysctl", "df", "id", "curl", "du", "osascript", "mdutil"):
             path = self.bin / tool
             path.write_text(f"#!{sys.executable}\n{FAKE}")
             path.chmod(0o755)
@@ -505,3 +513,94 @@ def test_a_disk_the_machine_fills_is_information_until_it_is_critical(mini: Mini
     mini.log(run_at=mini.now - 60, pending=0)
     mini.set("disk", "86")
     assert mini.check() == [info]  # the next day
+
+
+# MINI-DISK-3: the important-usage figure (purgeable space counts as free) and the Spotlight guard.
+SPOTLIGHT = "Atlas mini browser-2: Spotlight, for information: "
+FIX = ". The fix: sudo mdutil -i off /System/Volumes/Data, then sudo mdutil -X /System/Volumes/Data"
+
+
+def osascript_calls(mini: Mini) -> list[list[str]]:
+    calls = [json.loads(a) for a in (mini.fake / "argv.jsonl").read_text().splitlines()]
+    return [call[1:] for call in calls if call[0] == "osascript"]
+
+
+def test_the_important_figure_decides_the_page(mini: Mini) -> None:
+    mini.set("du", f"10\t{mini.node}/outbox\n")  # the node fills it: a page
+    mini.set("disk", "95")  # df counts the purgeable space as used: no page on it
+    mini.set("important", "1000 150")  # 85% in important usage: at the limit
+    assert mini.check() == []
+    [call] = osascript_calls(mini)
+    assert call[:3] == ["-l", "JavaScript", "-e"] and call[-1] == "/System/Volumes/Data"
+    assert "NSURLVolumeAvailableCapacityForImportantUsageKey" in call[3]
+    mini.set("disk", "60")
+    mini.set("important", "1000 149")  # 85.1%, rounded up as df does
+    assert mini.check() == [
+        f"{HEAD}disk: check failed: the disk is 86% full (important usage; clears at 80%); "
+        f"df 60%, purgeable 99.0K; {NODE_FILLS}"
+    ]
+    mini.now += 3600
+    mini.set("important", "1000 200")  # 80%: it clears on the important figure too
+    assert mini.check() == [f"{HEAD}disk: recovered: ok again"]
+
+
+@pytest.mark.parametrize("answer", [None, "NaN NaN", "0 0", "100 200"])
+def test_df_decides_when_the_important_read_fails(mini: Mini, answer: str | None) -> None:
+    mini.set("important", answer)
+    mini.set("disk", "86")
+
+    def run() -> str:
+        args = ("check", "--host", "browser-2", "--state", str(mini.node), "--label", LABEL)
+        return mini.run(*args, "--gap-minutes", mini.gap).stdout
+
+    out = run()
+    assert mini.posts() == [
+        "Atlas mini browser-2: disk, for information (the machine fills it, not the node): "
+        f"the disk is 86% full (clears at 80%); {NOTHING_READ}"
+    ]
+    assert (
+        "Atlas mini browser-2: the important usage of /System/Volumes/Data is unreadable: "
+        "df decides today" in out
+    )
+    assert "unreadable" not in run()  # one log line a day
+    mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
+    assert "unreadable" in run()
+
+
+def test_spotlight_enabled_is_one_message_a_day(mini: Mini) -> None:
+    mini.set("important", f"{gb(460)} {gb(130)}")
+    mini.set("free", str(gb(127)))  # a 3G gap: fine
+    mini.set("mdutil", "/System/Volumes/Data:\n\tIndexing enabled. \n")
+    message = f"{SPOTLIGHT}indexing is enabled on /System/Volumes/Data{FIX}"
+    assert mini.check() == [message]
+    assert held(mini)["posts"] == 1  # it counts in the daily cap
+    mini.now += 3600
+    assert mini.check() == []
+    mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
+    assert mini.check() == [message]
+    mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
+    mini.set("mdutil", None)  # indexing off and a small gap: nothing
+    assert mini.check() == []
+
+
+def test_a_purgeable_gap_over_20g_is_one_message_a_day(mini: Mini) -> None:
+    mini.set("important", f"{gb(460)} {gb(130)}")
+    mini.set("free", str(gb(100)))
+    mini.run("silence", "30")
+    assert mini.check() == []  # silenced: it waits, it is not marked done
+    mini.now += 1800
+    gap = "the purgeable gap (important free minus df's free) is 30.0G, over 20G"
+    assert mini.check() == [f"{SPOTLIGHT}{gap}{FIX}"]
+    assert mini.check() == []
+    mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
+    mini.set("mdutil", "/System/Volumes/Data:\n\tIndexing enabled. \n")
+    assert mini.check() == [f"{SPOTLIGHT}indexing is enabled on /System/Volumes/Data; {gap}{FIX}"]
+    mini.now += 86400
+    mini.log(run_at=mini.now - 60, pending=0)
+    mini.set("mdutil", None)
+    mini.set("free", str(gb(110)))  # exactly 20G: not over
+    assert mini.check() == []
