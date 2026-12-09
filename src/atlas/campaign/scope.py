@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import time
 import weakref
@@ -25,7 +24,6 @@ from types import MappingProxyType
 from typing import Literal
 
 from ..legacy_names import current
-from ..onboarding.files import private_dir
 from .contracts import (
     ALL_ROLE_TAGS,
     PROJECT_NAME,
@@ -43,6 +41,10 @@ from .contracts import (
     short_id,
 )
 from .do_api import DigitalOcean, ScopeError, parse_droplet
+from .guard_audit import SECRETS as SECRETS  # probe.py's scrubbing
+from .guard_audit import assign_lines, scrub
+from .guard_audit import where as _where
+from .guard_audit import write as _audit
 
 # Only this module holds the token `DigitalOcean.request` needs for DELETE and assignment.
 _GUARD = object()
@@ -56,12 +58,6 @@ UNASSIGNED_REMOVABLE = ("assign_failed", "destroy_failed", "destroyed")
 # its creation time. Our own create is read again over about 30 s; nobody else's ever is.
 SETTLE_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
 SETTLING = frozenset({"readable", "exists", "tags", "name", "created_after"})
-# Removed from a stored error message: tokens, IPv4 and IPv6 addresses, long opaque strings.
-SECRETS = re.compile(
-    r"(?i)bearer\s+\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b"
-    r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b|[\w-]{32,}"
-)
-MESSAGE_LIMIT = 300
 PATHS = MappingProxyType(
     {
         "droplet": "/v2/droplets/{}",
@@ -146,7 +142,7 @@ def error_detail(
     message = str(error) if error else f"not confirmed: failed {', '.join(failed)}"
     return {
         "error": type(error).__name__ if error else "Unconfirmed",
-        "message": SECRETS.sub("[removed]", message)[:MESSAGE_LIMIT],
+        "message": scrub(message),
         "failed": failed,
         "http": cloud.http_trace(droplet_ids),
     }
@@ -280,19 +276,6 @@ def _own_unassigned(
     return exception
 
 
-async def _where(cloud: DigitalOcean, droplet_id: str) -> tuple[str, str | None]:
-    """Where a pulse droplet missing from Dev Resources is, on fresh reads: ("in Atlas, not in
-    Dev Resources", "Atlas") when our project Atlas lists it, else ("in none of ours", None)."""
-    try:
-        atlas = await cloud.project_id(PROJECT_NAME)  # also by its pre-rename name
-        members = await cloud.project_droplet_ids(atlas)
-    except Exception as error:  # boundary: no proof it is in ours, so never recovered
-        return f"its project not read ({type(error).__name__})", None
-    if droplet_id not in members:
-        return "in none of ours", None
-    return f"in {PROJECT_NAME}, not in {PULSE_PROJECT_NAME}", PROJECT_NAME
-
-
 async def _recover(
     claim: _Claim, droplet: Droplet, ledger: Ledger, checks: dict[str, bool], entry: dict
 ) -> bool:
@@ -356,17 +339,6 @@ def _other_checks(kind: str, raw: dict, ledger: Ledger, environment: str) -> dic
             ledger.has("droplet", str(i)) for i in raw.get("droplet_ids", [])
         )
     return checks
-
-
-def _audit(path: Path, entry: dict) -> None:
-    private_dir(path.parent)
-    line = (json.dumps(entry, sort_keys=True, allow_nan=False) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(fd, line)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _require_known(kind: str, scope: Scope, role: str) -> None:
@@ -568,29 +540,21 @@ async def _assign(claim: _Claim, missing: set[str], retry: Retry, path: str) -> 
     return raised[-1] if raised else None
 
 
-def _trail(
-    claim: _Claim, path: str, ids: list[str], members: frozenset | None, error: Exception | None
-) -> None:
-    """PULSE-TEARDOWN-3 (6): one INFO line and one audit line per pulse droplet of an assignment
-    attempt: the POST's status (DigitalOcean's error id and message on an error, without
-    addresses or tokens), whether the re-read lists it, and its status on the latest fresh GET
-    (`new` or `active`). On 9 Dec none of this was logged."""
+def _trail(claim: _Claim, path: str, ids: list[str], members, error: Exception | None) -> None:
+    """PULSE-TEARDOWN-3 (6): a pulse assignment attempt's lines (guard_audit.assign_lines): the
+    POST's status, DigitalOcean's error id and message on an error (scrubbed). On 9 Dec none of
+    this was logged, so the cause could only be inferred."""
     if claim.role != "pulse" or claim.audit is None:
         return
     resources = f"/v2/projects/{claim.scope.project_id}/resources"
-    log = getattr(claim.cloud, "http_log", ())
+    log = claim.cloud.http_log
     post = next((s for m, p, s in reversed(log) if (m, p) == ("POST", resources)), None)
     base = {"time": utcnow().isoformat(), "kind": "assign", "role": "pulse", "path": path}
     base["post"] = post
     if error is not None:
-        text = f"{type(error).__name__} {getattr(error, 'code', '')} {getattr(error, 'detail', '')}"
-        base["error"] = SECRETS.sub("[removed]", text.strip())[:MESSAGE_LIMIT]
-    for rid in ids:
-        verified = None if members is None else rid in members
-        status = claim.seen.get(rid)
-        LOG.info("pulse assign %s %s: POST %s, verified %s, droplet %s", path, rid, post,
-                 verified, status)  # fmt: skip
-        _audit(claim.audit, base | {"id": rid, "verified": verified, "droplet_status": status})
+        code, detail = getattr(error, "code", ""), getattr(error, "detail", "")
+        base["error"] = scrub(f"{type(error).__name__} {code} {detail}".strip())
+    assign_lines(claim.audit, base, ids, members, claim.seen)
 
 
 async def assign_and_verify_project(

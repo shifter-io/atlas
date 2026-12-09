@@ -196,3 +196,71 @@ async def test_a_miss_is_read_again_after_10_s_before_anything_is_decided(tmp_pa
         "normal",
         "normal",
     ]
+
+
+async def test_a_recovery_whose_assignment_is_never_confirmed_is_refused(tmp_path):
+    fake = world()
+    rid, node = ledger_node(fake)
+    fake.faults.append(Fault("POST", DEV_RESOURCES, 403, times=10**6))
+    async with running(fake, per_minute=10**6) as cloud:
+        with pytest.raises(OwnershipError, match=IN_ATLAS):
+            await retire_pulse_node(
+                cloud, rid, DEV, Ledger({"droplet": [rid]}, {rid: node}), tmp_path / "audit.jsonl"
+            )
+    assert not fake.deleted and node.error_detail is None
+    tries = audit(tmp_path, "assign")
+    assert [(a["path"], a["post"], a["verified"]) for a in tries] == [("recovered", 403, None)] * 3
+
+
+async def test_a_project_list_not_read_is_never_a_proof(tmp_path):
+    fake = world()
+    rid, node = ledger_node(fake)
+    fake.faults.append(Fault("GET", "/v2/projects", 403))
+    async with running(fake, per_minute=10**6) as cloud:
+        with pytest.raises(OwnershipError) as refused:
+            await retire_pulse_node(
+                cloud, rid, DEV, Ledger({"droplet": [rid]}, {rid: node}), tmp_path / "audit.jsonl"
+            )
+    assert refused.value.where == "its project not read (ApiError)"
+    assert not assign_posts(fake) and not fake.deleted
+
+
+async def test_a_droplet_gone_before_the_recheck_is_marked_without_an_assignment(tmp_path):
+    fake = world()
+    async with running(fake, per_minute=10**6) as cloud:
+        [droplet] = await cloud.create(
+            [NODE], region="lon1", size="s-1vcpu-2gb-amd", image="1", tags=[PULSE_TAG],
+            ssh_keys=["9"],
+        )  # fmt: skip
+        del fake.droplets[droplet.id]
+        ledger = {droplet.id: DropletRecord("shifter", "lon1", 0, NODE, droplet.id)}
+        failed = await scope.reassign_own(
+            cloud, scope.pulse_scope(DEV), [droplet.id], ledger, tmp_path / "a",
+            scope.Retry(sleep=FakeClock().sleep, settle=()),
+        )  # fmt: skip
+    record = ledger[droplet.id]
+    assert failed == {droplet.id} and record.assign_failed_at
+    assert record.error_detail["reassign"]["failed"] == ["exists"] and not assign_posts(fake)
+
+
+class ProjectUnreadable(Remote):
+    """Dev Resources cannot be read once the droplet is up."""
+
+    def __init__(self, fake):
+        super().__init__()
+        self.fake = fake
+
+    async def wait_ready(self, droplet, limit_seconds):
+        self.fake.faults.append(Fault("GET", DEV_RESOURCES, 403, times=10**6))
+        return await super().wait_ready(droplet, limit_seconds)
+
+
+async def test_a_check_after_active_that_cannot_read_the_project_changes_nothing(
+    tmp_path, caplog
+):
+    root, fake = make_root(tmp_path), world()
+    report = await fleet_reconcile(fake, root, remote=ProjectUnreadable(fake))
+    record = records(root)[NODE]
+    assert report["created"] == [NODE] and record.status == "armed"
+    assert record.assign_failed_at is None and "reassigned_at" not in (record.error_detail or {})
+    assert "pulse project check after active not done: ApiError" in caplog.text
