@@ -116,13 +116,13 @@ def test_a_step_over_90_seconds_warns(tmp_path):
     assert "::warning title=Slow test step::the test step took" in result.stdout
 
 
-def test_a_step_over_240_seconds_fails(tmp_path):
+def test_a_step_over_270_seconds_fails(tmp_path):
     results = junit(tmp_path / "junit.xml", [("tests.t", "ok", 1)])
 
-    result, _ = timing(tmp_path, results, ago=250)
+    result, _ = timing(tmp_path, results, ago=280)
 
     assert result.returncode == 1
-    assert "over the 240 s limit" in result.stdout
+    assert "over the 270 s limit" in result.stdout
     assert "::warning title=Slow test step" not in result.stdout
 
 

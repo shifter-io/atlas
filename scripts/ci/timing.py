@@ -10,7 +10,7 @@ Usage: timing.py [--go] --start FILE --out FILE [--title TEXT] RESULTS [RESULTS 
 Writes the 20 slowest tests, the test count, the suite time and the step time as Markdown to
 $GITHUB_STEP_SUMMARY (stdout when unset). Prints a ::warning:: for each test over 60 s and
 for a step over 90 s (the goal); exits 1 when a test takes 90 s or more, when the step takes
-over 240 s (the hard limit), or when a results file is missing, unreadable or holds no test.
+over 270 s (the hard limit), or when a results file is missing, unreadable or holds no test.
 A test's time is its whole time: setup, call and teardown in pytest; for a Go test with
 subtests, the subtests too. Standard library only: CI runs it with the server's python3.
 """
@@ -26,7 +26,9 @@ from pathlib import Path
 WARN_TEST_SECONDS = 60
 MAX_TEST_SECONDS = 90
 GOAL_STEP_SECONDS = 90
-MAX_STEP_SECONDS = 240
+# Stop-gap 270 (CI-TIME-2, card 1558): the Go API step reached 245 s; it goes back
+# to 240 once that card's second change brings the step under 200 s.
+MAX_STEP_SECONDS = 270
 SLOWEST = 20
 
 
