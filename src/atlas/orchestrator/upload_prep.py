@@ -140,8 +140,10 @@ def prepare(job: Job, enricher: SharedEnricher | None = None) -> dict[str, Any]:
 async def run_job(upload: Upload, job: Job, key: Any, network: str) -> dict[str, Any]:
     """`job` prepared: by the pool's one task when it prepares whole uploads ("pooled" True),
     else on a thread with the re-enrichment left to the caller ("pooled" False). A task that ran
-    out of the worker's memory cap is prepared on the thread instead, with one warning, so the
-    cap never refuses an upload the limits accept (PREP-POOL-OOM-1); other failures go up."""
+    out of the worker's memory cap is prepared on the thread instead, with one warning, and its
+    re-enrichment must stay off the pool too ("out_of_memory" True: it parses the same summary),
+    so the cap never refuses an upload the limits accept (PREP-POOL-OOM-1); other failures go
+    up."""
     if upload.pool is not None:
         from .cpu_pool import PoolFailed  # cpu_pool imports this module
 
@@ -153,8 +155,10 @@ async def run_job(upload: Upload, job: Job, key: Any, network: str) -> dict[str,
         log.warning(
             "batch %s (%s): prepared on a thread after the worker ran out of memory", key, network
         )
-        upload.pool.forget(key)  # its re-enrichment's failure must not count as a repeat
+        upload.pool.forget(key)  # a later failure of this batch must not count as a repeat
         await asyncio.to_thread(clear, job)
+        prepared = await asyncio.to_thread(prepare, replace(job, enrich=False))
+        return prepared | {"pooled": False, "out_of_memory": True}
     return await asyncio.to_thread(prepare, replace(job, enrich=False)) | {"pooled": False}
 
 

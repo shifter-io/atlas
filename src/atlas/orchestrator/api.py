@@ -522,6 +522,8 @@ async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_pr
             await pulse_enrich.report(db, batch_id, prepared["enrichment"])
         elif pulse:  # then the re-enrichment, in the counters (PULSE-COUNTERS-1)
             enricher = pulse_enrich.for_app(request.app)
+            if prepared.get("out_of_memory"):  # on a thread: the worker would run out again
+                enricher = request.app.get(pulse_enrich.ENRICHER_KEY)
             await pulse_enrich.enrich(db, enricher, batch_id, run_dir, summary)
     return summary
 
