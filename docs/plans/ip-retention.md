@@ -1,7 +1,8 @@
 # IP retention (IP-RETENTION-1): 30 days for the per-IP tables
 
-Status: **plan only**. The owner chooses the lifetime-figure option (section 3). Then the architect
-files the code cards (section 7). This page changes no code, schema or database.
+Status: **plan only**, accepted by the architect with recommendation (b) on 9 Dec. The owner
+chooses the lifetime-figure option (section 3, question in section 8). Then the architect files
+the code cards (section 7). This page changes no code, schema or database.
 
 ## Summary
 
@@ -84,11 +85,30 @@ size series would refine it.
 | `ip_addresses` | 3.9 GB | 0.16 GB, 1.5 M rows | delete addresses with no `product_ips` and no `ip_enrichment` row, after the two above | ≤ 4.8 GB |
 | `pool_ips`, `scope_ips` | 16.8 GB | 0.67 GB, 8 M rows | option (b): drop both. Option (a): a `last_seen` column, swept like `product_ips` | (b): 0. (a): ≈ 20.8 GB |
 
-**Cutoff** = the earlier of now − 31 days and the start of the oldest UTC day still holding raw
-rows (`archive.job.oldest_day`). Each import adds or updates the `product_ips` row of every IP
-it observes. So while the archive keeps a day, every IP of that day keeps its `product_ips` row,
-and through it its address and enrichment. A stalled or disabled archive therefore holds the
-sweep back instead of losing rows the archive still has to export.
+**Cutoff** = the earliest of now − 31 days, the start of the oldest UTC day still holding raw
+rows (`archive.job.oldest_day`), and the oldest `ip_observations.bucket_start` (one index read
+per partition). Each import adds or updates the `product_ips` row of every IP it observes, with
+`last_seen` = the greatest sighting, which is at or after the observation's bucket. So while the
+archive keeps a day, every IP of that day keeps its `product_ips` row, and through it its
+address and enrichment. A stalled or disabled archive therefore holds the sweep back instead of
+losing rows the archive still has to export.
+
+**Invariant: every `ip_id` in `ip_observations` has a `product_ips` row, so it is never
+swept.** This is what makes it safe to drop the `ip_observations` → `ip_addresses` foreign key
+(section 4).
+
+- An observation at bucket B has a `product_ips` row with `last_seen` ≥ B ≥ the cutoff, and only
+  rows with `last_seen` < cutoff are deleted.
+- An address is deleted only without a `product_ips` row.
+
+The sweep checks it in three places:
+
+1. Before each step it computes the cutoff again. If the oldest `ip_observations.bucket_start` is
+   before the cutoff, it stops and raises `job_failed:ip_retention`.
+2. Every `product_ips` batch re-checks `last_seen` < cutoff, under the network's lock.
+3. Every address chunk re-checks "no `product_ips` row", under the ingest lock.
+
+The proof queries (section 6) also check the invariant over the whole table.
 
 The widest window is 30 days, so no window ever reads a deleted row. This also keeps the
 calculator's memos valid (section 5).
@@ -123,7 +143,10 @@ The ways to retire `pool_ips` and `scope_ips`, which the issue lists:
 
 ## 3. The lifetime figures: options for the owner
 
-**Common to every option.** An IP seen again after more than 31 days counts as **new again** in
+**Common to every option.** The definition of "new" changes. A new IP becomes **"not seen in the
+previous 31 days"** instead of **"never seen"**. For a 30-day index that is the better-defined
+figure: it no longer depends on how long Atlas has been measuring a network. So an IP seen again
+after more than 31 days counts as **new again** in
 the site's `pool.churnRate` (and the 7d/30d `windowStats.churnRate`), in `calculated_windows.new_ips`,
 in the lists' `first_seen` histograms and in a batch report's new IPs.
 
@@ -151,10 +174,27 @@ the count is approximate.
 | Level-off of the five tables | ≈ 67 GB plus update bloat | **≈ 46 GB** | ≈ 46 GB plus a few MB of sketches |
 | Risk | figures that look exact but are not | the operator loses growing lifetime totals; they cannot be restarted with true values later | a new component on production, tied to PostgreSQL upgrades |
 
-**Why (b):** nobody but the operator's status report reads the counters. (b) is the cheapest to
-run, frees the most space at once, makes every import lighter, and states plainly what the
-numbers are. (a) pays the most for figures that slowly become wrong. (c) adds a production
-component for figures nobody publishes.
+**Why (b):** nobody but the operator's status report reads the counters. Two reasons decide it:
+
+1. **It frees 16.8 GB at once.** The tables `pool_ips` and `scope_ips` are dropped.
+2. **Every import gets lighter.** Stopping `_overlap` takes the global overlap lock (817452905)
+   out of every import, and with it two inserts per import. This also lightens the hour-start
+   upload load that LOOP-IO-1 is working on.
+
+(b) is also the cheapest to run, and it states plainly what the numbers are. (a) pays the most
+for figures that slowly become wrong. (c) adds a production component for figures nobody
+publishes.
+
+**Frozen means labelled frozen.** Under (b), the switch date is stored once, as the setting
+`lifetime_counters.frozen_at` written by the v25 migration.
+
+- `atlas db-status` prints `cached_pools`, `cached_scopes` and `provider_overlaps` with
+  `"frozen": true, "as_of": "<switch date>"`, and `provider_overlaps` changes `window` from
+  `lifetime` to `lifetime until <switch date>`.
+- The operator views name it too. `pool_details` and `scope_details` get a column comment
+  (`COMMENT ON COLUMN … 'frozen as of <date>'`). The views' column lists stay the same, so no
+  reader breaks.
+- Nobody can then read the counters as live.
 
 Rejected outright:
 
@@ -234,11 +274,24 @@ about 1.5 GB**.
   `ACCESS EXCLUSIVE` locks (`ip_observations`, the two tables) and `SHARE ROW EXCLUSIVE` locks
   on `ip_addresses`, `pool_stats` and `scope_stats`, so the migration runs in a gap between
   builds with a lock timeout.
-- **Down step.** Its tables come back empty. Validating the foreign key again would read every
-  `ip_observations` partition while uploads wait. PostgreSQL 17 cannot add a NOT VALID foreign
-  key to a partitioned table, so the down step leaves the key off. The v24 code works without it.
+- **Order.** v25 ships after the pending v24 release, never in the same deploy. The sweep job
+  ships off and runs as a dry run first.
+- **Rollback over v25.** The migration drops tables and a foreign key, so it cannot be undone by
+  itself. IP-RETENTION-2 therefore ships a reviewed, tested down step, as DB-DOWN-24-1 did for
+  v24 (#1570): `scripts/db/down-v25-to-v24.sql`, psql with `ON_ERROR_STOP`, a dry run by
+  default, one transaction. It:
+  - recreates `pool_ips` and `scope_ips` empty, with their keys and foreign keys;
+  - removes the frozen setting and the comments;
+  - puts the version back to 24;
+  - recreates the `ip_observations → ip_addresses` foreign key as `NOT VALID`, so nothing is
+    scanned and uploads do not wait. One limit: PostgreSQL 17 refuses `NOT VALID` on a
+    partitioned parent (18 allows it). On 17 the script adds the key `NOT VALID` to each existing
+    leaf partition, which are plain tables; partitions created after the rollback have none until
+    the next up step. The script reads `server_version_num` and takes the parent path on 18 or
+    newer.
+  - The v24 code never relies on that key.
 - **After a down step.** v24 code writing into the empty tables would count every IP as new
-  again, so the frozen counters would jump.
+  again, so the frozen counters would jump. The down step's notes say so.
 - **Grants.** `scripts/db/ingest-role.sql` and `dbserver/ingest.py` lose the two tables.
 
 ## 5. Calculator ids
@@ -296,6 +349,15 @@ SELECT count(*) AS rows,
          AS unreferenced
 FROM ip_addresses a;
 
+-- The invariant behind the dropped foreign key: every IP of the retained observations still has
+-- its address and its network's product_ips row (both counts 0). Reads all ip_observations once.
+SELECT count(*) FILTER (WHERE a.ip_id IS NULL) AS observed_without_address,
+       count(*) FILTER (WHERE m.ip_id IS NULL) AS observed_without_product_row
+FROM (SELECT DISTINCT s.product_id, o.ip_id FROM ip_observations o
+      JOIN test_runs t USING (run_key) JOIN scope_stats s USING (scope_id)) x
+LEFT JOIN ip_addresses a ON a.ip_id = x.ip_id
+LEFT JOIN product_ips m ON m.product_id = x.product_id AND m.ip_id = x.ip_id;
+
 -- pool_ips, scope_ips. Option (b): gone.
 SELECT to_regclass('pool_ips') IS NULL AND to_regclass('scope_ips') IS NULL AS dropped;
 -- Option (a) instead: SELECT count(*), min(last_seen) >= now() - interval '32 days' FROM pool_ips;
@@ -330,9 +392,24 @@ For (b), two cards. **Card 1** must merge before card 2 enables the `ip_addresse
      checks).
    - The CLI.
    - The orchestrator job, its setting, and its stall alert.
-   - Tests on a scratch database: the archive guard, the import race under the locks, and a
-     returning IP counted as new.
-   - Docs.
+   - Tests on a scratch database: the archive guard, the invariant check, the import race under
+     the locks, and a returning IP counted as new.
+   - Docs: the new definition of churn ("new" = not seen in the previous 31 days), in
+     - `api/fields/measurement-blocks-top-level-and-each.md`, the `pool.churnRate` row, from
+       which the generated `api/FIELDS.md` is built;
+     - an `api/CHANGES.md` entry, as the definition changes, not the field;
+     - `docs/index.html`, section `calculated`, the paragraph "Cutoff values from memos
+       (CALC-INC-2)" (new IPs);
+     - the comment and docstring wording in section 5, which is not hashed.
+
+Order: IP-RETENTION-2 after the pending v24 release, in its own deploy, with its down step.
+IP-RETENTION-3 after it, its job off, then a dry run, then on.
+
+**15 Dec, day-31 check:** `product_ips`, `ip_enrichment`, `scope_ips`, `pool_ips` and
+`ip_addresses` will still hold everything since 14 Nov. That is expected, and this card is the
+answer. The raw tables (`ip_observations`, `run_buckets`, `run_geo_buckets`, runs and batches)
+are the archive's, and they are checked as planned. These five pass the section 6 queries from
+the first full sweep of IP-RETENTION-3 on.
 
 Restoring an archived day into production stops working for IPs that later came back under a new
 `ip_id`. `archive/restore.py` refuses them by design. The archive docs should say to restore into
@@ -353,9 +430,12 @@ only the last 30 days of addresses?**
   until 10 January. With a 30-day memory, Atlas has forgotten Ben's address by 10 January and
   counts it as new that day.
 - **On the website,** this changes only the "churn" figure (the share of a network's addresses
-  that are new in the period). A network whose addresses come back after more than a month will
-  show a little more churn. Every other figure stays the same. This happens with every option
-  below; only keeping every address forever would avoid it.
+  that are new in the period). Today "new" means "never seen before". With the change, it means
+  "not seen in the previous 31 days". A network whose addresses come back after more than a
+  month will show a little more churn. Every other figure stays the same. This happens with
+  every option below; only keeping every address forever would avoid it. We think the new
+  meaning is the better one for an index of the last 30 days: it no longer depends on how long
+  Atlas has been measuring a network.
 - **For the operators,** a status report shows three "ever seen" totals: addresses per test
   setup, per test setup with its speed settings, and addresses shared by two networks. No user
   sees them. They are correct only while every address is remembered.
@@ -363,10 +443,11 @@ only the last 30 days of addresses?**
 **Your options:**
 1. **Freeze the three totals on the switch day and delete the two address lists behind them** (recommended)
    - Users: only the churn change above.
-   - Operators: the totals stop growing, and the report shows them as "until <date>". The
+   - Operators: the totals stop growing, and the report marks them "frozen, as of <date>". The
      30-day totals on the website stay.
    - Cost: frees about 17 GB at once. The address tables stay at about 46 GB instead of growing
-     2 GB a day, and uploads get a little faster.
+     2 GB a day. Uploads also get lighter: each one no longer waits its turn to update the
+     shared-address totals, which helps at the start of each hour, when most uploads arrive.
    - Risk: the totals cannot later be restarted with true "ever seen" values.
 2. **Keep the totals counting, accepting that a returning address counts twice**
    - Users: only the churn change above.
