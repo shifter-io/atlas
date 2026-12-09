@@ -3,8 +3,8 @@ docs/browser.html, Keeping Chrome current).
 
 A launchd agent of the node's own user runs one tick every 15 minutes
 (configs/launchd/io.atlas.chrome-update.plist.example). A tick does nothing in minutes 55 to 12
-of the hour, nor while the marker STATE/chrome-update/STOPPED exists. Otherwise it sends the
-reports still waiting, then:
+of the hour, nor while the marker STATE/chrome-update/STOPPED exists, except send the reports
+still waiting (which it does first in every tick). Otherwise:
 
 - The canary ([chrome_update] canary, by default the first [[host]]) reads Google's Stable
   releases with chrome_current's majority rule (stable_release). A newer major is due at once.
@@ -238,13 +238,13 @@ class Job:
         """One tick (see the module doc); what it did, as one line."""
         if self.saved.get("restore_pending"):
             return await self.restore(self.saved.pop("restore_pending"))
+        await self.flush()  # first: a stopped mini still sends the reports that say so
         if not in_window(now):
             return "minutes 55 to 12: nothing changes now"
         if self.marker.exists():
             return f"stopped after failed launch checks: remove {self.marker} to resume"
         if self.saved.get("failures", 0) >= STOP_AFTER:
             self.saved["failures"] = 0  # a person removed the marker: counted afresh
-        await self.flush()
         host = self.installed()
         offer = await self.offer(host)
         last = datetime.fromisoformat(self.saved.get("last_update_at", NEVER.isoformat()))

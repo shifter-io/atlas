@@ -245,6 +245,24 @@ async def test_a_script_error_after_the_swap_still_runs_the_check(mini):
     assert "restore restored" in await mini.tick(T + 25 * HOUR)  # and a failing one is restored
 
 
+async def test_a_stopped_mini_still_sends_the_reports_that_say_so(mini):
+    """The manager is down at the second failed check: its reports wait, and the next tick
+    sends them although the marker is there (and in minutes 55 to 12)."""
+    mini.problems[MAJOR] = "launch failed"
+    await mini.tick()
+    mini.manager.down = True
+    await mini.tick(T + HOUR)
+    assert (mini.state / "chrome-update" / "STOPPED").exists()
+    assert [r["event"] for r in mini.manager.reports] == ["restored", "failed"]
+    mini.manager.down = False
+    assert "remove" in await mini.tick(T + 2 * HOUR)
+    assert [r["event"] for r in mini.manager.reports[2:]] == ["restored", "failed"]
+    assert mini.manager.reports[-1]["stopped"] is True and mini.saved()["pending"] == []
+    mini.job().report("updated", **{"from": OLD, "to": MAJOR})  # one left waiting
+    assert (await mini.tick(T.replace(minute=58))).startswith("minutes 55 to 12")
+    assert mini.manager.reports[-1]["event"] == "updated"
+
+
 async def test_removing_the_marker_counts_failed_checks_afresh(mini):
     mini.problems[MAJOR] = "launch failed"
     await mini.tick()
