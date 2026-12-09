@@ -52,6 +52,9 @@ var (
 // error, no row changes, and every unknown parameter answers 400
 // unknown_parameter. A route no request reaches fails the test.
 func TestEveryRouteRefusesHostileInput(t *testing.T) {
+	// Beside the other parallel tests (CI-TIME-2): its database, server, log
+	// and uncached limit are its own, and its rebuild has no time budget.
+	t.Parallel()
 	db := testdb.New(t)
 	week := testscale.Week
 	log := &server.LockedBuffer{}
