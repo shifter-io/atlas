@@ -1,5 +1,5 @@
 """Calls for the CPU pool's worker processes in tests (PROC-OFFLOAD-1): importable by name in a
-spawned worker, so stdlib only."""
+spawned worker, so stdlib only at import (a call imports what else it needs)."""
 
 import os
 import time
@@ -24,3 +24,30 @@ def refuse() -> None:
 
 def own_timeout() -> None:
     raise TimeoutError("the run's own")
+
+
+def data_limit() -> int:
+    """This worker's RLIMIT_DATA soft limit (POOL-DATA-MAX-1)."""
+    import resource
+
+    return resource.getrlimit(resource.RLIMIT_DATA)[0]
+
+
+def allocate(size: int) -> int:
+    return len(bytearray(size))
+
+
+def open_upload(archive: str, directory: str, limit: int) -> int:
+    """The upload's own extraction and summary parse, in this worker; the summary's keys."""
+    from pathlib import Path
+
+    from atlas.orchestrator.api import _open_upload
+
+    return len(_open_upload(Path(archive), Path(directory), limit))
+
+
+def cached() -> int:
+    """The DB-IP lookups this worker's reader keeps."""
+    from atlas.orchestrator import cpu_pool
+
+    return cpu_pool._enricher.cached() if cpu_pool._enricher else 0
