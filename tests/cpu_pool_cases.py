@@ -14,7 +14,7 @@ def sleep(seconds: float) -> float:
     return seconds
 
 
-def die() -> None:
+def die(*_args) -> None:
     os._exit(3)  # a worker that dies mid-run, as a crash or an out-of-memory kill does
 
 
