@@ -1,8 +1,9 @@
 """INGEST-LOCK-LOG-1: an upload import's lock timeout names its stage and, at most once per 10 s,
 who held that stage's advisory lock; an import over 5 s logs where its time went.
+INGEST-LOCK-LOG-2: a failure of that logging never changes the upload's answer.
 
 The first tests use fakes; the last ones a throwaway PostgreSQL (test_storage's fixtures): the
-pipeline's error handling, the advisory-key encodings and the unchanged round trips.
+pipeline's error handling, the advisory-key encodings, the unchanged round trips and the answers.
 """
 
 from __future__ import annotations
@@ -17,13 +18,14 @@ import psycopg
 import pytest
 from ingest_cases import Proxy, daily_test, proxied, pulse, run_id
 from psycopg.rows import dict_row
+from test_upload_busy import busy, upload
 
 from atlas import storage, storage_locks
-from atlas.orchestrator import lock_holders
+from atlas.orchestrator import api, lock_holders
 from atlas.providers.credentials import read_credentials
 from atlas.storage import connect
 
-pytest_plugins = ["test_storage"]
+pytest_plugins = ["test_storage", "orchestrator_cases"]
 
 T0 = datetime(2026, 12, 9, 19, tzinfo=UTC)
 RUNS = [
@@ -270,3 +272,55 @@ def test_the_marks_add_no_round_trip(database, tmp_path, monkeypatch):
             storage.ingest(directory, credentials)
             found.append(proxy.round_trips())
     assert found[0] == found[1] <= 5
+
+
+def failing_logging(monkeypatch, caplog):
+    """Every import "slow", its timing line and the API's timeout logging raising: the API's
+    timeout handler records the error it caught first."""
+    caplog.set_level(logging.DEBUG, "atlas.storage")
+    monkeypatch.setattr(storage_locks, "SLOW_SECONDS", 0)
+    monkeypatch.setattr(api, "UPLOAD_LOCK_WAIT", "1s")
+
+    def log_slow(self, runs):
+        raise RuntimeError("log_slow broke")
+
+    caught = []
+
+    def timed_out(db, batch_id, error, wait):
+        caught.append(error)
+        raise RuntimeError("timed_out broke")
+
+    monkeypatch.setattr(storage_locks.Marks, "log_slow", log_slow)
+    monkeypatch.setattr(lock_holders, "_timed_out", timed_out)
+    return caught
+
+
+def debug_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+
+
+async def test_a_lock_timeout_stays_503_when_its_logging_raises(
+    database, db, client, tmp_path, monkeypatch, caplog
+):
+    caught = failing_logging(monkeypatch, caplog)
+    send = await upload(database, db, client, tmp_path)
+    with connect(database) as blocker:  # another import of the network, holding its lock
+        blocker.autocommit = True
+        lock = (storage.NETWORK_LOCK, "fixture")
+        blocker.execute("SELECT pg_advisory_lock(%s,hashtext(%s))", lock)
+        await busy(await send())
+    (error,) = caught
+    assert isinstance(error, psycopg.errors.LockNotAvailable)
+    assert error.ingest_stage == "network:fixture"
+    assert "lock logging log_slow failed: RuntimeError('log_slow broke')" in debug_lines(caplog)
+    assert "lock logging timed_out failed: RuntimeError('timed_out broke')" in debug_lines(caplog)
+
+
+async def test_a_successful_import_stays_200_when_its_timing_line_raises(
+    database, db, client, tmp_path, monkeypatch, caplog
+):
+    caught = failing_logging(monkeypatch, caplog)
+    reply = await (await upload(database, db, client, tmp_path))()
+    assert reply.status == 200, await reply.text()
+    assert (await reply.json())["imported"] and not caught
+    assert debug_lines(caplog) == ["lock logging log_slow failed: RuntimeError('log_slow broke')"]
