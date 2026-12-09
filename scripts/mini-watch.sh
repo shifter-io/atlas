@@ -19,15 +19,21 @@
 # Never a stream (MINI-ALERT-1): a check posts "failed" at most once per --repeat-hours, and
 # "recovered" only after a posted failure that lasted --recover-minutes; at most DAY_CAP posts a
 # day in all. A disk the machine fills, not the node, is one post a day for information, unless
-# it is above DISK_CRIT. What stays out of Slack is a line on stdout (the node's logs folder) and
-# a count in the node's logs/mini-watch.json, which its heartbeat takes to the manager.
+# it is above DISK_CRIT. The disk figure is macOS's "important usage" of DATA_VOLUME, which counts
+# purgeable space (a Spotlight index, local snapshots) as free; df decides when it cannot be read
+# (MINI-DISK-3). Spotlight indexing that is on again, or a purgeable gap above SPOTLIGHT_GAP_GB, is
+# one message a day for information, with the fix. What stays out of Slack is a line on stdout
+# (the node's logs folder) and a count in the node's logs/mini-watch.json, which its heartbeat
+# takes to the manager.
 set -euo pipefail
 
 WEBHOOK=$HOME/.config/atlas/slack-webhook
 STATE=${ATLAS_WATCH_STATE:-$HOME/.local/state/atlas-mini-watch}
-DISK_MAX=85      # percent of the state folder's file system: pages above it
+DISK_MAX=85      # percent of the data volume in important usage: pages above it
 DISK_CLEAR=80    # and clears at or below it (the node's start guard: browser/spool.py)
 DISK_CRIT=92     # pages whatever fills the disk (spool.py CRITICAL_PERCENT)
+DATA_VOLUME=/System/Volumes/Data  # the volume of the important-usage figure and of Spotlight
+SPOTLIGHT_GAP_GB=20  # important free minus df's free above this: purgeable space to look at
 OWN_PERCENT=5    # below this share of the volume the node does not fill it (spool.py)
 REPEAT=6         # hours between two "failed" posts of one check
 RECOVER=30       # minutes a posted failure lasts before its "recovered" posts
@@ -146,29 +152,90 @@ breakdown() {
     "(biggest readable: $outside)"
 }
 
+# The free space macOS gives important work on DATA_VOLUME (purgeable space counts as free), as
+# "<capacity KB> <free KB>", read through the Objective-C bridge (no install). Nothing on a failure.
+important_free() {
+  # shellcheck disable=SC2016 # JavaScript, not the shell's
+  osascript -l JavaScript -e 'ObjC.import("Foundation")
+    function run(argv) {
+      const keys = ["NSURLVolumeTotalCapacityKey",
+        "NSURLVolumeAvailableCapacityForImportantUsageKey"]
+      const values = $.NSURL.fileURLWithPath(argv[0])
+        .resourceValuesForKeysError($(keys), null)
+      return keys.map(k => Math.floor(ObjC.unwrap(values.objectForKey(k)) / 1024)).join(" ")
+    }' "$DATA_VOLUME" 2> /dev/null
+}
+
+# The disk's figures for disk_ok and spotlight_ok: df's SIZE, USED, FREE (KB) and DF_PCT, the
+# important-usage IMP_FREE (KB), the purgeable gap PURGE (IMP_FREE - FREE, KB) and PCT, the percent
+# that decides (rounded up, as df does). A failed important read leaves IMP_FREE and PURGE empty
+# and PCT at df's, with one line a day in the log.
+disk_read() {
+  local cap="" day re='^[1-9][0-9]* [0-9]+$'
+  SIZE="" USED="" FREE="" DF_PCT="" IMP_FREE="" PURGE=""
+  read -r SIZE USED FREE DF_PCT < <(df -Pk "$NODE_STATE" 2> /dev/null \
+    | awk 'NR == 2 { sub("%", "", $5); print $2, $3, $4, $5 }') || true
+  PCT=${DF_PCT:-100}
+  read -r cap IMP_FREE < <(important_free) || true
+  if [[ "$cap $IMP_FREE" =~ $re ]] && (( IMP_FREE <= cap )); then
+    PCT=$(( ((cap - IMP_FREE) * 100 + cap - 1) / cap ))
+    [ -z "$FREE" ] || PURGE=$(( IMP_FREE > FREE ? IMP_FREE - FREE : 0 ))
+    return 0
+  fi
+  IMP_FREE="" day=$(utc "$(now)" +%F)
+  [ "$(cat "$STATE/important.day" 2> /dev/null)" != "$day" ] || return 0
+  echo "$day" > "$STATE/important.day"
+  echo "$(utc "$(now)" +%FT%TZ) $TITLE: the important usage of $DATA_VOLUME is unreadable:" \
+    "df decides today"
+}
+
 # Above DISK_MAX it fails; once down, it fails until the disk is at DISK_CLEAR or less. A new
 # failure's level (disk.level, read by gate): critical above DISK_CRIT, info when the node holds
 # less than OWN_PERCENT of the volume, else page. An info failure that turns critical reopens.
 disk_ok() {
-  local size used pct sizes detail="" limit=$DISK_MAX level=page
-  read -r size used pct < <(df -Pk "$NODE_STATE" \
-    | awk 'NR == 2 { sub("%", "", $5); print $2, $3, $5 }')
-  pct=${pct:-100}
-  if (( pct > DISK_CRIT )) && [ "$(cat "$STATE/disk.level" 2> /dev/null)" = info ]; then
+  local sizes detail="" limit=$DISK_MAX level=page figure=""
+  [ -z "$IMP_FREE" ] || figure="important usage; "
+  if (( PCT > DISK_CRIT )) && [ "$(cat "$STATE/disk.level" 2> /dev/null)" = info ]; then
     rm -f "$STATE/disk.down"
   fi
   [ ! -f "$STATE/disk.down" ] || limit=$DISK_CLEAR
-  (( pct > limit )) || return 0
+  (( PCT > limit )) || return 0
   # Measured only for the first message: an alert already open posts nothing (health).
   if [ ! -f "$STATE/disk.down" ]; then
     sizes=$(disk_sizes)
-    if (( pct > DISK_CRIT )); then level=critical
-    elif (( ${sizes%%|*} * 100 < OWN_PERCENT * ${size:-0} )); then level=info; fi
+    if (( PCT > DISK_CRIT )); then level=critical
+    elif (( ${sizes%%|*} * 100 < OWN_PERCENT * ${SIZE:-0} )); then level=info; fi
     echo "$level" > "$STATE/disk.level"
-    detail="; $(breakdown "${used:-0}" "$sizes")"
+    [ -z "$IMP_FREE" ] || detail="; df ${DF_PCT:-?}%, purgeable $(human "${PURGE:-0}")"
+    detail+="; $(breakdown "${USED:-0}" "$sizes")"
   fi
-  echo "the disk is ${pct}% full (clears at ${DISK_CLEAR}%)${detail}"
+  echo "the disk is ${PCT}% full (${figure}clears at ${DISK_CLEAR}%)${detail}"
   return 1
+}
+
+# MINI-DISK-3 (9 Dec: an 80-101 GB Spotlight index on each mini, all purgeable; a macOS update may
+# turn indexing on again): indexing enabled on DATA_VOLUME, or a purgeable gap above
+# SPOTLIGHT_GAP_GB, is one message a day for information (no @everyone; the daily cap holds).
+spotlight_ok() {
+  local day why=""
+  day=$(utc "$(now)" +%F)
+  [ "$(cat "$STATE/spotlight.day" 2> /dev/null)" != "$day" ] || return 0
+  (( $(cat "$STATE/silence" 2> /dev/null || echo 0) <= $(now) )) || return 0
+  if { mdutil -s "$DATA_VOLUME" 2> /dev/null || true; } | grep -q 'Indexing enabled'; then
+    why="indexing is enabled on $DATA_VOLUME"
+  fi
+  if [ -n "$PURGE" ] && (( PURGE > SPOTLIGHT_GAP_GB * 1048576 )); then
+    why="${why:+$why; }the purgeable gap (important free minus df's free) is"
+    why+=" $(human "$PURGE"), over ${SPOTLIGHT_GAP_GB}G"
+  fi
+  [ -n "$why" ] || return 0
+  set -- "$TITLE: Spotlight, for information: $why. The fix: sudo mdutil -i off $DATA_VOLUME," \
+    "then sudo mdutil -X $DATA_VOLUME"
+  set -- "$*"
+  route once spotlight info "$1"
+  if router_live || post "$1"; then echo "$day" > "$STATE/spotlight.day"; return 0; fi
+  echo "${0##*/}: posting to Slack failed" >&2
+  FAILED=1
 }
 
 load_ok() {
@@ -255,7 +322,9 @@ check() {
   health "browser service" service_ok
   health "queue" queue_ok
   health "uploads" outbox_ok
+  disk_read
   health disk disk_ok
+  spotlight_ok
   health load load_ok
   heartbeat
   route_flush quiet  # the mini's digest only when it has something
