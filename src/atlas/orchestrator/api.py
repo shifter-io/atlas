@@ -37,6 +37,7 @@ from ..regions import resolve_region
 from . import (
     admission,
     cpu_pool,
+    lock_holders,
     node_reports,
     nodework,
     pulse_enrich,
@@ -635,8 +636,8 @@ async def _ingest(
     try:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(request.app.get(INGEST_EXECUTOR_KEY), work)
-    except psycopg.errors.LockNotAvailable:
-        log.warning("ingest of batch %s waited %s for a lock; retry", batch_id, UPLOAD_LOCK_WAIT)
+    except psycopg.errors.LockNotAvailable as exc:  # its stage and holders (INGEST-LOCK-LOG-1)
+        lock_holders.timed_out(request.app.get(DB_KEY), batch_id, exc, UPLOAD_LOCK_WAIT)
         raise _ingest_busy() from None
     except psycopg.OperationalError:
         log.exception("ingest of batch %s could not reach the database", batch_id)

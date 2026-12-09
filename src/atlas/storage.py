@@ -11,7 +11,7 @@ from pathlib import Path
 import psycopg as psycopg  # re-exported: scripts catch storage.psycopg errors
 from psycopg.types.json import Jsonb
 
-from . import storage_batch, storage_ingest, storage_migrate, verdicts
+from . import storage_batch, storage_ingest, storage_locks, storage_migrate, verdicts
 from .partitions import RAW_DAYS as RAW_DAYS  # re-exported for the calculator
 from .partitions import creation, holder, monthly
 from .partitions import partition as partition
@@ -19,6 +19,7 @@ from .stats import Histogram
 from .storage_batch import POOL
 from .storage_ingest import ADAPTER as ADAPTER
 from .storage_ingest import _profile, column
+from .storage_locks import INGEST_LOCK, NETWORK_LOCK, OVERLAP_LOCK, RUN_LOCK
 from .storage_migrate import MIGRATION_CHECKS as MIGRATION_CHECKS
 from .storage_migrate import V6_CHECKS as V6_CHECKS
 from .storage_read import ENRICHMENT_FIELDS as ENRICHMENT_FIELDS
@@ -70,12 +71,10 @@ PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # network's counts, _network, see every earlier import of it); only the cross-network overlap
 # (_overlap), the last statement, takes the overlap lock.
 # 817452902 is the calculation's lock, 817452903 detect's (detect.LOCK) and 817452907 the
-# planners' (orchestrator.batches.PLAN_LOCK).
-INGEST_LOCK, OVERLAP_LOCK = 817452901, 817452905
-# Locks of two integers (never equal to a one-number key), taken at the start in this order,
-# each set sorted: the batch's networks' (providers'), then its runs' (two imports of one run go
-# one after the other).
-RUN_LOCK, NETWORK_LOCK = 817452904, 817452906
+# planners' (orchestrator.batches.PLAN_LOCK). INGEST_LOCK and OVERLAP_LOCK are one number;
+# RUN_LOCK and NETWORK_LOCK (storage_locks) the first of two integers (never equal to a one-number
+# key), taken at the start in this order, each set sorted: the batch's networks' (providers'), then
+# its runs' (two imports of one run go one after the other).
 NETWORK_LOCKS = (
     f"SELECT pg_advisory_xact_lock({NETWORK_LOCK},h) FROM (SELECT DISTINCT hashtext(p) h "
     "FROM unnest(%s::text[]) p ORDER BY h) s"
@@ -250,7 +249,7 @@ def _read(idx, directory, batch_id, ip_rows, counters):
     return run
 
 
-def _begin(conn, pipeline, runs):
+def _begin(conn, pipeline, runs, marks):
     """Open the import's transaction under its locks, taken before any write in one order: the
     ingest lock shared, its networks', its runs'. The stored runs (STORED rows) and the names of
     the partitions found, after one round trip; every read after the locks (READ COMMITTED)
@@ -258,9 +257,13 @@ def _begin(conn, pipeline, runs):
     as the enrichment insert itself, while the network's lock is held (CALC-PERF-1)."""
     conn.execute("BEGIN")
     conn.execute("SET LOCAL jit=off")
+    marks.mark(conn, "start")  # each mark closes its stage (storage_locks)
     conn.execute(f"SELECT pg_advisory_xact_lock_shared({INGEST_LOCK})")
+    marks.mark(conn, "ingest_shared")
     conn.execute(NETWORK_LOCKS, (sorted({run.provider for run in runs}),))
+    marks.mark(conn, "network")
     conn.execute(RUN_LOCKS, ([run.run_id for run in runs],))
+    marks.mark(conn, "run")
     version = conn.execute("SELECT max(version) FROM schema_versions")
     stored = conn.execute(storage_batch.STORED, ([run.run_id for run in runs],))
     # The names partition() looks for: the month's partition, then the day's.
@@ -300,6 +303,19 @@ def _create_partitions_as_owner(conn, pipeline, missing, owner_file):
 
 
 def _store(runs, conn, partitions_file=None):
+    """_stored, naming the lock stage of a failure on its error and logging a slow import's
+    timing (storage_locks); the error itself is raised unchanged."""
+    marks = storage_locks.Marks()
+    try:
+        return _stored(runs, conn, partitions_file, marks)
+    except psycopg.Error as error:
+        storage_locks.attach(error, marks, runs)
+        raise
+    finally:
+        marks.log_slow(runs)
+
+
+def _stored(runs, conn, partitions_file, marks):
     """Store read runs in one transaction and three round trips on conn: the shared lock with the
     reads under it, every statement of the batch, the scope totals and the provider overlap
     (under the overlap lock) with COMMIT. A batch that
@@ -308,16 +324,18 @@ def _store(runs, conn, partitions_file=None):
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
     with conn.pipeline() as pipeline:
         # The entire history/enrichment/cache update commits together.
-        stored, existing = _begin(conn, pipeline, runs)
+        stored, existing = _begin(conn, pipeline, runs, marks)
         missing = storage_ingest.missing(storage_batch.existing(runs, stored), existing)
         if missing and partitions_file is not None:
             _create_partitions_as_owner(conn, pipeline, missing, partitions_file)
-            stored, existing = _begin(conn, pipeline, runs)
         elif missing:
             _create_partitions(conn, missing)  # sent with the next begin
-            stored, existing = _begin(conn, pipeline, runs)
+        if missing:
+            marks.mark(conn, "partition")
+            stored, existing = _begin(conn, pipeline, runs, marks)
         fresh = storage_batch.existing(runs, stored)
         summaries, scopes, new_ips, enriched, counted = _store_runs(conn, runs, fresh, existing)
+        marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
             storage_ingest.check_stored(runs[idx], summary)
@@ -328,9 +346,11 @@ def _store(runs, conn, partitions_file=None):
             raise ValueError("Enrichment release conflicts with prior data")
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
+        marks.mark(conn, "write")
         if counted:
-            _overlap(conn)
+            _overlap(conn, marks)
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
+        marks.mark(conn, "commit")
     return [
         {"run_id": run.run_id, "run_key": run.run_key, "imported": not run.stored}
         | {"observation_rows": 0 if run.counters else len(run.ips)}
@@ -452,11 +472,12 @@ def _network(conn, counters):
     return None if counters else storage_ingest.add_scope_ips(conn)
 
 
-def _overlap(conn):
+def _overlap(conn, marks):
     """The cross-network step, the last before COMMIT: each IP new to its provider counts once
     per other provider with it, stored (product_ips, read after the overlap lock, so every
     import committed before is seen) or in the batch; pairs in codepoint order."""
     conn.execute(f"SELECT pg_advisory_xact_lock({OVERLAP_LOCK})")
+    marks.mark(conn, "overlap")
     pair = 'n.provider COLLATE "C",o.provider COLLATE "C"'
     conn.execute(
         f"INSERT INTO provider_overlap(provider_a,provider_b,shared_ips) SELECT least({pair}),"
