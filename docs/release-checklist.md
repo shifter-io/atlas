@@ -73,7 +73,8 @@ step stops, naming it.
 
 ## Before asking for a production deploy
 
-1. Deploy the release to staging.
+1. Deploy the release to staging (a release with a migration: the whole sequence of "A release
+   with a schema migration" above).
 2. Run the site check on staging. Every URL must pass.
 3. Include the check's summary line and table in the deploy request. A request without them, or
    with any failure in them, is not ready.

@@ -380,7 +380,7 @@ target_schema() {
 db_version() {
 	local rows v
 	rows=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$1" "$PRIV/database.toml") ||
-		die "could not read the database's schema version (above); nothing was changed"
+		die "could not read the database's schema version with $PRIV/database.toml (above); nothing was changed"
 	v=$(printf '%s\n' "$rows" | awk 'NF {v = $1} END {print v}')
 	[[ $v =~ ^[0-9]+$ ]] || die "the database records no schema version; nothing was changed"
 	echo "$v"
@@ -458,7 +458,7 @@ quiet() {
 # nothing), retried only while a lock wait stopped it (one transaction: a stop changes nothing),
 # then checks that the database records exactly the code's (version, checksum).
 migrate_db() {
-	local reader want have try out
+	local reader want have now try out
 	reader=$(checker db-schema.py) || exit 1
 	want=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" --expected) || die "could not read $COMMIT's own schema version"
 	have=$(db_version "$reader") || exit 1
@@ -470,6 +470,11 @@ migrate_db() {
 			break
 		fi
 		printf '%s\n' "$out" >&2
+		now=$(db_version "$reader") || exit 1
+		if [ "$now" -gt "$have" ]; then # committed; only its compaction (VACUUM FULL) stopped
+			say "db-migrate recorded v$now and stopped after it (above): the rebuilt tables were not compacted"
+			break
+		fi
 		# The CLI names only the error's type (LockNotAvailable) for a lock_timeout.
 		if ! grep -qE 'LockNotAvailable|lock timeout' <<<"$out" || [ "$try" -ge "$MIGRATE_TRIES" ]; then
 			die "db-migrate failed (above) on try $try of $MIGRATE_TRIES; the database stays on v$have: wait for a quiet moment, never force it"

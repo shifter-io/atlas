@@ -15,10 +15,13 @@ from pathlib import Path
 import pytest
 import test_server_setup as setup
 
-# systemctl is-active: FAKE_ACTIVE names the unit that runs; every other unit is inactive.
+# systemctl is-active: FAKE_ACTIVE names the unit that runs, and every unit runs once the file
+# FAKE_ACTIVE_FILE exists; every other unit is inactive.
 SYSTEMCTL = r"""
 case "$*" in
-*is-active*) case "$*" in *"${FAKE_ACTIVE:-none}"*) echo active ;; *) echo inactive ;; esac ;;
+*is-active*)
+	if [ -e "${FAKE_ACTIVE_FILE:-/nonexistent}" ]; then echo active; exit 0; fi
+	case "$*" in *"${FAKE_ACTIVE:-none}"*) echo active ;; *) echo inactive ;; esac ;;
 esac
 """
 DOWN = "scripts/db/down-v8-to-v7.sql"
@@ -137,6 +140,13 @@ def test_an_unreadable_database_version_stops_with_nothing_changed(tmp_path):
     assert no_install(tmp_path)
 
 
+def test_the_dry_run_prints_the_ahead_stop(tmp_path):
+    commit = server(tmp_path, "8 newer")
+    out = run(tmp_path, commit, "--dry-run")
+    assert "+ STOP: the database is ahead of this code (schema v8" in out.stdout
+    assert "+ a real run stops here" in out.stdout
+
+
 def test_the_dry_run_prints_the_stop(tmp_path):
     commit = server(tmp_path, "6 old")
     out = run(tmp_path, commit, "--dry-run")
@@ -187,6 +197,24 @@ def test_migrate_only_retries_a_lock_timeout(tmp_path):
     assert out.returncode == 0, out.stderr
     assert len(migrations(tmp_path)) == 3
     assert "waited too long for a lock (try 2 of 3)" in out.stdout
+
+
+def test_migrate_only_checks_the_orchestrator_again_before_a_retry(tmp_path):
+    commit = server(tmp_path, "6 old")
+    active = tmp_path / "log.migrate"  # written by the first try
+    out = run(tmp_path, commit, "--migrate-only", FAKE_LOCKED="1", FAKE_ACTIVE_FILE=str(active))
+    assert out.returncode == 1
+    assert "atlas-staging-orchestrator.service is active" in out.stderr
+    assert len(migrations(tmp_path)) == 1
+
+
+def test_migrate_only_runs_db_migrate_on_an_equal_schema(tmp_path):
+    """The base versions match: db-migrate still runs (it changes nothing on a current database
+    and brings a stale calculated layer up), and the check passes."""
+    commit = server(tmp_path, "7 sum")
+    out = run(tmp_path, commit, "--migrate-only")
+    assert out.returncode == 0, out.stderr
+    assert migrations(tmp_path) == ["PGOPTIONS=-c lock_timeout=3s"]
 
 
 def test_migrate_only_stops_after_three_lock_timeouts(tmp_path):
@@ -301,7 +329,13 @@ def test_reader_failure_is_one_line_and_exit_1(monkeypatch, capsys):
     assert load_reader().main(["db-schema.py"]) == 2
 
 
-def test_the_script_never_migrates_in_a_full_run():
+def test_only_migrate_only_runs_db_migrate():
+    """A full run never migrates: db-migrate is called once, in migrate_db, which only
+    migrate_main calls."""
     text = setup.SCRIPT.read_text()
-    body = text[text.index("full_main() {") : text.index("# api_main")]
-    assert "migrate" not in body
+    assert text.count("bin/atlas\" db-migrate") == 1
+    body = setup.block(text, "migrate_db()")
+    assert "bin/atlas\" db-migrate" in body
+    callers = [line for line in text.splitlines() if line.strip() == "migrate_db"]
+    assert callers == ["\tmigrate_db"]
+    assert "\tmigrate_db\n" in setup.block(text, "migrate_main()")
