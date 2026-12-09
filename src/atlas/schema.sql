@@ -142,7 +142,11 @@ CREATE TABLE IF NOT EXISTS batch_runs (
  run_key bigint UNIQUE REFERENCES test_runs(run_key), PRIMARY KEY(batch_id,product_id),
  -- PULSE-STATE-2: a run's own start when it differs from its batch's (a stalled node's run
  -- moved later, pulse_moves); NULL: its batch's start_at.
- start_at timestamptz
+ start_at timestamptz,
+ -- PULSE-REFUSED-SKIP-1 (v24): an upload mostly refused for our account is not imported (no
+ -- run_key); its requests refused at login and answers refused for payment (HTTP 402) stay here
+ -- for the pulse evaluator. NULL: an imported run, or one never uploaded.
+ refused_count bigint, payment_count bigint
 );
 CREATE INDEX IF NOT EXISTS batch_runs_node ON batch_runs(node_id,status);
 CREATE TABLE IF NOT EXISTS ip_observations (

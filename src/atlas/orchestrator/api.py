@@ -43,6 +43,7 @@ from . import (
     results_watch,
     upload_expect,
     upload_prep,
+    upload_refused,
 )
 from .archive import ArchiveError
 from .db import DEFAULTS, Database, setting
@@ -376,8 +377,10 @@ async def _reject(request: web.Request, batch_id: int, reason: str, kind: str) -
 
 
 async def results(request: web.Request) -> web.Response:
-    """A finished run directory (tar.gz): extract, ingest, link run_key, then the barrier. Each
-    upload and its answer are counted for the stall alert (results_watch, INGEST-HANG-2)."""
+    """A finished run directory (tar.gz): extract, ingest, link run_key, then the barrier; one
+    mostly refused for our account is spooled, not imported, its run failed (upload_refused.py,
+    PULSE-REFUSED-SKIP-1). Each upload and its answer are counted for the stall alert
+    (results_watch, INGEST-HANG-2)."""
     watch, status = results_watch.WATCH, 500  # an error or a node gone: an upload not answered
     watch.began()
     try:
@@ -406,7 +409,7 @@ async def _results(request: web.Request) -> web.Response:
         await upload_expect.send_continue(request)
         return await ingest_bundle(request, run, node)
     sent = _sent_sha256(request, required=False)
-    answered = _answered(run)
+    answered = upload_refused.answered(run)
     if answered is not None:
         return answered
     async with db.connection() as conn:
@@ -437,13 +440,16 @@ async def _upload(
         async with _admitted(request, network, held if early else off, batch_id):
             await upload_expect.send_continue(request)
             summary = await _prepared(request, run, upload)
-            async with _admitted(request, network, off if early else held, batch_id):
-                imported = await _ingest(
+            refused = upload_refused.refused(run, summary)  # not imported, no import slot
+            async with _admitted(request, network, off if early or refused else held, batch_id):
+                imported = refused or await _ingest(
                     request, batch_id, folder / upload_prep.RUN, ip_rows=not pulse, counters=pulse
                 )
         request.app[ADMISSION_KEY].stored(batch_id)
         if spool_dir:  # the raw file this update used (ARCHIVE-1: 30 days here, then Spaces)
             await _spool(db, spool_dir, run, summary, folder / upload_prep.ARCHIVE)
+    if refused:
+        return await upload_refused.finish(db, node, run, summary)
     status = await nodework.finish_run(db, node, batch_id, summary, imported["run_key"])
     return web.json_response(
         {
@@ -490,21 +496,6 @@ def _refused_wait(value: float) -> float:
     return used
 
 
-def _answered(run: dict[str, Any]) -> web.Response | None:
-    """The reply to an upload for a run that takes no data now; None when it does."""
-    if run["status"] in ("killed", "skipped"):
-        # An operator stopped it: the node discards the data.
-        return web.json_response({"ok": True, "ingested": False, "status": run["status"]})
-    if run["status"] in ("done", "failed") and run["run_key"] is not None:
-        # A retry after a lost response.
-        return web.json_response(
-            {"ok": True, "ingested": True, "status": run["status"], "run_key": run["run_key"]}
-        )
-    if run["status"] not in ("running", "uploading"):
-        raise _error(web.HTTPConflict, f"run is {run['status']}")
-    return None
-
-
 async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_prep.Upload) -> dict:
     """The upload received, extracted, checked as this node's run within its bounds (else 400 and
     a failed run) and, for a pulse run, re-enriched: its summary. With a pool that prepares, all
@@ -520,7 +511,7 @@ async def _prepared(request: web.Request, run: dict[str, Any], upload: upload_pr
         summary, run_dir = prepared["summary"], Path(job.folder, upload_prep.RUN)
         if prepared["pooled"]:
             await pulse_enrich.report(db, batch_id, prepared["enrichment"])
-        elif pulse:  # then the re-enrichment, in the counters (PULSE-COUNTERS-1)
+        elif pulse and not upload_refused.refused(run, summary):  # PULSE-COUNTERS-1
             enricher = pulse_enrich.for_app(request.app)
             if prepared.get("out_of_memory"):  # on a thread: the worker would run out again
                 enricher = request.app.get(pulse_enrich.ENRICHER_KEY)

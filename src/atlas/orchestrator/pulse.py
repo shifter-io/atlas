@@ -96,6 +96,16 @@ WINDOW_STATS_SQL = (
     f"sum(coalesce((rb.status_codes->>'{proxy_login.PAYMENT_STATUS}')::bigint,0))::bigint AS "
     "payment FROM " + PULSES + RUNS + COUNTED + "JOIN run_buckets rb ON rb.run_key=br.run_key "
     "AND rb.bucket_start=%(start)s GROUP BY 1,2,3"
+    # PULSE-REFUSED-SKIP-1: the runs mostly refused for our account were not imported (no
+    # buckets): each counts whole, from its batch_runs counters, in the window it started in.
+    " UNION ALL SELECT br.product_id,b.region_id,false,count(DISTINCT b.country_code)::int,"
+    "sum(br.requests)::bigint,sum(br.timeouts+br.proxy_errors)::bigint,"
+    "sum(br.refused_count)::bigint,sum(coalesce(br.payment_count,0))::bigint FROM "
+    + PULSES
+    + RUNS
+    + COUNTED
+    + "WHERE br.run_key IS NULL AND br.refused_count IS NOT NULL "
+    "AND coalesce(br.start_at,b.start_at)>=%(start)s GROUP BY 1,2"
 )
 # The networks and countries of the done pulse runs whose first bucket is the window.
 PAIRS_SQL = (
@@ -167,7 +177,8 @@ async def window_stats(
     """Per network: requests, connection errors, requests refused at login and answers refused
     for payment over all regions in the window, the regions with data, the regions whose own
     error share reached `share` and the ids of those mostly refused at login (`login`), without
-    the runs that answered mostly "no exit" (pulse_no_exit.strip)."""
+    the runs that answered mostly "no exit" (pulse_no_exit.strip). A run whose upload was not
+    imported as mostly refused (upload_refused.py) counts from its batch_runs counters."""
     rows = await (await conn.execute(WINDOW_STATS_SQL, _range(start, cfg))).fetchall()
     rows = pulse_no_exit.strip(rows)
     out: dict[int, dict[str, Any]] = {}
