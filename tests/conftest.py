@@ -215,6 +215,18 @@ def no_upload_spread(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_project_recheck_wait(monkeypatch):
+    """The guard reads Dev Resources again for a pulse droplet it misses (scope.RECHECK_SECONDS,
+    PULSE-TEARDOWN-3) at once, not 10 real seconds later; a test may record the waits."""
+    from atlas.campaign import scope
+
+    async def instant(_seconds):
+        return None
+
+    monkeypatch.setattr(scope, "sleep", instant)
+
+
+@pytest.fixture(autouse=True)
 def store_in_threads(monkeypatch):
     """The parallel store's connections are threads of the test's own process (P = 1) unless a
     test asks for processes (storage_parallel's tests do): a test's monkeypatched storage

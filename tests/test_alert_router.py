@@ -190,6 +190,29 @@ def test_a_pulse_leftover_never_pages_and_reaches_the_digest(world: World) -> No
     assert "- pulse_leftover: 1 time(s), the longest 20 h" in text.splitlines()
 
 
+@pytest.mark.parametrize("kind", ["pulse_teardown_refused", "pulse_assign_recovered"])
+def test_a_first_pulse_refusal_or_a_recovery_never_pages_and_reaches_the_digest(
+    world: World, kind: str
+) -> None:
+    # PULSE-TEARDOWN-3: the next leftover sweep tries again; only its second refusal pages.
+    record = opened(f"manager:{kind}:20270115T07", kind=kind)
+    assert world.run(record, "sweep\tmanager:") == []
+    world.later(8 * 60)
+    assert world.run(record, "sweep\tmanager:") == []  # past the 15 min of manager:*
+    world.now = T0 + 20 * 3600 + 30
+    [(digest, text, _)] = world.run(record, "sweep\tmanager:")
+    assert digest == "digest" and f"- {kind}: 1 time(s), the longest 20 h" in text.splitlines()
+
+
+def test_a_second_pulse_refusal_at_the_sweep_pages(world: World) -> None:
+    key = "manager:pulse_teardown_failed:20270115T08:sweep"
+    again = opened(key, kind="pulse_teardown_failed", text="refused again (in none of ours)")
+    assert world.run(again, "sweep\tmanager:") == []
+    world.later(15)
+    [(kind, text, _)] = world.run(again, "sweep\tmanager:")
+    assert kind == "page" and text.startswith(f"<!everyone> {TITLE}: manager alert: refused")
+
+
 OLD = "Open for more than 24 hours: "
 DAYS_AGO_10 = T0 - 10 * 86400  # 05 Jan 08:00 UTC
 

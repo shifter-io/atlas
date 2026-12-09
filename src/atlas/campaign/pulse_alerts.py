@@ -14,7 +14,12 @@ for the manager to store them is done and opens none.
   more than SHOWN of them one line for all (RUNS_WIDE), so a wide loss pages once, not up to
   144 times;
 - pulse_teardown_failed and pulse_leftover: droplets not verified gone, or a finished hour's
-  droplets still up (pulse_ondemand).
+  droplets still up (pulse_ondemand);
+- PULSE-TEARDOWN-3: pulse_teardown_refused (digest), the hour's droplets the ownership guard
+  refused, each with the project it is in; the next leftover sweep tries again through the full
+  guard and only a second refusal pages (pulse_teardown_failed, subject `sweep`).
+  pulse_assign_recovered (digest): droplets the guard moved back from our project Atlas into
+  Dev Resources and removed.
 """
 
 from __future__ import annotations
@@ -108,3 +113,72 @@ async def runs_open_wide(db, hour: datetime, nodes: dict[str, int]) -> None:
     listed = names(list(nodes))
     message = RUNS_WIDE.format(title=title(hour), runs=runs, count=len(nodes), nodes=listed)
     await alert(db, hour, "pulse_runs_open", message, {"subject": "wide", "nodes": nodes})
+
+
+REFUSED = "OwnershipError"  # pulse_fleet.retire_recorded's reason for a guard's refusal
+
+
+def refused(items: list[dict]) -> list[dict]:
+    """The removal entries the ownership guard refused (their reason names the project)."""
+    return [item for item in items if (item.get("reason") or "").startswith(REFUSED)]
+
+
+def _where(items: list[dict]) -> str:
+    """Each refused droplet with where it is: `atlas-pulse-nyc3-x (in Atlas, not in Dev
+    Resources)`, or `in none of ours`."""
+    found = [item["reason"].removeprefix(REFUSED).strip() for item in items]
+    where = [w.removeprefix("(").removesuffix(")") or "refused" for w in found]
+    return names([f"{item['name']} ({w})" for item, w in zip(items, where, strict=True)])
+
+
+async def teardown_alerts(db, hour: datetime, left: list[dict], recovered: list[dict]) -> None:
+    """The hour's removal (PULSE-TEARDOWN-3): droplets not verified gone page
+    (pulse_teardown_failed); those the ownership guard refused are a digest record first
+    (pulse_teardown_refused): the next leftover sweep retries them through the full guard and
+    pages only when it refuses them again (`sweep_alerts`). A droplet the guard recovered from
+    our project Atlas is a digest record (pulse_assign_recovered)."""
+    denied = refused(left)
+    failed = [item for item in left if item not in denied]
+    if failed:
+        message = f"{len(failed)} pulse droplets of {hour:%Y-%m-%d %H}:00 UTC are not verified gone"
+        await alert(db, hour, "pulse_teardown_failed", message, {"nodes": failed})
+    if denied:
+        message = (
+            f"{title(hour)}: {plural(len(denied), 'pulse droplet')} refused by the ownership "
+            f"guard: {_where(denied)}. The next leftover sweep tries again; a second refusal pages."
+        )
+        await alert(db, hour, "pulse_teardown_refused", message, {"nodes": denied})
+    await assign_recovered(db, hour, recovered, {})
+
+
+async def sweep_alerts(db, hour: datetime, swept: list[dict]) -> None:
+    """The leftover sweep's retry through the full guard: a droplet refused again pages
+    (pulse_teardown_failed); one recovered from Atlas is a digest record."""
+    denied = refused(swept)
+    if denied:
+        message = (
+            f"{title(hour)}: {plural(len(denied), 'pulse droplet')} of an earlier hour refused "
+            f"again by the ownership guard: {_where(denied)}. They stay up until the operator "
+            "checks them."
+        )
+        data = {"subject": "sweep", "nodes": denied}
+        await alert(db, hour, "pulse_teardown_failed", message, data)
+    recovered = [
+        {"name": i["name"], "id": i["id"], "from": i["recovered_from"]}
+        for i in swept
+        if i.get("recovered_from")
+    ]
+    await assign_recovered(db, hour, recovered, {"subject": "sweep"})
+
+
+async def assign_recovered(db, hour: datetime, recovered: list[dict], data: dict) -> None:
+    """One digest record for the droplets the guard recovered from our project Atlas into Dev
+    Resources and removed (scope._recover); none: no record."""
+    if not recovered:
+        return
+    shown = names([f"{item['name']} (from {item['from']})" for item in recovered])
+    message = (
+        f"{title(hour)}: {plural(len(recovered), 'pulse droplet')} found outside Dev Resources, "
+        f"moved back and removed: {shown}"
+    )
+    await alert(db, hour, "pulse_assign_recovered", message, data | {"nodes": recovered})

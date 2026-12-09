@@ -47,7 +47,10 @@ The hour holds its ledger's `RUN_LOCK` (daily.runner) while it runs, so after a 
 orchestrator's dead-run sweep removes its droplets at once (daily.dead_runs, DEAD-RUN-SWEEP-1).
 
 A node not verified gone opens the `pulse_teardown_failed` alert (major, one per hour) and is
-listed in `leftover`. An hour that created none of its droplets (every create failed, or
+listed in `leftover`; one the ownership guard refused opens `pulse_teardown_refused` (a digest
+record naming its project), and only the next leftover sweep's second refusal pages; one
+recovered from our project Atlas is `assign_recovered` and a digest record (PULSE-TEARDOWN-3,
+pulse_alerts). An hour that created none of its droplets (every create failed, or
 `fleet.json` or the cap refused it) opens `pulse_hour_failed` (major, one per hour;
 PULSE-FLEET-FIX-1; pulse_alerts has every alert of the hour). The
 outcome is `<hour root>/pulse.json` (names and counts, no address): `created`, `create_failed`
@@ -97,10 +100,10 @@ from ..onboarding.files import atomic_json, lock
 from ..orchestrator import pulse_moves
 from ..orchestrator.db import reconnecting
 from ..orchestrator.pulse_hour import Armed, open_hour, retire_nodes
-from . import current_wheel, pulse_fleet, pulse_late, pulse_replace, pulse_stall
+from . import current_wheel, pulse_fleet, pulse_late, pulse_removal, pulse_replace, pulse_stall
 from .contracts import PULSE_TAG, with_legacy
 from .current_wheel import CurrentWheel
-from .pulse_alerts import alert, hour_alerts, hour_failed
+from .pulse_alerts import alert, hour_alerts, hour_failed, sweep_alerts, teardown_alerts
 from .pulse_alive import Watch, booted_at
 from .pulse_fleet import FleetConfig, FleetError, node_name
 from .pulse_removal import finished, remove_all, remove_leftovers, still_alive
@@ -386,10 +389,10 @@ async def _remove_shielded(
         except asyncio.CancelledError:
             outcome["error"] = "cancelled by a signal"
     left = outcome["leftover"] = removal.result()
-    if left:
-        message = f"{len(left)} pulse droplets of {hour:%Y-%m-%d %H}:00 UTC are not verified gone"
-        data = {"nodes": left}
-        await reconnecting(s.clock, alert, s.db, hour, "pulse_teardown_failed", message, data)
+    recovered = pulse_removal.recovered(pulse_fleet.load_nodes(hour_root))
+    if recovered:
+        outcome["assign_recovered"] = recovered
+    await reconnecting(s.clock, teardown_alerts, s.db, hour, left, recovered)
 
 
 def _state(outcome: dict) -> str:
@@ -428,6 +431,7 @@ async def sweep_leftovers(
         )
         data = {"nodes": swept}
         await reconnecting(s.clock, alert, s.db, hour, "pulse_leftover", message, data)
+    await reconnecting(s.clock, sweep_alerts, s.db, hour, swept)  # PULSE-TEARDOWN-3
     return len(up) - len(old), len(old) - gone
 
 

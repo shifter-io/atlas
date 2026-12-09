@@ -66,7 +66,7 @@ from ..errors import UserError
 from ..node_tls import client_tls
 from ..onboarding.files import atomic_json, lock
 from ..onboarding.scheduler import Clock
-from . import pulse_adopt, pulse_start, scope
+from . import pulse_adopt, pulse_recheck, pulse_start, scope
 from .contracts import (
     ACCOUNTS,
     NETWORK_RE,
@@ -322,6 +322,7 @@ class Fleet:
         gate = asyncio.Semaphore(ARM_AT_ONCE)
         armable = [r for n, r in self.records.items() if n in wanted and self._armable(r)]
         await asyncio.gather(*(self._arm(r, gate) for r in armable))
+        await pulse_recheck.check(self, armable)  # Dev Resources again once up (PULSE-TEARDOWN-3)
         self._sort(set(wanted))
         self.save()
         return self.report
@@ -595,9 +596,9 @@ async def retire_recorded(root: Path, records: dict, name: str, project_id: str,
     try:
         await scope.retire_pulse_node(cloud, rid, project_id, ledger, root / "audit.jsonl")
         gone = await _gone(cloud, rid, clock)
-    except scope.OwnershipError:
+    except scope.OwnershipError as error:  # its reason names its project (PULSE-TEARDOWN-3)
         record.status = "destroy_refused"
-        return "OwnershipError"
+        return f"OwnershipError ({error.where})" if error.where else "OwnershipError"
     except Exception as error:  # boundary: one node's refusal never keeps the others up
         record.status = "destroy_failed"
         return type(error).__name__

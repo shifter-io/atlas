@@ -3,13 +3,16 @@
 The account also runs production droplets of other projects. A resource is deleted only when a
 fresh GET, taken immediately before the `DELETE`, shows every ownership marker of this campaign.
 Every attempt is audited; a refusal raises `OwnershipError` and never falls back to another path.
+PULSE-TEARDOWN-3: a pulse droplet missing from Dev Resources is read again after RECHECK_SECONDS,
+re-assigned once active (`reassign_own`, own creates only) and, at removal, recovered from our
+project Atlas on its ledger evidence (`_recover`); a refusal names the project it is in.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
+import logging
 import re
 import time
 import weakref
@@ -21,7 +24,6 @@ from types import MappingProxyType
 from typing import Literal
 
 from ..legacy_names import current
-from ..onboarding.files import private_dir
 from .contracts import (
     ALL_ROLE_TAGS,
     PROJECT_NAME,
@@ -39,6 +41,11 @@ from .contracts import (
     short_id,
 )
 from .do_api import DigitalOcean, ScopeError, parse_droplet
+from .guard_audit import MESSAGE_LIMIT as MESSAGE_LIMIT  # create_failure, probe, shot
+from .guard_audit import SECRETS as SECRETS
+from .guard_audit import assign_lines, scrub
+from .guard_audit import where as _where
+from .guard_audit import write as _audit
 
 # Only this module holds the token `DigitalOcean.request` needs for DELETE and assignment.
 _GUARD = object()
@@ -52,12 +59,6 @@ UNASSIGNED_REMOVABLE = ("assign_failed", "destroy_failed", "destroyed")
 # its creation time. Our own create is read again over about 30 s; nobody else's ever is.
 SETTLE_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
 SETTLING = frozenset({"readable", "exists", "tags", "name", "created_after"})
-# Removed from a stored error message: tokens, IPv4 and IPv6 addresses, long opaque strings.
-SECRETS = re.compile(
-    r"(?i)bearer\s+\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b"
-    r"|\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b|[\w-]{32,}"
-)
-MESSAGE_LIMIT = 300
 PATHS = MappingProxyType(
     {
         "droplet": "/v2/droplets/{}",
@@ -74,6 +75,9 @@ PULSE_SID = "pulse"
 _projects: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _named: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 monotonic = time.monotonic  # the project cache's clock; tests replace it
+RECHECK_SECONDS = 10.0  # a pulse droplet missing from Dev Resources: the same project read again
+sleep = asyncio.sleep  # the wait before that read; tests replace it
+LOG = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -83,9 +87,10 @@ def utcnow() -> datetime:
 class OwnershipError(Exception):
     """A delete or assignment refused because the resource is not provably ours."""
 
-    def __init__(self, kind: str, resource_id: str, failed: list[str]):
-        super().__init__(f"refused {kind} {resource_id}: failed {', '.join(failed)}")
-        self.kind, self.resource_id, self.failed = kind, resource_id, failed
+    def __init__(self, kind: str, resource_id: str, failed: list[str], where: str = ""):
+        detail = f" ({where})" if where else ""  # a pulse droplet's project (PULSE-TEARDOWN-3)
+        super().__init__(f"refused {kind} {resource_id}: failed {', '.join(failed)}{detail}")
+        self.kind, self.resource_id, self.failed, self.where = kind, resource_id, failed, where
 
 
 @dataclass(frozen=True)
@@ -138,7 +143,7 @@ def error_detail(
     message = str(error) if error else f"not confirmed: failed {', '.join(failed)}"
     return {
         "error": type(error).__name__ if error else "Unconfirmed",
-        "message": SECRETS.sub("[removed]", message)[:MESSAGE_LIMIT],
+        "message": scrub(message),
         "failed": failed,
         "http": cloud.http_trace(droplet_ids),
     }
@@ -210,26 +215,48 @@ async def _in_project(cloud: DigitalOcean, project_id: str, droplet_id: str) -> 
 
 @dataclass(frozen=True)
 class _Claim:
-    """Whose droplet the caller says it is: this client's, of `scope`, in `role`."""
+    """Whose droplet the caller says it is: this client's, of `scope`, in `role`; `audit` gets
+    a pulse droplet's assignment lines, `seen` each id's status on its latest fresh GET."""
 
     cloud: DigitalOcean
     scope: Scope
     role: Role
+    audit: Path | None = None
+    seen: dict[str, str] = field(default_factory=dict)
+
+
+async def _pause(seconds: float) -> None:
+    await sleep(seconds)  # the module's `sleep` as it is now (tests replace it)
 
 
 async def _droplet_checks(
     claim: _Claim, droplet: Droplet, ledger: Ledger, entry: dict
 ) -> dict[str, bool]:
-    """Checks 2-6; check 4 may be replaced only by the own-unassigned path (section 2)."""
+    """Checks 2-6; check 4 may be replaced only by the own-unassigned path (section 2) or, for
+    a pulse droplet, by its recovery from our project Atlas (`_recover`, PULSE-TEARDOWN-3)."""
     cloud, scope, role = claim.cloud, claim.scope, claim.role
     checks = role_checks(droplet, scope, role)
     pulse = role == "pulse"
     project_name = PULSE_PROJECT_NAME if pulse else PROJECT_NAME
     checks["project_id"] = await _project_named(cloud, scope.project_id, project_name)
     in_project = await _in_project(cloud, scope.project_id, droplet.id)
+    if not in_project and pulse:  # one re-read of the same project, for a listing's lag
+        await _pause(RECHECK_SECONDS)
+        in_project = await _in_project(cloud, scope.project_id, droplet.id)
     if in_project:
         return checks | {"project": in_project}
-    record = ledger.records.get(droplet.id)
+    exception = _own_unassigned(cloud, droplet, ledger.records.get(droplet.id), pulse)
+    if all(exception.values()):
+        entry["path"] = "own_unassigned"
+        return checks | exception
+    recovered = pulse and await _recover(claim, droplet, ledger, checks, entry)
+    return checks | {"project": recovered}
+
+
+def _own_unassigned(
+    cloud: DigitalOcean, droplet: Droplet, record: DropletRecord | None, pulse: bool
+) -> dict[str, bool]:
+    """The own-unassigned path's checks, which replace check 4 only when all pass."""
     # The ledger mark: only assign_and_verify_project writes it, for an id it had checked
     # against its own client's create. A restarted process has no other proof of that create.
     marked = (
@@ -247,10 +274,44 @@ async def _droplet_checks(
     else:
         age = (utcnow() - droplet.created_at).total_seconds()
         exception["fresh"] = age <= OWN_UNASSIGNED_SECONDS
-    if all(exception.values()):
-        entry["path"] = "own_unassigned"
-        return checks | exception
-    return checks | {"project": False}
+    return exception
+
+
+async def _recover(
+    claim: _Claim, droplet: Droplet, ledger: Ledger, checks: dict[str, bool], entry: dict
+) -> bool:
+    """A pulse droplet of our ledger found in our project Atlas, not Dev Resources (9 Dec: an
+    assignment made while it was still `new` did not stick): assigned to Dev Resources and
+    verified, only when every proof holds: a ledger record of this exact id, the pulse tag and
+    name pattern on the same fresh GET, the record's exact name, created no earlier than the
+    record's request, the scope's project really Dev Resources and the droplet listed in Atlas.
+    Any other droplet is never touched; its refusal names where it is (`entry["where"]`)."""
+    where, source = await _where(claim.cloud, droplet.id)
+    record = ledger.records.get(droplet.id)
+    proof = {
+        "recorded": ledger.has("droplet", droplet.id),
+        "record": record is not None and record.droplet_id == droplet.id,
+        "exact_name": record is not None and record.name == droplet.name,
+        "after_request": record is not None and created_after_request(droplet, record),
+        "ours": source is not None,
+    }
+    if not all(proof.values()) or not all(checks.values()):
+        entry["where"] = where
+        return False
+    missing = {droplet.id}
+    claim.seen[droplet.id] = droplet.status
+    await _assign(claim, missing, Retry(sleep=_pause), "recovered")
+    if missing:
+        entry["where"] = where
+        return False
+    now = utcnow().isoformat()
+    record.error_detail = (record.error_detail or {}) | {
+        "assign_recovered_at": now,
+        "assign_recovered_from": source,
+    }
+    entry["path"], entry["recovered_from"] = "recovered", source
+    LOG.warning("pulse droplet %s %s recovered from %s", droplet.id, droplet.name, source)
+    return True
 
 
 def created_after_request(droplet: Droplet, record: DropletRecord) -> bool:
@@ -279,17 +340,6 @@ def _other_checks(kind: str, raw: dict, ledger: Ledger, environment: str) -> dic
             ledger.has("droplet", str(i)) for i in raw.get("droplet_ids", [])
         )
     return checks
-
-
-def _audit(path: Path, entry: dict) -> None:
-    private_dir(path.parent)
-    line = (json.dumps(entry, sort_keys=True, allow_nan=False) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(fd, line)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _require_known(kind: str, scope: Scope, role: str) -> None:
@@ -341,8 +391,9 @@ async def guarded_delete(
             _audit(audit_path, entry | {"result": "absent", "http": 404})
             return "absent"
         entry["name"] = raw.get("name")
+        claim = _Claim(cloud, scope, role, audit_path)
         checks = {"recorded": ledger.has(kind, rid)} | (
-            await _droplet_checks(_Claim(cloud, scope, role), parse_droplet(raw), ledger, entry)
+            await _droplet_checks(claim, parse_droplet(raw), ledger, entry)
             if kind == "droplet"
             else _other_checks(kind, raw, ledger, scope.environment)
         )
@@ -350,7 +401,7 @@ async def guarded_delete(
         failed = _failed(checks)
         if failed:
             _audit(audit_path, entry | {"result": "refused"})
-            raise OwnershipError(kind, rid, failed)
+            raise OwnershipError(kind, rid, failed, entry.get("where", ""))
         _audit(audit_path, entry | {"result": "attempt"})
         await cloud.request("DELETE", path, guard=_GUARD)
     except OwnershipError:
@@ -394,6 +445,7 @@ async def _fresh_owned(claim: _Claim, rid: str, records: Mapping[str, DropletRec
         return ["readable"]
     checks["exists"] = droplet is not None
     if droplet is not None:
+        claim.seen[rid] = droplet.status
         checks |= role_checks(droplet, scope, role)
     failed = _failed(checks)
     if not SETTLING.issuperset(failed):
@@ -455,13 +507,13 @@ async def _shown(
         await retry.sleep(delay)
 
 
-async def _assign(
-    cloud: DigitalOcean, project_id: str, missing: set[str], retry: Retry, name: str
-) -> str | None:
-    """Assign and re-read the project until `missing` is empty or the attempts run out. A failed
-    call leaves its ids unconfirmed; only a project that is not `name` raises. Returns the class
-    of the latest error a call raised, or None."""
-    raised: list[str] = []
+async def _assign(claim: _Claim, missing: set[str], retry: Retry, path: str) -> str | None:
+    """Assign and re-read the scope's project until `missing` is empty or the attempts run out.
+    A failed call leaves its ids unconfirmed; only a project that is not the role's raises.
+    Returns the class of the latest error a call raised, or None. A pulse droplet's attempt is
+    logged and audited (`_trail`; `path`: create, recheck or recovered)."""
+    cloud, project_id, raised = claim.cloud, claim.scope.project_id, []
+    name = PULSE_PROJECT_NAME if claim.role == "pulse" else PROJECT_NAME
 
     async def attempt() -> bool:
         try:
@@ -471,11 +523,15 @@ async def _assign(
             return False
         if not named:
             raise OwnershipError("project", project_id, ["project_id"])
+        posted, members, failure = sorted(missing), None, None
         try:
-            await cloud.assign_project(project_id, sorted(missing), guard=_GUARD)
+            await cloud.assign_project(project_id, posted, guard=_GUARD)
             members = await cloud.project_droplet_ids(project_id)
         except Exception as error:  # boundary: unconfirmed; retried, then removed (fail closed)
             raised.append(type(error).__name__)
+            failure = error
+        _trail(claim, path, posted, members, failure)
+        if members is None:
             return False
         _projects.setdefault(cloud, {})[project_id] = (monotonic(), members)
         missing.difference_update(members)
@@ -483,6 +539,23 @@ async def _assign(
 
     await _retrying(retry, attempt)
     return raised[-1] if raised else None
+
+
+def _trail(claim: _Claim, path: str, ids: list[str], members, error: Exception | None) -> None:
+    """PULSE-TEARDOWN-3 (6): a pulse assignment attempt's lines (guard_audit.assign_lines): the
+    POST's status, DigitalOcean's error id and message on an error (scrubbed). On 9 Dec none of
+    this was logged, so the cause could only be inferred."""
+    if claim.role != "pulse" or claim.audit is None:
+        return
+    resources = f"/v2/projects/{claim.scope.project_id}/resources"
+    log = claim.cloud.http_log
+    post = next((s for m, p, s in reversed(log) if (m, p) == ("POST", resources)), None)
+    base = {"time": utcnow().isoformat(), "kind": "assign", "role": "pulse", "path": path}
+    base["post"] = post
+    if error is not None:
+        code, detail = getattr(error, "code", ""), getattr(error, "detail", "")
+        base["error"] = scrub(f"{type(error).__name__} {code} {detail}".strip())
+    assign_lines(claim.audit, base, ids, members, claim.seen)
 
 
 async def assign_and_verify_project(
@@ -509,11 +582,11 @@ async def assign_and_verify_project(
     ids = sorted({str(i) for i in droplet_ids})
     if not ids:
         return frozenset(), frozenset()
-    reads = await _shown(_Claim(cloud, scope, role), ids, records, retry)
+    claim = _Claim(cloud, scope, role, audit_path)
+    reads = await _shown(claim, ids, records, retry)
     missing, raised = {rid for rid in ids if not reads[rid]}, None
     if missing:
-        name = PULSE_PROJECT_NAME if role == "pulse" else PROJECT_NAME
-        raised = await _assign(cloud, scope.project_id, missing, retry, name)
+        raised = await _assign(claim, missing, retry, "create")
     unconfirmed = sorted(missing | {rid for rid in ids if reads[rid]})
     _require_own(cloud, unconfirmed, records)
     now = utcnow().isoformat()
@@ -527,6 +600,41 @@ async def assign_and_verify_project(
             causes[rid]["assign_error"] = raised
     await remove_unassigned(cloud, scope, records, audit_path, causes, role, retry.save)
     return frozenset(ids) - set(unconfirmed), frozenset(unconfirmed)
+
+
+async def reassign_own(
+    cloud: DigitalOcean,
+    scope: Scope,
+    droplet_ids: Collection[str],
+    records: Mapping[str, DropletRecord],
+    audit_path: Path,
+    retry: Retry = ASSIGN_RETRY,
+) -> frozenset[str]:
+    """PULSE-TEARDOWN-3 (1): pulse droplets of this client's create, active and SSH-ready, that
+    Dev Resources no longer lists, assigned again (the same checks as
+    `assign_and_verify_project`: recorded, our create, every marker on a fresh GET) and
+    verified. Each confirmed one notes `reassigned_at` in its `error_detail`. Each not confirmed
+    gets the ledger mark `assign_failed_at` and its cause, keeping its status: it runs its hour,
+    and its removal takes the own-unassigned path. Returns the ids not confirmed."""
+    _same_kind(scope, "pulse")
+    ids = sorted({str(i) for i in droplet_ids})
+    _require_own(cloud, ids, records)
+    claim = _Claim(cloud, scope, "pulse", audit_path)
+    reads = await _shown(claim, ids, records, retry)
+    missing = {rid for rid in ids if not reads[rid]}
+    if missing:
+        await _assign(claim, missing, retry, "recheck")
+    unconfirmed = missing | {rid for rid in ids if reads[rid]}
+    now = utcnow().isoformat()
+    for rid in ids:
+        record = records[rid]
+        if rid in unconfirmed:
+            cause = error_detail(cloud, [rid], failed=reads[rid] or ["project"])
+            record.assign_failed_at = now
+            record.error_detail = (record.error_detail or {}) | {"reassign": cause}
+        else:
+            record.error_detail = (record.error_detail or {}) | {"reassigned_at": now}
+    return frozenset(unconfirmed)
 
 
 def _require_own(

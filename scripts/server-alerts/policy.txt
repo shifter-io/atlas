@@ -38,6 +38,11 @@ manager:pulse_runs_open* | digest | 0 | 6 |
 manager:pulse_cells_lost* | digest | 0 | 6 |
 # Earlier hours' droplets the guarded sweep removes in the same pass (PULSE-COMPACT-1): a record, not a page.
 manager:pulse_leftover* | digest | 0 | 6 |
+# PULSE-TEARDOWN-3: an hour's droplet the ownership guard refused (the alert names its project) is a record
+# first: the next leftover sweep tries again through the full guard, and a second refusal pages
+# (pulse_teardown_failed, below through manager:*). One moved back from our project Atlas and removed: a record.
+manager:pulse_teardown_refused* | digest | 0 | 6 |
+manager:pulse_assign_recovered* | digest | 0 | 6 |
 manager:pulse_nodes_lost* | page | 15 | 720 | Pulse nodes were lost before the hour's end: check the manager (a reset?) and the hour report.
 manager:coverage_* | digest | 0 | 6 |
 manager:network_resumed* | digest | 0 | 6 |

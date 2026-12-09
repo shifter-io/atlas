@@ -85,7 +85,8 @@ async def test_a_recorded_node_the_guard_refuses_stays_up_and_is_left_over(tmp_p
     fake.projects[DEV].discard(ours)
     async with running(fake, per_minute=10**6) as cloud:
         left = await pulse_removal.remove_all(hour20, cloud, FakeClock())
-    assert left == [{"name": NODE, "id": ours, "reason": "OwnershipError"}]
+    reason = "OwnershipError (in none of ours)"  # the refusal names where it is
+    assert left == [{"name": NODE, "id": ours, "reason": reason}]
     assert not fake.deleted
     assert {ours, live_node, live_fra1} <= set(fake.droplets)
     assert pulse_fleet.load_nodes(hour20)[NODE].status == "destroy_refused"
