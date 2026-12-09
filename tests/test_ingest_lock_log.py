@@ -1,0 +1,256 @@
+"""INGEST-LOCK-LOG-1: an upload import's lock timeout names its stage and, at most once per 10 s,
+who held that stage's advisory lock; an import over 5 s logs where its time went.
+
+The first tests use fakes; the last ones a throwaway PostgreSQL (test_storage's fixtures): the
+pipeline's error handling, the advisory-key encodings and the unchanged round trips.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+from ingest_cases import Proxy, daily_test, proxied, pulse, run_id
+from psycopg.rows import dict_row
+
+from atlas import storage, storage_locks
+from atlas.orchestrator import lock_holders
+from atlas.providers.credentials import read_credentials
+from atlas.storage import connect
+
+pytest_plugins = ["test_storage"]
+
+T0 = datetime(2026, 12, 9, 19, tzinfo=UTC)
+RUNS = [
+    SimpleNamespace(provider=p, run_id=run_id("pulse", n), batch_id=n, ips=[1] * n)
+    for n, p in ((3, "net-b"), (4, "net-a"))
+]
+
+
+class Mark:
+    """A mark's cursor: answered at `at` (seconds after T0), or never (None)."""
+
+    def __init__(self, at=None):
+        self.pgresult = None if at is None else object()
+        self.at = at
+
+    def fetchone(self):
+        return (T0 + timedelta(seconds=self.at),)
+
+
+def marks(*stages):
+    found = storage_locks.Marks()
+    found.marks = [(stage, Mark(at)) for stage, at in stages]
+    return found
+
+
+def attached(found):
+    error = psycopg.errors.LockNotAvailable("lock timeout")
+    storage_locks.attach(error, found, RUNS)
+    return error
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    monkeypatch.setattr(lock_holders, "_last", [-lock_holders.SPACING])
+    monkeypatch.setattr(lock_holders, "_tasks", set())
+
+
+def test_a_timeout_at_the_network_stage_names_the_networks_and_their_two_integer_lock():
+    error = attached(marks(("start", 0), ("ingest_shared", 1), ("network", None), ("run", None)))
+    assert error.ingest_stage == "network:net-a,net-b"
+    assert error.ingest_lock == (storage.NETWORK_LOCK, 2, ["net-a", "net-b"], True)
+
+
+def test_a_timeout_at_the_overlap_stage_names_the_one_number_overlap_lock():
+    found = marks(("start", 0), ("ingest_shared", 0), ("network", 0), ("run", 1), ("write", 2))
+    found.marks += [("overlap", Mark()), ("commit", Mark())]
+    error = attached(found)
+    assert error.ingest_stage == "overlap"
+    assert error.ingest_lock == (0, 1, [str(storage.OVERLAP_LOCK)], False)
+
+
+def test_a_write_or_unmarked_failure_names_no_advisory_lock():
+    assert attached(marks(("run", 0), ("write", None))).ingest_lock is None
+    error = attached(marks(("run", 0), ("commit", 1)))
+    assert (error.ingest_stage, error.ingest_lock) == ("after_commit", None)
+
+
+def test_a_mark_is_listed_before_its_send_raises_an_earlier_statement_s_error():
+    def execute(query):
+        raise psycopg.errors.LockNotAvailable("lock timeout")
+
+    cursor = SimpleNamespace(pgresult=None, execute=execute)
+    conn = SimpleNamespace(cursor=lambda row_factory: cursor)
+    found = storage_locks.Marks()
+    with pytest.raises(psycopg.errors.LockNotAvailable):
+        found.mark(conn, "network")
+    assert found.failed() == "network"
+
+
+def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_seconds(caplog):
+    caplog.set_level(logging.INFO, "atlas.storage")
+    stages = [("start", 0), ("ingest_shared", 1), ("network", 3), ("run", 3.5), ("partition", 5)]
+    stages += [("start", 5), ("ingest_shared", 5), ("network", 6), ("run", 6), ("write", 7)]
+    found = marks(*stages, ("overlap", 9), ("commit", 9.5))
+    found.began -= 4.9
+    found.log_slow(RUNS)
+    assert not caplog.records
+    found.began -= 1
+    found.log_slow(RUNS)
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert line.startswith("slow import of batch 3,4 (net-a,net-b): 5.9s; waits ")
+    assert "ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s overlap=2.0s" in line
+    assert line.endswith("network lock held 3.5s; in _overlap 2.5s; 7 IP rows")
+
+
+class Database:
+    """The orchestrator's pool, answering `rows`, raising `error` or never answering."""
+
+    def __init__(self, rows=(), error=None, hang=False):
+        self.rows, self.error, self.hang, self.queries = list(rows), error, hang, []
+
+    @contextlib.asynccontextmanager
+    async def connection(self):
+        if self.hang:
+            await asyncio.sleep(60)
+        yield self
+
+    @contextlib.asynccontextmanager
+    async def transaction(self):
+        yield
+
+    async def execute(self, query, params=None):
+        self.queries.append((query, params))
+        if self.error:
+            raise self.error
+        return self
+
+    async def fetchall(self):
+        return self.rows
+
+
+HOLDER = {"pid": 7, "mode": "ExclusiveLock", "granted": True, "xact_age": 31, "state": "active"}
+HOLDER |= {"application_name": "atlas-ingest", "query": "SELECT pg_advisory_xact_lock(1)"}
+
+
+async def settled():
+    await asyncio.gather(*lock_holders._tasks)
+
+
+async def test_a_timeout_logs_its_stage_and_one_bounded_snapshot_per_ten_seconds(caplog):
+    caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
+    db = Database([HOLDER])
+    error = attached(marks(("ingest_shared", 0), ("network", None)))
+    lock_holders.timed_out(db, 12, error, "30s")
+    lock_holders.timed_out(db, 13, error, "30s")
+    await settled()
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == "ingest of batch 12 waited 30s for a lock; retry stage=network:net-a,net-b"
+    assert lines[2] == "lock holders of batch 13: snapshot skipped (one per 10s)"
+    assert "lock holders of batch 12 (network:net-a,net-b): 1 sessions" in lines
+    assert lines[-1].startswith("lock holder of batch 12: pid=7 mode=ExclusiveLock granted=True")
+    (timeout, _), (holders, params) = db.queries
+    assert timeout == "SET LOCAL statement_timeout='2s'" and holders.endswith(" LIMIT 10")
+    assert params == (storage.NETWORK_LOCK, 2, True, ["net-a", "net-b"])
+
+
+async def test_a_snapshot_fails_quietly_and_never_runs_past_its_bound(caplog, monkeypatch):
+    caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
+    monkeypatch.setattr(lock_holders, "SECONDS", 0.05)
+    error = attached(marks(("write", 0), ("overlap", None)))
+    lock_holders.timed_out(Database(error=psycopg.errors.QueryCanceled("timeout")), 1, error, "30s")
+    await settled()
+    monkeypatch.setattr(lock_holders, "_last", [-lock_holders.SPACING])
+    lock_holders.timed_out(Database(hang=True), 2, error, "30s")
+    await settled()
+    lines = [r.getMessage() for r in caplog.records]
+    assert "lock holders of batch 1 (overlap): snapshot failed: QueryCanceled('timeout')" in lines
+    assert "lock holders of batch 2 (overlap): snapshot failed: TimeoutError()" in lines
+
+
+async def test_a_stage_without_an_advisory_lock_or_a_pool_takes_no_snapshot(caplog):
+    caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
+    lock_holders.timed_out(Database(), 1, attached(marks(("run", 0), ("write", None))), "30s")
+    lock_holders.timed_out(
+        None,
+        2,
+        attached(
+            marks(
+                ("network", None),
+            )
+        ),
+        "30s",
+    )
+    assert not lock_holders._tasks and len(caplog.records) == 2
+    assert caplog.records[0].getMessage().endswith("retry stage=write")
+
+
+def held(database, *key):
+    """A session holding the advisory lock `key` (one number, or two integers)."""
+    blocker = connect(database)
+    blocker.autocommit = True
+    blocker.execute(f"SELECT pg_advisory_lock({','.join(['%s'] * len(key))})", key)
+    return blocker
+
+
+def holders(database, lock):
+    """The snapshot's query over a connection of its own: (pid, mode, granted) of each row."""
+    classid, objsubid, keys, hashed = lock
+    with connect(database) as conn, conn.cursor(row_factory=dict_row) as cur:
+        rows = cur.execute(lock_holders.HOLDERS, (classid, objsubid, hashed, keys)).fetchall()
+    return [(r["pid"], r["mode"], r["granted"]) for r in rows]
+
+
+def test_an_import_waiting_on_its_network_names_that_stage_and_its_holder(database, tmp_path):
+    storage.ingest(pulse(tmp_path / "first", 2), database)  # the day's partitions
+    blocker = connect(database)
+    blocker.autocommit = True
+    blocker.execute("SELECT pg_advisory_lock(%s,hashtext(%s))", (storage.NETWORK_LOCK, "net-a"))
+    pid = blocker.info.backend_pid
+    try:
+        with pytest.raises(psycopg.errors.LockNotAvailable) as raised:
+            storage.ingest(pulse(tmp_path / "late", 3, provider="net-a"), database, lock_wait="1s")
+        error = raised.value
+        assert error.ingest_stage == "network:net-a"
+        assert holders(database, error.ingest_lock) == [(pid, "ExclusiveLock", True)]
+    finally:
+        blocker.close()
+
+
+def test_an_import_waiting_on_the_overlap_lock_names_that_stage_and_its_holder(database, tmp_path):
+    storage.ingest(daily_test(tmp_path / "first", 0, ips=60, repeats=20), database)
+    blocker = held(database, storage.OVERLAP_LOCK)
+    pid = blocker.info.backend_pid
+    try:
+        with pytest.raises(psycopg.errors.LockNotAvailable) as raised:
+            storage.ingest(
+                daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database, lock_wait="1s"
+            )
+        error = raised.value
+        assert error.ingest_stage == "overlap"
+        assert holders(database, error.ingest_lock) == [(pid, "ExclusiveLock", True)]
+    finally:
+        blocker.close()
+
+
+def test_the_marks_add_no_round_trip(database, tmp_path, monkeypatch):
+    """The same imports with and without the marks: the same round trips."""
+    tests = [daily_test(tmp_path / f"d{n}", n, ips=60, repeats=20) for n in range(3)]
+    storage.ingest(tests[0], database)
+    values = read_credentials(database, "postgres")
+    found = []
+    with Proxy(values["host"], values["port"]) as proxy:
+        credentials = proxied(values, proxy, tmp_path)
+        for directory, marked in ((tests[1], True), (tests[2], False)):
+            if not marked:
+                monkeypatch.setattr(storage_locks.Marks, "mark", lambda self, conn, stage: None)
+            proxy.reset()
+            storage.ingest(directory, credentials)
+            found.append(proxy.round_trips())
+    assert found[0] == found[1] <= 5
