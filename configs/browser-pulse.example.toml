@@ -33,6 +33,9 @@ engine = "camoufox"             # default camoufox | chrome; a target may overri
 [chrome]                        # optional, read by the hosts: the second engine
 executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"   # the default
 
+[chrome_update]                 # optional, read by the hosts' automatic Chrome update
+canary = "browser-1"            # the host that updates first; default the first [[host]]
+
 [outbox]
 dir = "outbox"                  # relative to the host state directory
 max_pending_gb = 20             # above this, the host stops taking screenshots

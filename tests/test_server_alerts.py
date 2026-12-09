@@ -422,7 +422,8 @@ def test_live_a_database_restart_reaches_the_digest_and_never_pages(server: Serv
     assert "<!everyone>" not in digest and "\n- db_restarted: 1 time(s), the longest " in digest
     queries = [a[-1] for a in server.argv() if a[0] == "psql" and "FROM alerts" in a[-1]]
     routed = [q for q in queries if "acknowledged_at IS NULL" in q]
-    assert routed and all("severity = 'info' AND kind IN ('db_restarted')" in q for q in routed)
+    info = "severity = 'info' AND kind IN ('db_restarted','browser_chrome_updated')"
+    assert routed and all(info in q for q in routed)
     assert all("info" not in q for q in queries if q not in routed)
 
 

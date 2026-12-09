@@ -94,6 +94,14 @@ class ChromeOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class ChromeUpdate:
+    """The optional [chrome_update] table (browser/chrome_auto.py, CHROME-AUTO-UPDATE-1): the
+    canary host, which updates Chrome first; by default the first [[host]]."""
+
+    canary: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Outbox:
     dir: str
     max_pending_gb: float
@@ -140,6 +148,7 @@ class BrowserSettings:
     untargeted: tuple[str, ...]
     sha256: str
     chrome: ChromeOptions = ChromeOptions()
+    chrome_update: ChromeUpdate = ChromeUpdate()
 
     def host(self, name: str) -> BrowserSettings:
         """One host's view: these settings with only its [[host]] and its untargeted networks."""
@@ -367,6 +376,14 @@ def _chrome(value: Any) -> ChromeOptions:
     return ChromeOptions(check_string(executable, "chrome.executable", "/.*", "an absolute path"))
 
 
+def _chrome_update(value: Any, hosts: list[HostSettings]) -> ChromeUpdate:
+    entry = check_fields(value, (), "chrome_update", ("canary",))
+    canary = entry.get("canary", hosts[0].name)
+    if canary not in (host.name for host in hosts):
+        _fail("chrome_update.canary", "must name a [[host]]")
+    return ChromeUpdate(canary)
+
+
 def _outbox(value: Any) -> Outbox:
     entry = check_fields(value, ("dir", "max_pending_gb"), "outbox", ("max_age_hours",))
     # Relative to the host state directory, with no '.' or '..' segment.
@@ -386,7 +403,7 @@ def settings_sha256(path: str | Path) -> str:
 
 def _parse(raw: bytes, targets_path: Any, countries_path: Any) -> BrowserSettings:
     top = ("schema", "enabled", "schedule", "browser", "outbox", "target", "host")
-    optional = ("networks", "chrome")
+    optional = ("networks", "chrome", "chrome_update")
     document = check_fields(tomllib.loads(raw.decode("utf-8")), top, "settings", optional)
     if type(document["schema"]) is not int or document["schema"] != SCHEMA:
         _fail("schema", f"must be {SCHEMA}")
@@ -412,6 +429,7 @@ def _parse(raw: bytes, targets_path: Any, countries_path: Any) -> BrowserSetting
         untargeted,
         sha256,
         _chrome(document.get("chrome", {})),
+        _chrome_update(document.get("chrome_update", {}), hosts),
     )
     if schedule.plan == "queue":
         browser_queue.check(settings)

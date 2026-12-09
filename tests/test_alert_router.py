@@ -306,6 +306,12 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "info:deployed": ("digest", 0),
         # A database restart is a digest line, never a page (CALC-DBRESTART-2).
         "manager:db_restarted:2026-12-03T06:44:00.123456+00:00": ("digest", 0),
+        # CHROME-AUTO-UPDATE-1: an update is a digest line; a failure or a restore pages at once.
+        "manager:browser_chrome_updated:browser-1:159.0.8154.13": ("digest", 0),
+        "manager:browser_chrome_update_failed:browser-2:159.0.8154.13:check:1": ("now", 0),
+        "manager:browser_chrome_update_failed:browser-2:159.0.8154.13:update:3": ("now", 0),
+        "manager:browser_chrome_restored:browser-2:158.0.8127.37": ("now", 0),
+        "manager:browser_chrome_outdated:browser-2:2026-12-08": ("page", 15 * MIN),
         # Every pause reason (407 login, 402 payment, forbidden host) has the same key forms.
         "manager:network_paused:7:20261128T103000": ("digest", 0),
         "manager:proxy_login_refused:7:20261128T10": ("digest", 0),
@@ -507,7 +513,11 @@ def test_one_off_rules_repeat_after_30_days_and_the_others_after_6_hours() -> No
         "event:atlas-pulse-*",
         "event:test machines",
     }
-    daily = {"manager:browser_run_abandoned*"}  # one alert per host and UTC day (ALERT-ABANDONED-1)
+    daily = {
+        "manager:browser_run_abandoned*",  # one alert per host and UTC day (ALERT-ABANDONED-1)
+        "manager:browser_chrome_update_failed*",  # one reminder a day (CHROME-AUTO-UPDATE-1)
+        "manager:browser_chrome_restored*",
+    }
     hourly = {"manager:network_pause_ask*"}  # until a person decides (PAUSE-ASK-1)
     assert {r.name for r in rules if r.repeat == 3600} == hourly
     assert {r.name for r in rules if r.repeat == 720 * 3600} == one_off

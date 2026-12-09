@@ -688,3 +688,6 @@ def add_routes(app: web.Application) -> None:
     app.router.add_post("/v1/results", results, expect_handler=upload_expect.defer)
     app.router.add_post("/v1/failed", failed)
     app.router.add_post("/v1/heartbeat", heartbeat)
+    from . import chrome_updates  # it imports this module: CHROME-AUTO-UPDATE-1's two routes
+
+    chrome_updates.add_routes(app)
