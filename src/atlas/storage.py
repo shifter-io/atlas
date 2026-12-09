@@ -335,6 +335,7 @@ def _stored(runs, conn, partitions_file, marks):
             stored, existing = _begin(conn, pipeline, runs, marks)
         fresh = storage_batch.existing(runs, stored)
         summaries, scopes, new_ips, enriched, counted = _store_runs(conn, runs, fresh, existing)
+        marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
             storage_ingest.check_stored(runs[idx], summary)

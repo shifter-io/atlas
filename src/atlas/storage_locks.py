@@ -21,7 +21,7 @@ log = logging.getLogger("atlas.storage")
 
 SLOW_SECONDS = 5.0  # an import taking longer logs its timing line
 # The stages whose time the timing line names: each mark closes the stage of the same name.
-WAITS = ("ingest_shared", "network", "run", "partition", "overlap")
+WAITS = ("ingest_shared", "network", "run", "partition", "write", "overlap")
 INGEST_LOCK, OVERLAP_LOCK, RUN_LOCK, NETWORK_LOCK = 817452901, 817452905, 817452904, 817452906
 
 
@@ -42,7 +42,7 @@ class Marks:
     def failed(self) -> str:
         """The stage of the statement that failed: the first mark with no result."""
         stages = (stage for stage, cursor in self.marks if cursor.pgresult is None)
-        return next(stages, "after_commit")
+        return next(stages, "other")  # after every mark, or on another connection
 
     def seconds(self) -> dict[str, float]:
         """Per stage, the seconds its statements took (summed over a begin's retry), from the

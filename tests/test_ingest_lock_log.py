@@ -78,7 +78,7 @@ def test_a_timeout_at_the_overlap_stage_names_the_one_number_overlap_lock():
 def test_a_write_or_unmarked_failure_names_no_advisory_lock():
     assert attached(marks(("run", 0), ("write", None))).ingest_lock is None
     error = attached(marks(("run", 0), ("commit", 1)))
-    assert (error.ingest_stage, error.ingest_lock) == ("after_commit", None)
+    assert (error.ingest_stage, error.ingest_lock) == ("other", None)
 
 
 def test_a_mark_is_listed_before_its_send_raises_an_earlier_statement_s_error():
@@ -105,7 +105,7 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
     assert line.startswith("slow import of batch 3,4 (net-a,net-b): 5.9s; waits ")
-    assert "ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s overlap=2.0s" in line
+    assert "ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s write=1.0s overlap=2.0s" in line
     assert line.endswith("network lock held 3.5s; in _overlap 2.5s; 7 IP rows")
 
 
@@ -235,6 +235,22 @@ def test_an_import_waiting_on_the_overlap_lock_names_that_stage_and_its_holder(d
         error = raised.value
         assert error.ingest_stage == "overlap"
         assert holders(database, error.ingest_lock) == [(pid, "ExclusiveLock", True)]
+    finally:
+        blocker.close()
+
+
+def test_an_import_waiting_on_a_table_lock_names_the_write_stage_and_no_advisory_lock(
+    database, tmp_path
+):
+    storage.ingest(daily_test(tmp_path / "first", 0, ips=60, repeats=20), database)
+    blocker = connect(database)  # a transaction of its own, open until closed
+    blocker.execute("LOCK TABLE ip_addresses IN EXCLUSIVE MODE")
+    try:
+        with pytest.raises(psycopg.errors.LockNotAvailable) as raised:
+            storage.ingest(
+                daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database, lock_wait="1s"
+            )
+        assert (raised.value.ingest_stage, raised.value.ingest_lock) == ("write", None)
     finally:
         blocker.close()
 
