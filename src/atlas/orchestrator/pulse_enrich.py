@@ -11,7 +11,9 @@ run whose artifacts enrichment refuses goes on to the import, which refuses it t
 
 PROC-OFFLOAD-1: with the app's CPU pool (cpu_pool.py, `serve` sets it), the lookups and the
 rewrite run in its worker processes, each with its own reader of the same file; its PoolBusy and
-PoolFailed go to the upload (api._enrich).
+PoolFailed go to the upload (api._pool_errors). LOOP-IO-1: with ATLAS_UPLOAD_PREP_POOL=1 they are
+part of the upload's one pool call (upload_prep.prepare), whose outcome `report` logs and alerts
+as `enrich` does.
 """
 
 from __future__ import annotations
@@ -61,15 +63,27 @@ async def enrich(
         else:
             await asyncio.to_thread(enricher.reenrich, directory)
     except Unavailable as exc:
-        log.warning("DB-IP file unavailable (%s): batch %s keeps its node's", exc, batch_id)
-        async with db.transaction() as conn:
-            await raise_alert(
-                conn,
-                "dbip_unavailable",
-                f"pulse runs keep their droplet's DB-IP enrichment: the manager's file ({exc})",
-                severity="major",
-                dedupe_key="dbip_unavailable:pulse",
-                data={"batch_id": batch_id, "error": str(exc)},
-            )
+        await report(db, batch_id, ("unavailable", str(exc)))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        log.warning("batch %s not enriched here (%s)", batch_id, type(exc).__name__)
+        await report(db, batch_id, ("failed", type(exc).__name__))
+
+
+async def report(db: Database, batch_id: int, outcome: tuple[str, str] | None) -> None:
+    """Log a re-enrichment that was not done (upload_prep.reenrich's outcome; None: done) and,
+    when the file is unavailable, raise its alert: the run goes on with its node's."""
+    if outcome is None:
+        return
+    kind, detail = outcome
+    if kind != "unavailable":
+        log.warning("batch %s not enriched here (%s)", batch_id, detail)
+        return
+    log.warning("DB-IP file unavailable (%s): batch %s keeps its node's", detail, batch_id)
+    async with db.transaction() as conn:
+        await raise_alert(
+            conn,
+            "dbip_unavailable",
+            f"pulse runs keep their droplet's DB-IP enrichment: the manager's file ({detail})",
+            severity="major",
+            dedupe_key="dbip_unavailable:pulse",
+            data={"batch_id": batch_id, "error": detail},
+        )
