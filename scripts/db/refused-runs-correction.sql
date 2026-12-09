@@ -20,7 +20,8 @@
 --      'recovered' event that ended each (the data ended it), and every tape event of those runs
 --      (their batch and
 --      network), each listed first, and takes the events off test_event_buckets; it refuses
---      while such an outage is still open (a person judges it);
+--      while an outage those runs opened is still open, or started before from (a pulse outage
+--      starts at the last healthy sighting: set from at or before it, or a person judges it);
 --   6. records every UTC hour a removed run touched in not_measured_hours (FREEZE-FAULT-1);
 --   7. deletes the rollup marks (calculated_geo_rollups, calculated_pulse_rollups) of those hours
 --      and of every hour that held one of their buckets, so the next build counts them again
@@ -78,7 +79,7 @@ DO $$BEGIN
  END IF;
 END$$;
 SELECT 'refused_fix_' || (:'product')::integer || '_'
- || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MI') || '_'
+ || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD"t"HH24MI') || '_'
  || left(trim(BOTH '_' FROM regexp_replace(lower(:'reason'), '[^a-z0-9]+', '_', 'g')), 30)
  AS backup \gset
 SELECT set_config('refused_fix.backup', :'backup', true) IS NULL AS unset \gset
@@ -139,18 +140,26 @@ END$$;
 CREATE TABLE :"backup".test_runs AS
 SELECT r.* FROM test_runs r WHERE r.run_key IN (SELECT run_key FROM fix_runs);
 DELETE FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs);
--- 5: the outages those runs opened in the span, and the tape events (listed first).
+-- 5: the outages those runs opened (each in the span and ended, else refused), and the tape
+-- events (listed first).
 CREATE TABLE :"backup".outages AS
-SELECT o.* FROM outages o JOIN fix_runs f USING(batch_id, product_id)
-WHERE o.started_at >= :'from'::timestamptz AND o.started_at < :'until'::timestamptz;
+SELECT o.* FROM outages o JOIN fix_runs f USING(batch_id, product_id);
 SELECT outage_id, country_code, source, batch_id, started_at, ended_at
 FROM :"backup".outages ORDER BY started_at, outage_id;
 SELECT set_config('refused_fix.open', (SELECT count(*) FROM :"backup".outages
  WHERE ended_at IS NULL)::text, true) IS NULL AS unset \gset
+SELECT set_config('refused_fix.outside', coalesce((SELECT min(started_at) FROM :"backup".outages
+ WHERE started_at < :'from'::timestamptz OR started_at >= :'until'::timestamptz)::text, ''),
+ true) IS NULL AS unset \gset
 DO $$BEGIN
  IF current_setting('refused_fix.open') <> '0' THEN
   RAISE EXCEPTION 'an outage these runs opened is still open: a person judges it first; '
    'nothing was changed';
+ END IF;
+ IF current_setting('refused_fix.outside') <> '' THEN
+  RAISE EXCEPTION 'an outage these runs opened started at %, outside [from, until): set from '
+   'at or before it, or a person judges it; nothing was changed',
+   current_setting('refused_fix.outside');
  END IF;
 END$$;
 CREATE TABLE :"backup".test_events AS

@@ -9,14 +9,14 @@ a success_drop event of the partly refused run, an outage the first refused run 
 The removed runs' observations are on IPs no other run saw. An incremental build before the
 correction leaves rollup marks and IP memos of every hour.
 
-The script refuses while a calculation holds its lock, while an outage it would remove is open,
-and an apply with another run count than the dry run's; its dry run changes nothing. Applied, it
-leaves the clean run and the run before the span untouched, the others failed with no test_runs
-row or child, the events and the outage gone (and off the tape's counts), the four hours in
-not_measured_hours and their rollup marks gone. The fleet IP memos still hold the removed runs'
-IPs and differ from a fold from scratch by exactly those; once emptied, the incremental build
-equals the full one exactly;
-with ip_refresh=1 it does at once, and the printed undo brings every row back.
+The script refuses while a calculation holds its lock, while an outage it would remove is open
+or began before the span, and an apply with another run count than the dry run's; its dry run
+changes nothing. Applied, it leaves the clean run and the run before the span untouched, the
+others failed with no test_runs row or child, the events and the outage gone (and off the tape's
+counts), the four hours in not_measured_hours and their rollup marks gone. The fleet IP memos
+still hold the removed runs' IPs and differ from a fold from scratch by exactly those; once
+emptied, the incremental build equals the full one exactly; with ip_refresh=1 it does at once,
+and the printed undo brings every row back.
 """
 
 import csv
@@ -192,7 +192,8 @@ def memos(database):
 
 
 def assert_refusals(database, fx, before):
-    """A held calculation lock, an open outage and a wrong run count each change nothing."""
+    """A held calculation lock, an outage open or begun before from, and a wrong run count
+    each change nothing."""
     for key in (817452908, 817452902):  # run_lock.KEY, rollups.LOCK
         with connect(database) as holder:
             holder.autocommit = True
@@ -201,16 +202,23 @@ def assert_refusals(database, fx, before):
             holder.execute("SELECT pg_advisory_unlock(%s)", (key,))
         assert done.returncode == 3 and "nothing was changed" in done.stderr, done.stderr
         assert "817452908" in done.stderr and "817452902" in done.stderr
-    reopen = "UPDATE outages SET ended_at=%s WHERE outage_id=%s"
+    # The outage its run opened: still open, or begun before from (a pulse outage starts at the
+    # last healthy sighting, outages._outage_start()).
     outage = fx["events"]["outage"]
-    with connect(database) as conn:
-        ended = conn.execute("SELECT ended_at FROM outages WHERE outage_id=%s", (outage,))
-        ended = ended.fetchone()[0]
-        conn.execute(reopen, (None, outage))
-    done = correction(database, fx)
-    assert done.returncode == 3 and "is still open" in done.stderr, done.stderr
-    with connect(database) as conn:
-        conn.execute(reopen, (ended, outage))
+    for column, value, refusal in (
+        ("ended_at", None, "is still open"),
+        ("started_at", fx["from"] - HOUR, "outside [from, until)"),
+    ):
+        change = f"UPDATE outages SET {column}=%s WHERE outage_id=%s"
+        with connect(database) as conn:
+            kept = conn.execute(f"SELECT {column} FROM outages WHERE outage_id=%s", (outage,))
+            kept = kept.fetchone()[0]
+            conn.execute(change, (value, outage))
+        done = correction(database, fx)
+        assert done.returncode == 3 and refusal in done.stderr, done.stderr
+        assert "nothing was changed" in done.stderr
+        with connect(database) as conn:
+            conn.execute(change, (kept, outage))
     for wrong in ({"apply": 1}, {"apply": 1, "expect": 3}):
         done = correction(database, fx, **wrong)
         assert done.returncode == 3, done.stderr
