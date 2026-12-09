@@ -48,7 +48,11 @@
 --     that the CSV is the backup and refused-runs-restore.sql the undo. So run it from an
 --     interactive psql with \i, not -f, and keep the session open until the CSV and the rows
 --     are checked. An error leaves that session's transaction aborted: ROLLBACK; then, and
---     \o to end a CSV output it may have left open.
+--     \o to end a CSV output it may have left open. Temp mode refuses a session that already
+--     holds temp tables (an earlier apply's backups): they would go into the CSV.
+-- The CSV file must not exist yet (refused at the start: it may be an earlier apply's only
+-- backup); a dry run deletes its own CSV after the rollback. Give a path without ~ (the
+-- read-back runs it through sh, which does not expand a quoted ~).
 -- Times without an offset are UTC (the session's time zone is set to UTC).
 --   Dry run (the default): everything is done, printed and rolled back.
 --     psql "<connection>" -X -v product=<product_id> -v from='<UTC time>' -v until='<UTC time>' \
@@ -128,6 +132,20 @@ DO $$BEGIN RAISE EXCEPTION 'this role has no TEMP privilege on the database for 
 DO $$BEGIN RAISE EXCEPTION 'this role has no CREATE on the database for the backup schema: run '
  'with -v backup=temp -v csv=<file> (session temp tables and the CSV); nothing was changed';
 END$$;
+\endif
+\if :temp_mode
+SELECT NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = pg_my_temp_schema()
+ AND relkind IN ('r', 'p')) AS no_temp_tables \gset
+\if :no_temp_tables
+\else
+DO $$BEGIN RAISE EXCEPTION 'this session already holds temp tables (an earlier apply''s '
+ 'backups?), which would go into the CSV: run it from a new session; nothing was changed';
+END$$;
+\endif
+\endif
+\if :{?csv}
+\setenv REFUSED_FIX_CSV :csv
+\copy (SELECT 1 WHERE false) TO PROGRAM 'test ! -e "$REFUSED_FIX_CSV" || { echo "the CSV file exists (maybe the only backup of an earlier apply): choose another; nothing was changed" >&2; exit 1; }'
 \endif
 \ir refused-runs-begin.sql
 SELECT set_config('refused_fix.valid', (:'from'::timestamptz < :'until'::timestamptz
@@ -294,7 +312,6 @@ SELECT format('COPY (SELECT %L, to_jsonb(t)::text FROM %I.%I t) TO STDOUT WITH (
 \pset tuples_only off
 \pset format aligned
 CREATE TEMP TABLE fix_csv (source_table text, data text) ON COMMIT DROP;
-\setenv REFUSED_FIX_CSV :csv
 \copy fix_csv FROM PROGRAM 'cat "$REFUSED_FIX_CSV"' WITH (FORMAT csv, HEADER true)
 CREATE TEMP TABLE fix_csv_counts ON COMMIT DROP AS
 SELECT source_table, 0::bigint AS backup_rows, count(*) AS csv_rows FROM fix_csv GROUP BY 1;
@@ -365,4 +382,8 @@ DO $$BEGIN RAISE EXCEPTION 'expect differs from the set'; END$$;
 \else
 ROLLBACK;
 \echo dry run: rolled back
+\if :{?csv}
+\! rm -f -- "$REFUSED_FIX_CSV"
+\echo the dry run CSV is deleted: a rolled-back run backs up nothing
+\endif
 \endif

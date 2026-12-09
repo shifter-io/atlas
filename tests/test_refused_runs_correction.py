@@ -19,11 +19,12 @@ emptied, the incremental build equals the full one exactly; with ip_refresh=1 it
 and the printed undo brings every row back.
 
 REFUSED-FIX-2 (#1547): as a role without CREATE on the database, like production's operator role,
-the default backup schema is refused at the start with the hint, and -v backup=temp without a
-CSV or without TEMP. With both, the backups are temp tables named like the tables: the search
-path rule keeps every unqualified name on the tables (the real rows change; the backups keep the
-old ones and outlive the COMMIT in that session). The CSV is read back before the COMMIT, and
-refused-runs-restore.sql brings every row back from it in a new session.
+the default backup schema is refused at the start with the hint, and -v backup=temp without a CSV
+or without TEMP, and a CSV file that exists already (a dry run deletes its own). With both, the
+backups are temp tables named like the tables: the search path rule keeps every unqualified name on
+the tables (the real rows change; the backups keep the old ones and outlive the COMMIT in that
+session). The CSV is read back before the COMMIT, and refused-runs-restore.sql brings every row
+back from it in a new session.
 """
 
 import csv
@@ -437,6 +438,7 @@ async def test_a_role_without_create_backs_up_to_temp_tables_and_restores_from_t
         assert_temp_refusals(database, fx, login, backup)
         dry = correction(database, fx, login, backup="temp", csv=backup)
         assert dry.returncode == 0 and "dry run: rolled back" in dry.stdout, dry.stderr
+        assert not backup.exists()  # a rolled-back run's CSV backs up nothing
         with connect(database) as conn:
             assert state(conn) == before
         more = {"backup": "temp", "csv": backup, "apply": 1, "expect": 5}
@@ -455,6 +457,10 @@ async def test_a_role_without_create_backs_up_to_temp_tables_and_restores_from_t
         with connect(database) as conn:
             assert_applied(conn, fx, before)
             applied = state(conn)
+        kept = backup.read_bytes()  # the only backup now: a later run on its name is refused
+        again = correction(database, fx, login, backup="temp", csv=backup)
+        assert again.returncode != 0 and "CSV file exists" in again.stderr, again.stderr
+        assert backup.read_bytes() == kept
         dry = restore(database, login, backup)
         assert dry.returncode == 0 and "dry run: rolled back" in dry.stdout, dry.stderr
         with connect(database) as conn:
