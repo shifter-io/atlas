@@ -13,7 +13,8 @@ per build (3 + 12), each under 200 KB.
 `position` is the list order: measured
 networks by the `balanced` score of their product group for that
 range (`windows[range].scores.balanced`: `score`, `grade`, `rank`,
-`previous_rank`, the component values as `breakdown`), highest first; networks
+`previous_rank`, the component values as `breakdown`, `state` as `scoreState` and `scored_at` as
+`scoredAt`), highest first; networks
 without a score follow by name. `rank` stays the framework's rank among the ready
 networks of the same kind, so two kinds can each have a `rank` 1. `standing {rank, peers}` is
 the old site's `kindStanding` number: `rank`, or 1 for a network with a score alone in
@@ -146,6 +147,27 @@ the `/v1/changelog` movers compare with keeps one build a day with each network'
 Score, so a build with a held network is placed again by the same rule. A kind, cohort and
 range without a held network keeps the framework's ranks unchanged.
 
+**An expired score of a measured network (EXPIRED-LASTGOOD-1).** A range whose scores are not
+ready keeps its last good Atlas Score (`scoreState` `retained`) until its validity ends (the last
+measurement + 24 hours), then the framework marks it `expired`: the value stays, but the
+framework ranks only `ready` and `retained` scores, so the rank would read N/A. For a measured
+network (`measurementState.status` `measured`, or null) a range that is not ready is a gap on
+our side, never N/A: the API ranks its expired score with the ready and retained ones by its
+value (no floor), in the same ranking and numbering as above, and serves it with that value,
+`scoreState` `expired` and `scoredAt` (the time of the value), so a client can show it as old.
+Every row carries `scoreState` (`ready`, `retained`, `expired`, `historical`, `incomplete`; the
+`score_state` set of `/v1/codes`) and `scoredAt` (ISO; null without a value). A held network's
+expired score keeps the held rule; an expired score without a value (never ready) stays
+unranked; the Success x/10, challenge, browser and target score ranks are not affected.
+`previousRank`: the framework's previous ranks of the other networks come from a ranking without
+a network that was already expired in the build before, so each network below such a network
+has its `previousRank` moved one place down per such network above it, and a network that kept
+its place is not shown moving; the expired network's own `previousRank` is the stored one (null
+after its first expired build). When an expired network turns ready again, the networks below
+it can show a one-place fall for that one build: the snapshot cannot tell a returning network
+from a new one. The `/v1/changelog` movers read an expired score in the rank history too and
+place that build by the same rule. A range without an expired score keeps the framework's ranks.
+
 **The success chart of a held range.** A day's success score is filed under the date holding
 most of its 24 hours ("Day scores"); a held 30d window's days run from `valuesAsOf` to
 `valuesAsOf`, so when `valuesAsOf` is before noon UTC no day is filed under the stop date and
@@ -240,7 +262,7 @@ when a row is priced (`catalog` otherwise). The plain-HTTP summary beside it
  "networks":[
  {"position":1,"slug":"net00","name":"Net 00","source":"measured","kind":"residential","kinds":["residential"],
   "rank":1,"peers":18,"standing":{"rank":1,"peers":18},"previousRank":2,
-  "score":91.4,"grade":"A","breakdown":{"reliability":96,"speed":88,"uptime":null,"...":null},
+  "score":91.4,"grade":"A","scoreState":"ready","scoredAt":"2026-11-03T08:55:00.000Z","breakdown":{"reliability":96,"speed":88,"uptime":null,"...":null},
   "latencyP50":1113,"latencyP90":2210,"latencyP99":4120,"latencyDeltaPct":-2.1,
   "uniqueIps":15320,"requests":102000,"uptimePct":99.9,"downtimeMinutes":1.4,"valueRankAllTargets":1,
   "listRate":3,"pricePerGb":4,"pricePerGbAtScale":3,
@@ -254,7 +276,7 @@ when a row is priced (`catalog` otherwise). The plain-HTTP summary beside it
   "browserOverall":{"camoufox":{"success":{"score":7.4,"rank":2,"rankedOf":9,"status":"ranked"}}}},
  {"position":21,"slug":"net20","name":"Net 20","source":"measured","kind":"residential","kinds":["residential"],
   "rank":null,"peers":null,"standing":{"rank":null,"peers":null},"previousRank":null,"score":null,
-  "grade":null,"breakdown":{"reliability":null,"...":null},"...":null,"valueRankAllTargets":null,
+  "grade":null,"scoreState":"incomplete","scoredAt":null,"breakdown":{"reliability":null,"...":null},"...":null,"valueRankAllTargets":null,
   "listRate":null,"hasTrial":null,"trialKind":null,"trend":[],"trendT":[],
   "browserOverall":null}]}
 ```

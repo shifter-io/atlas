@@ -137,6 +137,8 @@ type HomeNetwork struct {
 	Standing            Standing                   `json:"standing"`
 	Score               Num                        `json:"score"`
 	Grade               model.Str                  `json:"grade"`
+	ScoreState          model.Str                  `json:"scoreState"` // the ranking row's (EXPIRED-LASTGOOD-1)
+	ScoredAt            model.Str                  `json:"scoredAt"`
 	Breakdown           model.Breakdown            `json:"breakdown"`
 	Requests            Num                        `json:"requests"`
 	BandwidthGb         Num                        `json:"bandwidthGb"`
@@ -335,6 +337,7 @@ func poolShares(fleet []*entry, stats map[string]map[string]*WindowStats, rangeI
 // its sparks from h (empty for a row without an entry).
 func (a *HomeAnswer) network(row RankingRow, e *entry, s *WindowStats, h homeHistory, axis curveAxis) HomeNetwork {
 	n := HomeNetwork{Slug: row.Slug, Name: row.Name, Kind: row.Kind, Standing: row.Standing, Score: row.Score, Grade: row.Grade,
+		ScoreState: row.ScoreState, ScoredAt: row.ScoredAt,
 		Breakdown: row.Breakdown, Requests: row.Requests, BandwidthGb: row.BandwidthGb,
 		ObservedDays: row.ObservedDays, SuccessRate: row.SuccessRate, SuccessDeltaPts: row.SuccessDelta,
 		LatencyP50: row.LatencyP50, LatencyP90: row.LatencyP90, LatencyP99: row.LatencyP99, LatencyDeltaPct: row.LatencyDelta,

@@ -240,6 +240,12 @@ type ScoreView struct {
 	PreviousRank Num       `json:"previousRank"`
 	Breakdown    Breakdown `json:"breakdown"`
 	Grade        Str       `json:"grade"`
+	// ScoreState is the score's stored state (ready, retained, expired,
+	// historical, ...; null without a score) and ScoredAt the ISO time of
+	// its value (null without one): a retained or expired score is its last
+	// good value (EXPIRED-LASTGOOD-1).
+	ScoreState Str `json:"scoreState"`
+	ScoredAt   Str `json:"scoredAt"`
 	// Peers is the ready networks of the kind the score was set against
 	// (measured networks; 0 when unknown). Not published as a field: the
 	// snapshot's components carry it, and labels are derived from it.

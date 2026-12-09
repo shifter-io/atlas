@@ -32,18 +32,21 @@ type RankingsAnswer struct {
 // of the same kind, so two kinds can each have a #1; Peers is how many
 // networks of the kind have a standing rank (ranked_peers.go).
 type RankingRow struct {
-	Position     int             `json:"position"`
-	Slug         string          `json:"slug"`
-	Name         string          `json:"name"`
-	Source       string          `json:"source"`
-	Kind         string          `json:"kind"`
-	Kinds        []string        `json:"kinds"`
-	Rank         Num             `json:"rank"`
-	Peers        Num             `json:"peers"`
-	Standing     Standing        `json:"standing"`
-	PreviousRank Num             `json:"previousRank"`
-	Score        Num             `json:"score"`
-	Grade        model.Str       `json:"grade"`
+	Position     int       `json:"position"`
+	Slug         string    `json:"slug"`
+	Name         string    `json:"name"`
+	Source       string    `json:"source"`
+	Kind         string    `json:"kind"`
+	Kinds        []string  `json:"kinds"`
+	Rank         Num       `json:"rank"`
+	Peers        Num       `json:"peers"`
+	Standing     Standing  `json:"standing"`
+	PreviousRank Num       `json:"previousRank"`
+	Score        Num       `json:"score"`
+	Grade        model.Str `json:"grade"`
+	// ScoreState and ScoredAt are the Atlas Score's (model.ScoreView).
+	ScoreState   model.Str       `json:"scoreState"`
+	ScoredAt     model.Str       `json:"scoredAt"`
 	Breakdown    model.Breakdown `json:"breakdown"`
 	SuccessRate  Num             `json:"-"` // internal (SUCCESS-RATE-REMOVE-1, #900): successScore is served
 	SuccessDelta Num             `json:"-"` // internal (#900): successScoreDelta is served
@@ -194,6 +197,7 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 	p, s := src.p, src.stats[rangeID]
 	row := RankingRow{Slug: p.Slug, Name: p.Name, Source: p.Source, Kind: src.kind, Kinds: networkRow(src.e).Kinds,
 		Rank: p.Score.Rank, Peers: nan, PreviousRank: p.Score.PreviousRank, Score: p.Score.Composite, Grade: p.Score.Grade,
+		ScoreState: p.Score.ScoreState, ScoredAt: p.Score.ScoredAt,
 		Breakdown: p.Score.Breakdown, SuccessRate: s.SuccessRate, SuccessDelta: s.SuccessDeltaPts, LatencyP50: s.LatencyP50,
 		LatencyP90: s.LatencyP90, LatencyP99: s.LatencyP99, LatencyDelta: s.LatencyDeltaPct, LatencyBasketCovered: s.LatencyBasketCovered, LatencyBasketSize: s.LatencyBasketSize, LatencyBasis: s.LatencyDeltaBasis, LatencyAsOf: s.LatencyDeltaAsOf, UniqueIps: s.UniqueIps,
 		Requests: s.Requests, BandwidthGb: s.BandwidthMb / 1000, UptimePct: s.UptimePct, Downtime: s.DowntimeMinutes, CostPer1k: s.CostPer1kSuccess,
@@ -205,9 +209,11 @@ func rankingRow(src rankingSource, rangeID string) RankingRow {
 		w := sp.Window(rangeID)
 		score, ok := w.Scores[RankingProfile]
 		row.Score, row.Grade, row.Rank, row.PreviousRank, row.Peers = nan, nil, nan, nan, nan
+		row.ScoreState, row.ScoredAt = nil, nil
 		row.Breakdown = model.NewBreakdown()
 		if ok {
 			row.Score, row.Grade, row.Rank, row.PreviousRank, row.Peers = score.Score, score.Grade, score.Rank, score.PreviousRank, rankedPeers(score)
+			row.ScoreState, row.ScoredAt = scoreMark(score)
 			alone = score.Peers() // the framework's peers: 1 when alone in its kind
 			row.why = whyOf(score)
 			for k, c := range score.Components {
