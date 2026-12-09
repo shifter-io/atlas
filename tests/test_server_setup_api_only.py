@@ -12,7 +12,6 @@ import hashlib
 import re
 import shlex
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -43,8 +42,7 @@ def server(tmp_path: Path, change: dict[str, str], env: str = "staging") -> tupl
     git("clone", "-q", str(bare), str(src))
     git("-C", str(src), "checkout", "-q", "--detach", orch)
     venv = tmp_path / "home" / "atlas" / env / "venv"
-    check = f'*installed-check.py*) exec "{sys.executable}" "$@" ;;'
-    setup.stub(venv / "bin" / "python", f'case "$*" in {check} *) echo "{venv}/pkg" ;; esac')
+    setup.venv_python(venv)
     (venv / "pkg").mkdir(exist_ok=True)
     subprocess.run(["cp", "-R", f"{src}/src/atlas/.", f"{venv}/pkg/"], check=True)
     return orch, target

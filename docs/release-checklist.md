@@ -32,9 +32,49 @@ scripts/site-check.sh --list <API base>                          # the URL list 
 When the website starts or stops requesting a URL, update `scripts/site-check.urls` in the same
 change: it is the one list of the URLs to check.
 
+## A release with a schema migration
+
+A release whose `SCHEMA_VERSION` (`src/atlas/storage.py`) is higher than the database's is
+migrated first, then deployed: the new code refuses the older database (its catalog seed stops
+`scripts/server-setup.sh`), and the migration takes exclusive locks, so it runs with the
+orchestrator stopped. `server-setup.sh` itself never migrates (SETUP-MIGRATE-1). Before it checks
+out the commit or touches the venv it reads the database's version, read-only: an older database
+stops it with nothing changed, printing this order for the environment; a newer one stops it,
+naming the down step.
+
+Staging first, the whole sequence; then production, the same:
+
+1. Stop the orchestrator: `systemctl --user stop atlas[-staging]-orchestrator.service`.
+2. Check that no calculation runs: `systemctl --user is-active atlas[-staging]-calculate.scope`
+   prints `inactive`.
+3. `bash scripts/server-setup.sh <env> --ref <commit> --migrate-only`. It refuses unless the
+   orchestrator and the calculate scope are inactive (checked again before each try), builds the
+   commit's own venv in a temporary folder (the same lockfile and Python), runs its
+   `atlas db-migrate` with `lock_timeout=3s`, up to 3 tries 30 s apart (the pulse and hourly
+   processes may still hold short transactions on `batch_runs`; a run that still cannot get the
+   lock after 3 tries waits for the next quiet moment, never forces it), checks that the database
+   records the commit's version and checksum, removes the temporary venv and prints the next
+   step. It never touches the live venv, the checkout, the units, the API or the droplet wheel.
+   `--dry-run` prints the plan.
+4. `bash scripts/server-setup.sh <env> --ref <commit>`: the full deploy, as for any release.
+5. Start the orchestrator (`systemctl --user start atlas[-staging]-orchestrator.service`) and
+   check that it runs and the next calculation passes.
+
+The check compares the base schema only. No `server-setup.sh` step and no orchestrator start
+refuses a calculated layer older than the code (`src/atlas/calculated/store_steps.py`'s
+`SCHEMA_VERSION`; the catalog seed checks only `schema_versions`), but the calculation needs it:
+`atlas db-migrate` brings it up too, so a release that changes only the calculated layer runs the
+same sequence (`--migrate-only` then runs `db-migrate` with the base versions equal).
+
+Rolling back over a migration: stop the orchestrator, check that no calculation runs, run the
+down step (`scripts/db/down-v<new>-to-v<old>.sql`, its dry run and then `-v apply=1`), run
+`server-setup.sh <env> --ref <old commit>`, start. A full run to the old commit before the down
+step stops, naming it.
+
 ## Before asking for a production deploy
 
-1. Deploy the release to staging.
+1. Deploy the release to staging (a release with a migration: the whole sequence of "A release
+   with a schema migration" above).
 2. Run the site check on staging. Every URL must pass.
 3. Include the check's summary line and table in the deploy request. A request without them, or
    with any failure in them, is not ready.

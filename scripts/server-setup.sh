@@ -4,7 +4,15 @@
 # of one main commit, the API's blue/green user services and the shared Caddy site.
 # A second run with the same commit changes nothing; --dry-run prints every action instead.
 #
-#   bash scripts/server-setup.sh <production|staging> [--ref <commit>] [--api-only] [--dry-run]
+#   bash scripts/server-setup.sh <production|staging> [--ref <commit>] [--api-only | --migrate-only] [--dry-run]
+#
+# Before uv sync touches the venv, a full run compares the commit's SCHEMA_VERSION with the
+# database's, read-only (SETUP-MIGRATE-1): an older database stops it, printing the migrate-first
+# order; a newer one stops it, naming the down step. This script never migrates by itself.
+#
+# --migrate-only (it needs --ref) migrates the database to the commit's schema with the commit's own
+# code in a temporary venv, and refuses unless the orchestrator is stopped and no calculation runs;
+# the live venv, the checkout, the units, the API and the droplet wheel stay exactly as they are.
 #
 # --api-only (API-ONLY-DEPLOY-1; it needs --ref) builds and blue/green-deploys only the API at the
 # commit, from its own checkout (api-src), when nothing between the orchestrator's commit and it
@@ -24,7 +32,7 @@ CADDY_VERSION=2.11.9
 CADDY_SHA256=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
 PSQL_MIN_MAJOR=17
 
-usage() { echo "usage: server-setup.sh <production|staging> [--ref <commit>] [--api-only] [--dry-run]" >&2; exit 2; }
+usage() { echo "usage: server-setup.sh <production|staging> [--ref <commit>] [--api-only | --migrate-only] [--dry-run]" >&2; exit 2; }
 die() { echo "server-setup: $*" >&2; exit 1; }
 say() { echo "server-setup: $*"; }
 plan() { printf '+ %s\n' "$*"; }
@@ -34,15 +42,18 @@ ENV=${1:-}
 REF=""
 DRY=false
 API_ONLY=false
+MIGRATE_ONLY=false
 while [ $# -gt 0 ]; do
 	case $1 in
 	--ref) REF=${2:-}; [[ $REF =~ ^[0-9a-f]{7,40}$ ]] || usage; shift 2 ;;
 	--api-only) API_ONLY=true; shift ;;
+	--migrate-only) MIGRATE_ONLY=true; shift ;;
 	--dry-run) DRY=true; shift ;;
 	*) usage ;;
 	esac
 done
-if $API_ONLY && [ -z "$REF" ]; then usage; fi # the partial deploy always names its commit
+if { $API_ONLY || $MIGRATE_ONLY; } && [ -z "$REF" ]; then usage; fi # both always name their commit
+if $API_ONLY && $MIGRATE_ONLY; then usage; fi
 case $ENV in
 production) NAME=atlas; BLUE_PORT=8090; GREEN_PORT=8091; SITE_PORT=8445; HTTP_PORT=8080 ;;
 staging) NAME=atlas-staging; BLUE_PORT=9090; GREEN_PORT=9091; SITE_PORT=9445; HTTP_PORT=9080 ;;
@@ -61,10 +72,15 @@ REPO=${ATLAS_REPO_URL:-$ROOT/repo.git}
 HEALTH_TIMEOUT=${ATLAS_HEALTH_TIMEOUT:-900}
 # Caddy needs 5 passing health checks 2 s apart (site.caddy) before the new colour takes traffic.
 HANDOVER_SECONDS=${ATLAS_HANDOVER_SECONDS:-15}
+# --migrate-only's db-migrate: its own lock_timeout, and the tries when only a lock wait stopped it.
+MIGRATE_LOCK_TIMEOUT=${ATLAS_MIGRATE_LOCK_TIMEOUT:-3s}
+MIGRATE_TRIES=3
+MIGRATE_RETRY_SECONDS=${ATLAS_MIGRATE_RETRY_SECONDS:-30}
 SELF_CHECK_ROUNDS=20 # each asks the version and the biggest answer; 1.5 s apart: 30 s
 BIN=$ROOT/bin
 CADDY=$ROOT/caddy
 SRC=$ROOT/$ENV/src
+CHECKOUT=$SRC # src's git checkout: --migrate-only points SRC at its temporary tree
 API_SRC=$ROOT/$ENV/api-src # --api-only's checkout: a worktree of $SRC's repository
 TREE=$SRC                  # the checkout build() compiles and the templates come from
 API=$ROOT/$ENV/api
@@ -189,7 +205,8 @@ tool_psql() {
 	printf '#!/bin/sh\nLD_LIBRARY_PATH=%s exec %s "$@"\n' "$lib" "$dir/usr/lib/postgresql/$major/bin/psql" | put "$BIN/psql" 755 || true
 }
 
-# code checks out the commit (default: the repository's latest main) into src and syncs the venv.
+# code checks out the commit (default: the repository's latest main) into src and syncs the venv,
+# once the database's schema version is the commit's (schema_gate).
 code() {
 	if [ ! -d "$SRC/.git" ]; then
 		$DRY || git ls-remote -q "$REPO" refs/heads/main | grep -q . || die "no main in $REPO: push it there first (the Canada server runbook)"
@@ -201,6 +218,7 @@ code() {
 	fi
 	COMMIT=$(git -C "$SRC" rev-parse --verify "${REF:-origin/main}^{commit}") || die "unknown commit ${REF:-main}"
 	git -C "$SRC" merge-base --is-ancestor "$COMMIT" origin/main || die "commit $COMMIT is not on main"
+	schema_gate # before the checkout moves and uv sync touches the venv
 	[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" = "$COMMIT" ] || run git -C "$SRC" checkout -q --detach "$COMMIT"
 	$DRY || [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$SRC" status --porcelain)" ] || die "$SRC has local changes"
 	wheel
@@ -209,11 +227,13 @@ code() {
 	installed
 }
 
-# checker prints the installed-check.py to run: the one shipped with this script comes first.
+# checker prints the helper $1 (default installed-check.py) to run: the one shipped with this
+# script comes first.
 checker() {
-	local check=$SELF_DIR/server-setup/installed-check.py
-	[ -f "$check" ] || check=$SRC/scripts/server-setup/installed-check.py
-	[ -f "$check" ] || die "no installed-check.py beside this script or in $SRC"
+	local name=${1:-installed-check.py} check
+	check=$SELF_DIR/server-setup/$name
+	[ -f "$check" ] || check=$SRC/scripts/server-setup/$name
+	[ -f "$check" ] || die "no $name beside this script or in $SRC"
 	echo "$check"
 }
 
@@ -308,17 +328,24 @@ api_code() {
 	[ -d "$SRC/.git" ] || die "--api-only: no orchestrator checkout in $SRC; deploy fully first"
 	ORCH=$(git -C "$SRC" rev-parse --verify "HEAD^{commit}") || die "--api-only: $SRC has no commit"
 	[ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$SRC" status --porcelain)" ] || die "$SRC has local changes"
-	if ! git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
-		run git -C "$SRC" fetch -q --no-write-fetch-head origin '+refs/heads/main:refs/remotes/origin/main'
-	fi
-	target=$(git -C "$SRC" rev-parse --verify "$REF^{commit}") || die "unknown commit $REF"
-	git -C "$SRC" merge-base --is-ancestor "$target" origin/main || die "commit $target is not on main"
+	resolve_ref
+	target=$TARGET
 	skew_gate "$target"
 	COMMIT=$ORCH # the read-only installed check (no wheel, no uv) proves the venv holds $SRC's commit
 	installed
 	COMMIT=$target
 	api_tree
 	say "--api-only: the API goes to $COMMIT; the orchestrator stays on $ORCH"
+}
+
+# resolve_ref sets TARGET to the commit --ref names, on main, fetching main into $SRC's repository
+# when the commit is missing (only refs/remotes/origin/main moves): $SRC's HEAD and files stay.
+resolve_ref() {
+	if ! git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
+		run git -C "$SRC" fetch -q --no-write-fetch-head origin '+refs/heads/main:refs/remotes/origin/main'
+	fi
+	TARGET=$(git -C "$SRC" rev-parse --verify "$REF^{commit}") || die "unknown commit $REF"
+	git -C "$SRC" merge-base --is-ancestor "$TARGET" origin/main || die "commit $TARGET is not on main"
 }
 
 # api_tree puts $COMMIT in $API_SRC, a worktree of $SRC's repository (siteapi's build stamp needs a
@@ -336,6 +363,156 @@ api_tree() {
 	fi
 	TREE=$API_SRC
 	$DRY || [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$API_SRC" status --porcelain)" ] || die "$API_SRC has local changes"
+}
+
+# target_schema prints the SCHEMA_VERSION of $COMMIT's src/atlas/storage.py, read from git (no
+# code of the commit runs).
+target_schema() {
+	local v
+	v=$(git -C "$CHECKOUT" show "$COMMIT:src/atlas/storage.py" 2>/dev/null | sed -n 's/^SCHEMA_VERSION = \([0-9][0-9]*\)$/\1/p')
+	[ -n "$v" ] || die "no SCHEMA_VERSION in $COMMIT's src/atlas/storage.py; nothing was changed"
+	echo "$v"
+}
+
+# db_version prints the highest schema version the database records, read-only with the venv's
+# Python ($UV_PROJECT_ENVIRONMENT) and db-schema.py ($1); it stops, with nothing changed, when that
+# fails.
+db_version() {
+	local rows v
+	rows=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$1" "$PRIV/database.toml") ||
+		die "could not read the database's schema version with $PRIV/database.toml (above); nothing was changed"
+	v=$(printf '%s\n' "$rows" | awk 'NF {v = $1} END {print v}')
+	[[ $v =~ ^[0-9]+$ ]] || die "the database records no schema version; nothing was changed"
+	echo "$v"
+}
+
+# down_steps prints the down steps on main from the database's version ($1) to the code's ($2),
+# newest first: scripts/db/down-v<from>-to-v<to>.sql.
+down_steps() {
+	local f list=""
+	while IFS= read -r f; do
+		[[ $f =~ ^scripts/db/down-v([0-9]+)-to-v[0-9]+\.sql$ ]] || continue
+		if [ "${BASH_REMATCH[1]}" -le "$1" ] && [ "${BASH_REMATCH[1]}" -gt "$2" ]; then list="$f $list"; fi
+	done < <(git -C "$CHECKOUT" ls-tree --name-only origin/main scripts/db/ 2>/dev/null)
+	echo "${list:-none on main: write one first }"
+}
+
+# ahead is the stop for a database newer than the code ($1 the database's version, $2 the code's).
+ahead() {
+	echo "the database is ahead of this code (schema v$1, $COMMIT has v$2); a rollback needs the down step first: $(down_steps "$1" "$2")(docs/release-checklist.md); nothing was changed"
+}
+
+# migrate_first is the stop for a database older than the code: the order for this environment.
+migrate_first() {
+	cat <<EOF
+the database is at schema v$1 and $COMMIT needs v$2: migrate it first; nothing was changed.
+A release with a migration goes to staging first, the whole sequence, then to production:
+  1. stop the orchestrator: systemctl --user stop $NAME-orchestrator.service
+  2. check that no calculation runs: systemctl --user is-active $NAME-calculate.scope (inactive)
+  3. bash scripts/server-setup.sh $ENV --ref $COMMIT --migrate-only
+  4. bash scripts/server-setup.sh $ENV --ref $COMMIT
+  5. start the orchestrator: systemctl --user start $NAME-orchestrator.service, and check it runs
+(docs/release-checklist.md, "A release with a schema migration")
+EOF
+}
+
+# schema_stop stops with $1; under --dry-run it prints it as the plan's stop instead.
+schema_stop() {
+	if $DRY; then plan "STOP: $1"; plan "a real run stops here"; else die "$1"; fi
+}
+
+# schema_gate (SETUP-MIGRATE-1) compares $COMMIT's SCHEMA_VERSION with the database's, read-only
+# with the live venv, before uv sync touches it: the new code refuses an older database at the
+# catalog seed, so the migration comes first (--migrate-only), and a newer one needs its down step.
+schema_gate() {
+	local want have reader
+	if [ ! -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]; then
+		say "NOTICE: no installed venv to read the database's schema version with; not compared"
+		return 0
+	fi
+	private_file "$PRIV/database.toml"
+	[ -f "$PRIV/database.toml" ] || return 0 # --dry-run: the plan names it MISSING
+	want=$(target_schema) || exit 1
+	reader=$(checker db-schema.py) || exit 1
+	have=$(db_version "$reader") || exit 1
+	if [ "$have" -lt "$want" ]; then schema_stop "$(migrate_first "$have" "$want")"; return 0; fi
+	if [ "$have" -gt "$want" ]; then schema_stop "$(ahead "$have" "$want")"; return 0; fi
+	say "the database's schema v$have is $COMMIT's"
+}
+
+# quiet stops unless the orchestrator and the calculation's scope are inactive (or failed): the
+# migration takes ACCESS EXCLUSIVE locks. A person stops the orchestrator; this only refuses.
+quiet() {
+	local unit state
+	for unit in "$NAME-orchestrator.service" "$NAME-calculate.scope"; do
+		state=$(systemctl --user is-active "$unit" 2>/dev/null) || true
+		case $state in
+		inactive | failed) ;;
+		*) die "--migrate-only: $unit is ${state:-not known}: stop the orchestrator and let the calculation end first; nothing was migrated" ;;
+		esac
+	done
+}
+
+# migrate_db runs the temporary venv's db-migrate with its own lock_timeout unless the database
+# is ahead (on the current schema it only brings a stale calculated layer up, else changes
+# nothing), retried only while a lock wait stopped it (one transaction: a stop changes nothing),
+# then checks that the database records exactly the code's (version, checksum).
+migrate_db() {
+	local reader want have now try out
+	reader=$(checker db-schema.py) || exit 1
+	want=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" --expected) || die "could not read $COMMIT's own schema version"
+	have=$(db_version "$reader") || exit 1
+	[ "$have" -le "${want%% *}" ] || die "$(ahead "$have" "${want%% *}")"
+	for ((try = 1; ; try++)); do
+		quiet
+		if out=$(PGOPTIONS="-c lock_timeout=$MIGRATE_LOCK_TIMEOUT" "$UV_PROJECT_ENVIRONMENT/bin/atlas" db-migrate --database-file "$PRIV/database.toml" 2>&1); then
+			printf '%s\n' "$out"
+			break
+		fi
+		printf '%s\n' "$out" >&2
+		now=$(db_version "$reader") || exit 1
+		if [ "$now" -gt "$have" ]; then # committed; only its compaction (VACUUM FULL) stopped
+			say "db-migrate recorded v$now and stopped after it (above): the rebuilt tables were not compacted"
+			break
+		fi
+		# The CLI names only the error's type (LockNotAvailable) for a lock_timeout.
+		if ! grep -qE 'LockNotAvailable|lock timeout' <<<"$out" || [ "$try" -ge "$MIGRATE_TRIES" ]; then
+			die "db-migrate failed (above) on try $try of $MIGRATE_TRIES; the database stays on v$have: wait for a quiet moment, never force it"
+		fi
+		say "db-migrate waited too long for a lock (try $try of $MIGRATE_TRIES); again in ${MIGRATE_RETRY_SECONDS}s"
+		sleep "$MIGRATE_RETRY_SECONDS"
+	done
+	out=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" "$PRIV/database.toml") || die "could not read the database's schema version after db-migrate"
+	[ "$out" = "$want" ] || die "the database records [$out], not $COMMIT's [$want]: check it before any deploy"
+}
+
+# migrate_main (--migrate-only) migrates the database to $COMMIT's schema with $COMMIT's own code:
+# its tree (git archive) and a temporary venv under $WORK, from the same lockfile and Python. It
+# never touches the live venv, $SRC, the units, the API or wheels/current.json.
+migrate_main() {
+	quiet
+	[ -d "$SRC/.git" ] || die "--migrate-only: no checkout in $SRC; deploy fully first"
+	resolve_ref
+	COMMIT=$TARGET
+	private_file "$PRIV/database.toml"
+	if $DRY; then
+		plan "build $COMMIT's own venv in a temporary folder (uv sync --locked, Python $PYTHON_VERSION); $UV_PROJECT_ENVIRONMENT stays as it is"
+		plan "unless the database is ahead of $COMMIT's schema: PGOPTIONS='-c lock_timeout=$MIGRATE_LOCK_TIMEOUT' <temporary venv>/bin/atlas db-migrate --database-file $PRIV/database.toml (up to $MIGRATE_TRIES tries), then check the recorded version and checksum"
+		plan "remove the temporary venv; next: bash scripts/server-setup.sh $ENV --ref $COMMIT"
+		return 0
+	fi
+	tool_uv
+	tool_python
+	mkdir -p "$WORK/migrate/src"
+	git -C "$SRC" archive "$COMMIT" | tar -x -C "$WORK/migrate/src" || die "could not export $COMMIT"
+	SRC=$WORK/migrate/src
+	export UV_PROJECT_ENVIRONMENT=$WORK/migrate/venv # from here on, nothing can reach the live venv
+	(cd "$SRC" && uv sync -q --locked --no-dev --no-editable --python "$PYTHON_VERSION") ||
+		die "could not build $COMMIT's temporary venv; nothing was migrated"
+	installed
+	migrate_db
+	rm -rf "$WORK/migrate"
+	say "the database is on $COMMIT's schema; next: bash scripts/server-setup.sh $ENV --ref $COMMIT, then start the orchestrator"
 }
 
 # worker_wheel ships the commit's wheel to the droplets once (IMAGE-AUTO-1): `wheel` built and
@@ -606,7 +783,13 @@ main() {
 		WORK=$(mktemp -d)
 		trap 'rm -rf "$WORK"' EXIT
 	fi
-	if $API_ONLY; then api_main; else full_main; fi
+	if $API_ONLY; then
+		api_main
+	elif $MIGRATE_ONLY; then
+		migrate_main
+	else
+		full_main
+	fi
 }
 
 templates() {
