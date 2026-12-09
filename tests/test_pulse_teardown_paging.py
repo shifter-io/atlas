@@ -14,7 +14,7 @@ from pulse_fleet_cases import ids_named, world
 from test_pulse_ondemand import FRA1, LON1, NOW, HourClock, hour, ready
 from test_pulse_replace import FlakyRemote, run
 
-from atlas.campaign import pulse_alerts, pulse_fleet, pulse_ondemand
+from atlas.campaign import pulse_alerts, pulse_fleet, pulse_ondemand, scope
 from atlas.campaign.contracts import PULSE_TAG, DropletRecord
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -27,7 +27,10 @@ def alerts(database):
 
 
 def moved_after_arming(fake, monkeypatch, project):
-    """Once the hour's nodes are armed, lon1's droplet is found in `project` instead."""
+    """Once the hour's nodes are armed, lon1's droplet is found in `project` instead. The
+    guard's membership cache (60 s, scope.PROJECT_CACHE_SECONDS) is off: in production the
+    removal comes 15 to 20 minutes after the assignment, here within the same second."""
+    monkeypatch.setattr(scope, "PROJECT_CACHE_SECONDS", 0.0)
     real = pulse_ondemand.open_hour
 
     async def then_moved(*args):

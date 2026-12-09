@@ -41,7 +41,8 @@ from .contracts import (
     short_id,
 )
 from .do_api import DigitalOcean, ScopeError, parse_droplet
-from .guard_audit import SECRETS as SECRETS  # probe.py's scrubbing
+from .guard_audit import MESSAGE_LIMIT as MESSAGE_LIMIT  # create_failure, probe, shot
+from .guard_audit import SECRETS as SECRETS
 from .guard_audit import assign_lines, scrub
 from .guard_audit import where as _where
 from .guard_audit import write as _audit

@@ -255,9 +255,7 @@ class ProjectUnreadable(Remote):
         return await super().wait_ready(droplet, limit_seconds)
 
 
-async def test_a_check_after_active_that_cannot_read_the_project_changes_nothing(
-    tmp_path, caplog
-):
+async def test_a_check_after_active_that_cannot_read_the_project_changes_nothing(tmp_path, caplog):
     root, fake = make_root(tmp_path), world()
     report = await fleet_reconcile(fake, root, remote=ProjectUnreadable(fake))
     record = records(root)[NODE]
