@@ -15,6 +15,8 @@ from typing import Any
 
 import psycopg
 
+from .. import storage_locks
+
 log = logging.getLogger(__name__)
 
 SPACING, SECONDS, ROWS = 10.0, 5.0, 10
@@ -35,6 +37,11 @@ _tasks: set[asyncio.Task] = set()  # running snapshots, kept from the garbage co
 
 
 def timed_out(db: Any, batch_id: int, error: psycopg.Error, wait: str) -> None:
+    """_timed_out, quietly (storage_locks): the 503 is answered whatever its logging does."""
+    storage_locks.quietly(_timed_out, db, batch_id, error, wait)
+
+
+def _timed_out(db: Any, batch_id: int, error: psycopg.Error, wait: str) -> None:
     """Log the timeout with its stage, then start the snapshot of its lock's holders."""
     stage = getattr(error, "ingest_stage", "unknown")
     log.warning("ingest of batch %s waited %s for a lock; retry stage=%s", batch_id, wait, stage)

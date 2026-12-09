@@ -75,6 +75,15 @@ class Marks:
         )
 
 
+def quietly(call, *args) -> None:
+    """call(*args), a lock logging step: its failure logs one DEBUG line and never replaces the
+    import's own error or result, so a 503 "busy; retry" stays a 503 (INGEST-LOCK-LOG-2)."""
+    try:
+        call(*args)
+    except Exception as exc:  # boundary: logging only, whatever it raised
+        log.debug("lock logging %s failed: %r", getattr(call, "__name__", call), exc)
+
+
 def attach(error, marks: Marks, runs) -> None:
     """Name the failed stage on error (ingest_stage) and the advisory lock it waited for
     (ingest_lock: pg_locks' classid, objsubid, its keys and whether they are hashtext()'s

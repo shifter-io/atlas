@@ -304,15 +304,15 @@ def _create_partitions_as_owner(conn, pipeline, missing, owner_file):
 
 def _store(runs, conn, partitions_file=None):
     """_stored, naming the lock stage of a failure on its error and logging a slow import's
-    timing (storage_locks); the error itself is raised unchanged."""
+    timing (storage_locks), both quietly: the error itself is raised unchanged."""
     marks = storage_locks.Marks()
     try:
         return _stored(runs, conn, partitions_file, marks)
     except psycopg.Error as error:
-        storage_locks.attach(error, marks, runs)
+        storage_locks.quietly(storage_locks.attach, error, marks, runs)
         raise
     finally:
-        marks.log_slow(runs)
+        storage_locks.quietly(marks.log_slow, runs)
 
 
 def _stored(runs, conn, partitions_file, marks):
