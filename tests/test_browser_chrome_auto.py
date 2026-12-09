@@ -20,6 +20,7 @@ from atlas.errors import UserError
 OLD, MINOR, MAJOR, MAJOR2 = "158.0.8127.37", "158.0.8127.40", "159.0.8154.13", "159.0.8154.20"
 T = datetime(2026, 12, 9, 10, 20, tzinfo=UTC)  # minute 20: a tick may change Chrome
 HOUR = timedelta(hours=1)
+UNTIL = str(int(T.replace(minute=50).timestamp()))  # no swap after minute 50 of T's hour
 
 
 @pytest.mark.parametrize(
@@ -31,9 +32,9 @@ def test_minutes_55_to_12_are_skipped(minute, open_):
 
 
 @pytest.mark.parametrize(
-    ("minute", "second", "wait"), [(13, 0, 1800), (30, 0, 1380), (52, 30, 30), (54, 0, 0)]
+    ("minute", "second", "wait"), [(13, 0, 1800), (30, 0, 1200), (49, 30, 30), (54, 0, 0)]
 )
-def test_the_wait_ends_before_minute_53(minute, second, wait):
+def test_the_wait_ends_before_minute_50(minute, second, wait):
     assert chrome_auto.wait_seconds(T.replace(minute=minute, second=second)) == wait
 
 
@@ -151,7 +152,7 @@ def mini(tmp_path, monkeypatch):
 
 async def test_the_canary_takes_a_new_major_at_once_and_reports_it(mini):
     assert (await mini.tick()).startswith(f"updated Chrome {OLD} to {MAJOR}")
-    assert mini.calls == [["--wait", "1800", "--expect-major-min", MAJOR]]
+    assert mini.calls == [["--wait", "1800", "--until", UNTIL, "--expect-major-min", MAJOR]]
     assert mini.checks == [MAJOR] and mini.installed == MAJOR
     assert mini.manager.reports == [{"event": "updated", "from": OLD, "to": MAJOR}]
     assert mini.manager.asked == []  # the canary asks Google, not the manager
@@ -169,6 +170,16 @@ async def test_a_minor_waits_24_hours_and_then_once_a_day(mini):
     mini.answer = releases(mini.offered, T - 48 * HOUR)
     assert (await mini.tick(T + 3 * HOUR)).startswith("nothing due")  # one minor a day
     assert (await mini.tick(T + 27 * HOUR)).startswith(f"updated Chrome {MINOR} to 158.0.8127.51")
+
+
+async def test_a_tick_after_minute_45_downloads_nothing(mini):
+    """The swap must come by minute 50 (--until) and the download takes minutes: a tick with
+    less than MIN_WAIT_S before it tries at the next one."""
+    assert "too close to minute 50" in await mini.tick(T.replace(minute=46))
+    assert mini.calls == []
+    assert (await mini.tick(T.replace(minute=45))).startswith("updated")
+    until = str(int(T.replace(minute=50).timestamp()))
+    assert mini.calls == [["--wait", "300", "--until", until, "--expect-major-min", MAJOR]]
 
 
 async def test_nothing_runs_in_minutes_55_to_12_or_while_stopped(mini):
@@ -319,7 +330,7 @@ async def test_a_follower_waits_for_the_canarys_counted_run(tmp_path, monkeypatc
     follower.manager.canary_state["counted"] = True
     follower.offered = MAJOR2  # the installer moved on within the major: still taken
     assert (await follower.tick()).startswith(f"updated Chrome {OLD} to {MAJOR2}")
-    assert follower.calls == [["--wait", "1800", "--expect-major-min", MAJOR]]
+    assert follower.calls == [["--wait", "1800", "--until", UNTIL, "--expect-major-min", MAJOR]]
 
 
 async def test_a_follower_takes_a_minor_exactly_and_waits_when_the_canary_is_unread(
@@ -332,7 +343,7 @@ async def test_a_follower_takes_a_minor_exactly_and_waits_when_the_canary_is_unr
     assert (await follower.tick()).startswith("nothing due") and follower.calls == []
     follower.manager.down = False
     assert (await follower.tick()).startswith("updated")
-    assert follower.calls == [["--wait", "1800", "--expect", MINOR]]
+    assert follower.calls == [["--wait", "1800", "--until", UNTIL, "--expect", MINOR]]
     assert follower.manager.asked == ["browser-2", "browser-2"]
 
 

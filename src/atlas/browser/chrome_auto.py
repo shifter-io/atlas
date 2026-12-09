@@ -17,10 +17,11 @@ still waiting (which it does first in every tick). Otherwise:
   minor, --expect, at most once a day). A version the installer does not offer is asked for
   again after HOLD (a minor) or HOLD_MAJOR (a new major).
 
-The update is scripts/chrome-update.sh, with its checks and its quiet moment. Its wait ends
-before minute 53. Then the launch check runs: one profile of the new Chrome through the node's
-own launch path (driver.launch_chrome). It loads the local check page and its user agent must
-claim the new major.
+The update is scripts/chrome-update.sh, with its checks and its quiet moment. No swap after
+minute 50 (--until, whatever the download took), and none from a tick after minute 45.
+Then the launch check runs: one profile of the new Chrome through the node's own launch path
+(driver.launch_chrome). It loads the local check page and its user agent must claim the new
+major.
 A failed check restores the previous Chrome (--restore, never held by the minutes rule: the
 Chrome it replaces failed) and checks that one too. Two failed checks in a row write the
 marker; once a person removes it, failed checks are counted afresh. An update that changed
@@ -55,7 +56,8 @@ from .settings import BrowserSettings, load_settings
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "chrome-update.sh"
 FIRST_MINUTE, LAST_MINUTE = 13, 54  # a tick outside these minutes of the hour does nothing
-SWAP_BY_MINUTE = 53  # the update's wait for a quiet moment ends before this minute
+SWAP_BY_MINUTE = 50  # no swap after this minute (--until): the launch check ends before 55
+MIN_WAIT_S = 300  # a tick with less time before it downloads nothing
 WAIT_S = 1800
 DAY = timedelta(hours=24)
 HOLD = timedelta(hours=6)  # a minor the installer does not offer is asked for again after this
@@ -88,8 +90,13 @@ def in_window(now: datetime) -> bool:
 
 def wait_seconds(now: datetime) -> int:
     """The update's wait for a quiet moment: WAIT_S at most, ending before SWAP_BY_MINUTE."""
-    end = now.replace(minute=SWAP_BY_MINUTE, second=0, microsecond=0)
-    return max(0, min(WAIT_S, int((end - now).total_seconds())))
+    return max(0, min(WAIT_S, int((swap_by(now) - now).total_seconds())))
+
+
+def swap_by(now: datetime) -> datetime:
+    """The update's --until: no swap after SWAP_BY_MINUTE of this hour, whatever the download
+    and the checks before the wait took."""
+    return now.replace(minute=SWAP_BY_MINUTE, second=0, microsecond=0)
 
 
 def due(host: str | None, offer: Offer | None, last_update: datetime, now: datetime) -> bool:
@@ -268,8 +275,11 @@ class Job:
         return until is not None and now < datetime.fromisoformat(until)
 
     async def update(self, host: str, offer: Offer, now: datetime) -> str:
-        wait = str(wait_seconds(now))
-        code, out = await asyncio.to_thread(self.script, "--wait", wait, *offer.flag)
+        if wait_seconds(now) < MIN_WAIT_S:
+            return f"too close to minute {SWAP_BY_MINUTE}; tried again at the next tick"
+        until = str(int(swap_by(now).timestamp()))
+        args = ("--wait", str(wait_seconds(now)), "--until", until, *offer.flag)
+        code, out = await asyncio.to_thread(self.script, *args)
         if code == 3:
             return "no quiet moment; tried again at the next tick"
         if code == 4:

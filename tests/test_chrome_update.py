@@ -333,6 +333,19 @@ def test_a_restore_never_makes_a_leftover_staged_copy_the_previous_one(mini):
     assert not mini.previous.exists() and not stage.parent.exists()
 
 
+@pytest.mark.parametrize(("ahead", "code"), [(-1, 3), (600, 0)])
+def test_until_ends_the_wait_whatever_the_download_took(mini, ahead, code):
+    """CHROME-AUTO-UPDATE-1: --until is a time, checked when the quiet moment is: past it, even
+    a quiet mini is left as it is (exit 3), so no swap lands after the job's window."""
+    mini.install("157.0.8103.79")
+    until = int(datetime.now(UTC).timestamp()) + ahead
+    result = mini.run("--state", str(mini.state), "--wait", "0", "--until", str(until))
+    assert result.returncode == code, result.stderr
+    assert mini.version() == ("158.0.8127.37" if code == 0 else "157.0.8103.79")
+    if code == 3:
+        assert "past --until; nothing changed" in result.stdout and mini.leftovers() == []
+
+
 @pytest.mark.parametrize(("expect", "code"), [("158.0.8127.37", 0), ("158.0.8127.40", 4)])
 def test_expect_installs_only_that_version(mini, expect, code):
     """CHROME-AUTO-UPDATE-1: the automatic update names the version the canary proved; Stable
@@ -390,6 +403,7 @@ def test_status_reports_and_changes_nothing(mini):
         ("--app",),
         ("--expect",),
         ("--expect-major-min",),
+        ("--until", "soon"),
     ],
 )
 def test_bad_arguments_are_refused(mini, args):

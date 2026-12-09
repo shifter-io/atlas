@@ -4,7 +4,7 @@
 # Written for macOS bash 3.2.
 #
 #   chrome-update.sh [--state <dir>] [--app <path>] [--wait <s>] [--run-minutes <m>] [--dry-run]
-#                    [--expect <version> | --expect-major-min <version>]
+#                    [--expect <version> | --expect-major-min <version>] [--until <epoch s>]
 #   chrome-update.sh --restore [--state <dir>] [--app <path>] [--wait <s>] [--run-minutes <m>]
 #   chrome-update.sh --status [--state <dir>] [--app <path>]
 #
@@ -21,7 +21,8 @@
 # versions and the open runs, changing nothing.
 # The automatic update (browser/chrome_auto.py, CHROME-AUTO-UPDATE-1) names what it may install:
 # --expect only that exact version, --expect-major-min a version of that major at or above it;
-# Stable offering another one changes nothing.
+# Stable offering another one changes nothing. --until ends the wait for a quiet moment at that
+# time (seconds since 1970), however long the download and the checks took before it.
 # Exit: 0 done (or nothing to do), 3 no quiet moment within --wait (nothing changed), 4 Stable
 # offers a version --expect or --expect-major-min refuses (nothing changed), 1 an error (the
 # installed app unchanged).
@@ -31,6 +32,7 @@ APP="/Applications/Google Chrome.app"
 STATE=""
 EXPECT=""
 MAJOR_MIN=""
+UNTIL=""
 MODE=update
 WAIT=3600
 RUN_MINUTES=180
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
     --wait) WAIT=${2:?--wait needs seconds}; shift 2 ;;
     --expect) EXPECT=${2:?--expect needs a version}; shift 2 ;;
     --expect-major-min) MAJOR_MIN=${2:?--expect-major-min needs a version}; shift 2 ;;
+    --until) UNTIL=${2:?--until needs a time}; shift 2 ;;
     --run-minutes) RUN_MINUTES=${2:?--run-minutes needs minutes}; shift 2 ;;
     --dry-run) MODE=dry; shift ;;
     --restore) MODE=restore; shift ;;
@@ -57,6 +60,7 @@ while [ $# -gt 0 ]; do
 done
 [[ $WAIT =~ ^[0-9]+$ ]] || die "--wait must be whole seconds"
 [[ $RUN_MINUTES =~ ^[0-9]+$ ]] || die "--run-minutes must be whole minutes"
+[[ $UNTIL =~ ^[0-9]*$ ]] || die "--until must be whole seconds since 1970"
 [ -z "$STATE" ] || [ -d "$STATE/logs" ] || die "no browser node log folder in $STATE"
 
 DIR=$(dirname "$APP")
@@ -105,6 +109,10 @@ chromes() { { pgrep -f "$APP/Contents/" || true; } | wc -l | tr -d ' '; }
 quiet() {
   local waited=0 runs count
   while :; do
+    if [ -n "$UNTIL" ] && [ "$(date +%s)" -ge "$UNTIL" ]; then
+      say "past --until; nothing changed"
+      exit 3
+    fi
     runs=$(open_runs) count=$(chromes)
     if [ -z "$runs" ] && [ "$count" = 0 ]; then return 0; fi
     if [ "$waited" -ge "$WAIT" ]; then
