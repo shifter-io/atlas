@@ -29,7 +29,8 @@ def server(tmp_path: Path, db: str, env: str = "staging") -> str:
     `db`; returns the commit."""
     commit, _ = setup.one_commit_repo(tmp_path, {DOWN: "SELECT 1;\n"})
     root = tmp_path / "home" / "atlas" / env
-    subprocess.run(["git", "clone", "-q", str(tmp_path / "repo.git"), str(root / "src")], check=True)
+    clone = ["git", "clone", "-q", str(tmp_path / "repo.git"), str(root / "src")]
+    subprocess.run(clone, check=True)
     venv = root / "venv"
     setup.venv_python(venv)
     (venv / "pkg").mkdir()
