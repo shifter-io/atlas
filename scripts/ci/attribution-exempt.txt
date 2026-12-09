@@ -1,0 +1,4 @@
+# Commits the attribution step of ci.yml skips: merged messages that only name the
+# step's pattern and carry no attribution. One full 40-character SHA per line, then the card.
+# Each entry is reviewed in its pull request; a SHA outside the scanned range changes nothing.
+ed4b15bb9304e2fbe6e188a9f7a3cd3d84cc89f0 CI-ATTRIB-WORD-1 (#1583), atlas-internal#1560

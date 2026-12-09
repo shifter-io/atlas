@@ -128,11 +128,19 @@ jobs:
         run: |
           # Attribution trailers and footers only: a message may name a file such as CLAUDE.md.
           # "generated with" only as a whole word: "regenerated with" is no attribution
-          # (atlas-internal#1560). tests/test_ci_attribution.py runs this pattern.
+          # (atlas-internal#1560). tests/test_ci_attribution.py runs this step.
+          # A merged commit whose message only names the pattern (no attribution) would fail
+          # every later run until last-known-good passes it: such commits are listed by full
+          # SHA in scripts/ci/attribution-exempt.txt (reviewed, one per line) and skipped alone.
           pattern='co-authored-by:.*(claude|anthropic|openai|copilot|cursor)|\bgenerated with|noreply@anthropic'
-          if git log --format=%B "$BASE..HEAD" | grep -iqE "$pattern"; then
-            echo "a commit message carries AI attribution"; exit 1
-          fi
+          exempt=$(sed -nE 's/^([0-9a-f]{40})([[:space:]].*)?$/\1/p' scripts/ci/attribution-exempt.txt)
+          shas=$(git rev-list "$BASE..HEAD")
+          for sha in $shas; do
+            grep -qxF "$sha" <<< "$exempt" && continue
+            if git log -1 --format=%B "$sha" | grep -iqE "$pattern"; then
+              echo "commit $sha: its message carries AI attribution"; exit 1
+            fi
+          done
 
       - name: Neutral wording (no network singled out by a ranking effect)
         # The pull request's title, body and commit messages; in the queue, the queue's commits.
