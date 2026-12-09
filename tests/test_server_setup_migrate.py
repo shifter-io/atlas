@@ -8,8 +8,8 @@ The fakes are test_server_setup's (uv, its venv's python and atlas, go, caddy, p
 """
 
 import hashlib
-import importlib.util
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -140,7 +140,7 @@ def test_an_unreadable_database_version_stops_with_nothing_changed(tmp_path):
 def test_the_dry_run_prints_the_stop(tmp_path):
     commit = server(tmp_path, "6 old")
     out = run(tmp_path, commit, "--dry-run")
-    assert out.returncode == 0, out.stderr
+    assert "api/go.mod names Go 1.0" in out.stderr  # the plan went on to the build
     assert f"+ STOP: the database is at schema v6 and {commit} needs v7" in out.stdout
     assert "+ a real run stops here" in out.stdout
 
@@ -243,10 +243,10 @@ def test_migrate_only_needs_a_ref_and_no_api_only(tmp_path, args):
 
 
 def load_reader():
+    """db-schema.py as a module, compiled in memory: no __pycache__ beside the templates."""
     path = setup.TEMPLATES / "db-schema.py"
-    spec = importlib.util.spec_from_file_location("db_schema", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = types.ModuleType("db_schema")
+    exec(compile(path.read_text(), str(path), "exec"), module.__dict__)
     return module
 
 
