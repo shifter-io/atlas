@@ -127,7 +127,9 @@ jobs:
       - name: No AI attribution in commit messages (GLOBAL 2)
         run: |
           # Attribution trailers and footers only: a message may name a file such as CLAUDE.md.
-          pattern='co-authored-by:.*(claude|anthropic|openai|copilot|cursor)|generated with|noreply@anthropic'
+          # "generated with" only as a whole word: "regenerated with" is no attribution
+          # (atlas-internal#1560). tests/test_ci_attribution.py runs this pattern.
+          pattern='co-authored-by:.*(claude|anthropic|openai|copilot|cursor)|\bgenerated with|noreply@anthropic'
           if git log --format=%B "$BASE..HEAD" | grep -iqE "$pattern"; then
             echo "a commit message carries AI attribution"; exit 1
           fi
