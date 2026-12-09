@@ -30,6 +30,17 @@ today's branches. The pool never wedges an upload:
 
 CPU-POOL-LOG-1: each worker logs its start (a "respawn" past the first `workers` starts), the
 upload's PoolBusy branch logs the refusal, and a stats line comes once a minute with work in it.
+
+POOL-DATA-MAX-1: DATA_MAX comes from measured use, not a guess: on 9 Dec 2026 a production
+worker's VmData (what RLIMIT_DATA counts; the DB-IP file is a shared file mapping it does not
+count) peaked at 45-50 MiB. The cap is 1 GiB, not that x 2: a worker that parses an upload's
+summary.json (LOOP-IO-1) then has 5-6 x the largest real one's (6.3 MB) room; extraction and
+re-enrichment stream, and the lookup cache stays near 130 MB. DATA_MAX_ENV (MiB, 512 to 2048)
+overrides it; a value outside is refused with one error line.
+Each worker gets the cap through its initializer (a spawned worker imports this module anew).
+At start, allowed_workers keeps the memory rule, N x cap + RESERVE (3.5 GiB) within the unit's
+MemoryMax (its cgroup's memory.max, else 12 GiB): a larger N is lowered with one warning, to 0
+(no pool) when not one worker fits. With 12 GiB and 1 GiB that allows N <= 8.
 """
 
 from __future__ import annotations
@@ -60,7 +71,12 @@ QUEUE_WAIT_S = 20.0  # the longest wait for a free worker: well inside the node'
 RUN_TIMEOUT_S = 600.0  # one run's longest time in a worker; past it the worker is killed
 FORGET_S = 2 * 3600.0  # a batch's failed call is remembered this long
 TASKS_PER_CHILD = 200  # runs per worker process before a fresh one replaces it
-DATA_MAX = 2 << 30  # bytes of private memory per worker (RLIMIT_DATA)
+DATA_MAX_ENV = "ATLAS_UPLOAD_CPU_DATA_MAX"  # MiB, within DATA_MAX_RANGE_MIB; unset: DATA_MAX
+DATA_MAX = 1 << 30  # bytes of private memory per worker (RLIMIT_DATA): POOL-DATA-MAX-1
+DATA_MAX_RANGE_MIB = (512, 2048)
+RESERVE = 7 << 29  # 3.5 GiB of the unit's MemoryMax kept for the main process and the rest
+MEMORY_MAX = 12 << 30  # the unit's MemoryMax when its cgroup does not give one
+CGROUP_FILE, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
 STOP_GRACE_S = 5.0  # at stop, the time workers get to finish before they are killed
 STATS_S = 60.0  # the stats line's period
 
@@ -85,12 +101,57 @@ def default_workers() -> int:
     return max(2, (os.cpu_count() or 1) // 4)
 
 
-def _start_worker(mmdb: str | None, workers: int = 0, started: Any = None) -> None:
-    """A worker's initializer: its memory cap, its DB-IP file opened once and its start line
-    (`started`: the pool's shared count of worker starts). A file that cannot be opened now is
-    tried again by each run (Unavailable there, as before)."""
+def data_max() -> int:
+    """Each worker's memory cap in bytes: DATA_MAX_ENV (MiB) when set within
+    DATA_MAX_RANGE_MIB, else DATA_MAX; a value outside it, or not a number, is refused with an
+    error line and DATA_MAX kept."""
+    value = os.environ.get(DATA_MAX_ENV, "").strip()
+    if not value:
+        return DATA_MAX
+    low, high = DATA_MAX_RANGE_MIB
+    if value.isascii() and value.isdigit() and low <= int(value) <= high:
+        return int(value) << 20
+    log.error(
+        "%s=%r refused: a whole number of MiB from %d to %d; the default %d MiB is kept",
+        DATA_MAX_ENV, value, low, high, DATA_MAX >> 20,
+    )  # fmt: skip
+    return DATA_MAX
+
+
+def memory_max() -> tuple[int, str]:
+    """The unit's MemoryMax in bytes, from this process's cgroup (v2) when it has one, else
+    MEMORY_MAX (also for "max": the rule never assumes more than 12 GiB); and its source."""
+    try:
+        lines = CGROUP_FILE.read_text().splitlines()
+        group = next(line[3:] for line in lines if line.startswith("0::"))
+        value = (CGROUP_ROOT / group.lstrip("/") / "memory.max").read_text().strip()
+        return int(value), "its cgroup"
+    except (OSError, StopIteration, ValueError):
+        return MEMORY_MAX, "default"
+
+
+def allowed_workers(wanted: int, cap: int) -> int:
+    """The memory rule: the largest N up to `wanted` with N x cap + RESERVE within the unit's
+    MemoryMax (0 when none fits: the pool is off); one warning when it is fewer than wanted."""
+    limit, source = memory_max()
+    workers = max(0, min(wanted, (limit - RESERVE) // cap))
+    if workers < wanted:
+        log.warning(
+            "upload CPU workers: %d, not %d: %d x %d MiB + %.1f GiB must stay within MemoryMax"
+            " %d MiB (%s)",
+            workers, wanted, wanted, cap >> 20, RESERVE / (1 << 30), limit >> 20, source,
+        )  # fmt: skip
+    return workers
+
+
+def _start_worker(
+    mmdb: str | None, workers: int = 0, started: Any = None, cap: int = DATA_MAX
+) -> None:
+    """A worker's initializer: its memory cap (`cap` bytes), its DB-IP file opened once and its
+    start line (`started`: the pool's shared count of worker starts). A file that cannot be
+    opened now is tried again by each run (Unavailable there, as before)."""
     global _enricher
-    _limit_memory()
+    _limit_memory(cap)
     opened = "not opened"
     if mmdb:
         _enricher = SharedEnricher(mmdb)
@@ -114,12 +175,12 @@ def _start_worker(mmdb: str | None, workers: int = 0, started: Any = None) -> No
     )
 
 
-def _limit_memory() -> None:
+def _limit_memory(cap: int) -> None:
     try:
         import resource
 
         _, hard = resource.getrlimit(resource.RLIMIT_DATA)
-        limit = DATA_MAX if hard == resource.RLIM_INFINITY else min(DATA_MAX, hard)
+        limit = cap if hard == resource.RLIM_INFINITY else min(cap, hard)
         resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
     except (ImportError, AttributeError, ValueError, OSError):  # a system without the limit
         pass
@@ -144,9 +205,12 @@ def _ready() -> None:
 class CpuPool:
     """The process pool and its guards. Calls are made from the event loop."""
 
-    def __init__(self, workers: int, mmdb: str | Path | None, prepares: bool = False):
+    def __init__(
+        self, workers: int, mmdb: str | Path | None, prepares: bool = False, cap: int = DATA_MAX
+    ):
         self.workers, self.mmdb = workers, str(mmdb) if mmdb else None
         self.prepares = prepares  # whole uploads (upload_prep.prepare), else re-enrichment only
+        self.cap = cap  # each worker's RLIMIT_DATA in bytes
         self._slots = asyncio.Semaphore(workers)  # a call that holds one starts at once
         self._failed: dict[Any, float] = {}  # key -> monotonic time of its call's failure
         self._killed: weakref.WeakSet[ProcessPoolExecutor] = weakref.WeakSet()
@@ -160,7 +224,7 @@ class CpuPool:
             self.workers,
             mp_context=multiprocessing.get_context("spawn"),
             initializer=_start_worker,
-            initargs=(self.mmdb, self.workers, self._started),
+            initargs=(self.mmdb, self.workers, self._started, self.cap),
             max_tasks_per_child=TASKS_PER_CHILD,
         )
 
@@ -295,18 +359,22 @@ def preparing(app: web.Application) -> CpuPool | None:
 
 
 def use_cpu_pool(
-    app: web.Application, workers: int, mmdb: str | Path | None, prepares: bool = False
+    app: web.Application,
+    workers: int,
+    mmdb: str | Path | None,
+    prepares: bool = False,
+    cap: int = DATA_MAX,
 ) -> CpuPool:
-    """The app's pulse uploads re-enrich in `workers` processes from its start to its cleanup;
-    with `prepares` (ATLAS_UPLOAD_PREP_POOL=1) each upload's whole preparation runs there."""
-    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb, prepares)
+    """The app's pulse uploads re-enrich in `workers` processes, each capped at `cap` bytes,
+    from its start to its cleanup; with `prepares` (ATLAS_UPLOAD_PREP_POOL=1) each upload's
+    whole preparation runs there."""
+    pool = app[CPU_POOL_KEY] = CpuPool(workers, mmdb, prepares, cap)
     tempfile.gettempdir()  # found now: an upload's folder name then makes no system call
     log.info(
-        "upload CPU workers: %d; whole uploads prepared there: %s (%s)",
-        workers,
-        "on" if prepares else "off",
-        PREP_ENV,
-    )
+        "upload CPU workers: %d, memory cap %d MiB each (%s); whole uploads prepared there: %s"
+        " (%s)",
+        workers, cap >> 20, DATA_MAX_ENV, "on" if prepares else "off", PREP_ENV,
+    )  # fmt: skip
 
     reporters: list[asyncio.Task] = []
 
