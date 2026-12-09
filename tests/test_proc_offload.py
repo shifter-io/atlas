@@ -301,7 +301,8 @@ async def test_a_call_waits_for_a_worker_at_most_the_queue_wait(spare, monkeypat
     ((line,),) = [[r.getMessage() for r in caplog.records]]
     assert re.fullmatch(
         r"upload CPU pool, last minute: 2 runs, mean \d\.\d\d s, max [3-9]\.\d\d s, max 1 waiting, "
-        r"1 refused busy, [01] respawns, 1 failed \(died, timed out or out of memory\)",
+        r"wait max \d\.\d\d s, p95 \d\.\d\d s, 1 refused busy, [01] respawns, 1 failed "
+        r"\(died, timed out or out of memory\)",
         line,
     )
 

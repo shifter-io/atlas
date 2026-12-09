@@ -30,6 +30,8 @@ today's branches. The pool never wedges an upload:
 
 CPU-POOL-LOG-1: each worker logs its start (a "respawn" past the first `workers` starts), the
 upload's PoolBusy branch logs the refusal, and a stats line comes once a minute with work in it.
+POOL-WAIT-LOG-1: that line also gives the queue wait, submit to start (max, p95: the 20-s bound
+depends on it), and at HH:15 one "upload CPU pool hour start HH:00" line sums up HH:00-HH:15.
 
 POOL-DATA-MAX-1: DATA_MAX comes from measured use, not a guess: on 9 Dec 2026 a production
 worker's VmData (what RLIMIT_DATA counts; the DB-IP file is a shared file mapping it does not
@@ -55,6 +57,7 @@ import weakref
 from collections import Counter
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +82,7 @@ MEMORY_MAX = 12 << 30  # the unit's MemoryMax when its cgroup does not give one
 CGROUP_FILE, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
 STOP_GRACE_S = 5.0  # at stop, the time workers get to finish before they are killed
 STATS_S = 60.0  # the stats line's period
+HOUR_START_MIN = 15  # the hour start's line covers HH:00 to this minute (POOL-WAIT-LOG-1)
 
 _enricher: SharedEnricher | None = None  # this worker process's own (_start_worker)
 
@@ -216,6 +220,8 @@ class CpuPool:
         self._killed: weakref.WeakSet[ProcessPoolExecutor] = weakref.WeakSet()
         self._started = multiprocessing.get_context("spawn").Value("i", 0)  # worker starts
         self._stats: Counter[str] = Counter()  # this minute's, for report()
+        self._waits: list[float] = []  # this minute's queue waits of started calls, in s
+        self._hours: dict[datetime, tuple[Counter[str], list[float]]] = {}  # HH:00 -> its start's
         self._waiting, self._seen = 0, workers  # calls queued now; worker starts reported
         self._executor, self._closed = self._new(), False
 
@@ -244,7 +250,7 @@ class CpuPool:
         failures."""
         if self._closed:
             raise PoolFailed("the pool is stopped")
-        waits = int(self._slots.locked())
+        waits, queued = int(self._slots.locked()), time.monotonic()
         self._waiting += waits
         self._stats["max_waiting"] = max(self._stats["max_waiting"], self._waiting)
         try:
@@ -256,6 +262,7 @@ class CpuPool:
         finally:
             self._waiting -= waits
         began = time.monotonic()
+        self._waits.append(began - queued)
         try:
             return await self._run(key, function, args)
         finally:
@@ -313,24 +320,58 @@ class CpuPool:
         _stop(executor, 0.0)
         self.warm()
 
-    def report(self) -> None:
+    def report(self, now: datetime | None = None) -> None:
         """Log the stats line of the minute just ended if the pool had work in it; respawns
-        without work wait for the next line."""
+        without work wait for the next line. With `now` (UTC, just after the minute ended), the
+        minute also counts for its hour start's line (POOL-WAIT-LOG-1)."""
         stats, self._stats, started = self._stats, Counter(), self._started.value
+        waits, self._waits = self._waits, []
         if stats["runs"] or stats["busy"]:  # a failed call is a run too
             stats["respawns"], self._seen = max(0, started - self._seen), max(self._seen, started)
             stats["mean_s"] = stats["run_s"] / max(stats["runs"], 1)
+            stats["wait_max"], stats["wait_p95"] = max(waits, default=0.0), _p95(waits)
             log.info(
                 "upload CPU pool, last minute: %(runs)d runs, mean %(mean_s).2f s, max %(max_s).2f"
-                " s, max %(max_waiting)d waiting, %(busy)d refused busy, %(respawns)d respawns, "
-                "%(failed)d failed (died, timed out or out of memory)",
+                " s, max %(max_waiting)d waiting, wait max %(wait_max).2f s, p95 %(wait_p95).2f s,"
+                " %(busy)d refused busy, %(respawns)d respawns, %(failed)d failed (died, timed out"
+                " or out of memory)",
                 stats,
             )
+        if now is not None:
+            self._hour_start(now - timedelta(seconds=STATS_S / 2), stats, waits)
+
+    def _hour_start(self, ended: datetime, stats: Counter[str], waits: list[float]) -> None:
+        """Count the minute just ended (`ended` is in it) for its hour start, HH:00 to
+        HH:HOUR_START_MIN, and log an hour start's line once its last minute is counted (at
+        HH:15) or past (a late report)."""
+        minute = ended.replace(second=0, microsecond=0)
+        if minute.minute < HOUR_START_MIN:
+            totals, all_waits = self._hours.setdefault(minute.replace(minute=0), (Counter(), []))
+            totals.update(runs=stats["runs"], busy=stats["busy"], respawns=stats["respawns"])
+            for name in ("max_waiting", "max_s"):
+                totals[name] = max(totals[name], stats[name])
+            all_waits.extend(waits)
+        last = timedelta(minutes=HOUR_START_MIN - 1)
+        for start in [hour for hour in self._hours if minute >= hour + last]:
+            totals, all_waits = self._hours.pop(start)
+            log.info(
+                "upload CPU pool hour start %s: %d tasks, max %d waiting, wait max %.2f s, p95 "
+                "%.2f s, max run %.2f s, %d refused busy, %d respawns",
+                start.strftime("%H:00"), totals["runs"], totals["max_waiting"],
+                max(all_waits, default=0.0), _p95(all_waits), totals["max_s"], totals["busy"],
+                totals["respawns"],
+            )  # fmt: skip
 
     def close(self) -> None:
         """Cancel the queued calls, give the running ones STOP_GRACE_S, then kill them."""
         self._closed = True
         _stop(self._executor, STOP_GRACE_S)
+
+
+def _p95(values: list[float]) -> float:
+    """The 95th percentile by nearest rank (0 for none)."""
+    ordered = sorted(values)
+    return ordered[max(0, -(-len(ordered) * 95 // 100) - 1)] if ordered else 0.0
 
 
 def _cancelling() -> bool:
@@ -379,9 +420,9 @@ def use_cpu_pool(
     reporters: list[asyncio.Task] = []
 
     async def report() -> None:
-        while True:
-            await asyncio.sleep(STATS_S)
-            pool.report()
+        while True:  # 1 s past each clock minute: an hour start's minutes are whole ones
+            await asyncio.sleep(STATS_S + 1 - time.time() % STATS_S)
+            pool.report(datetime.now(UTC))
 
     async def start(_: web.Application) -> None:
         pool.warm()
