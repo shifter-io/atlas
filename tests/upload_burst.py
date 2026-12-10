@@ -10,6 +10,12 @@ share that was not 2xx, the uploads stored and lost, how long until all were in,
 ListenOverflows and ListenDrops during the burst, and the database sessions waiting on a
 network's import lock (storage.NETWORK_LOCK, sampled every 0.5 s: most and mean).
 
+IMPORT-LOCK-SCOPE-1: --shared-ips N draws every run's exits from one pool of N addresses that
+every network shares, so imports of different networks add the same IPs at once; the line then
+also gives the sessions waiting on another transaction's rows (Lock/transactionid, most and mean)
+and the orchestrator's slow-import lines (storage_locks): how many, and their longest network
+lock hold and shared step.
+
 Run it on a disposable server, never on a workstation: tests/upload_burst.sh makes a throwaway
 PostgreSQL; this script then makes a scratch database and starts `atlas orchestrator` over
 HTTPS on loopback, as production runs it, with --env for its environment, --per-network for
@@ -21,10 +27,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import math
 import os
 import random
+import re
 import ssl
 import subprocess
 import sys
@@ -42,6 +50,7 @@ sys.path.insert(0, str(ROOT / "tests"))  # run as a script
 
 from malloc_soak import RandomIPs  # noqa: E402
 
+from atlas.models import Outcome  # noqa: E402
 from atlas.orchestrator.archive import pack  # noqa: E402
 from atlas.orchestrator.nodes import issue_token  # noqa: E402
 from atlas.regions import region_id  # noqa: E402
@@ -54,6 +63,24 @@ WAITING = (
     "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted "
     f"AND classid={NETWORK_LOCK}::oid AND objsubid=2"
 )
+ROW_WAITS = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
+    "AND wait_event_type='Lock' AND wait_event='transactionid'"
+)
+HELD, SHARED = re.compile(r"network lock held ([\d.]+)s;"), re.compile(r" shared=([\d.]+)s ")
+FIRST_SHARED = 11 << 24 | 1  # public, as RandomIPs' exits
+
+
+class SharedIPs(RandomIPs):
+    """RandomIPs drawing each exit from one pool of `size` addresses every network shares."""
+
+    def __init__(self, config, size):
+        super().__init__(config)
+        self.size = size
+
+    async def execute(self, target, *, context=None):
+        ip = str(ipaddress.ip_address(FIRST_SHARED + self.rng.randrange(self.size)))
+        return Outcome(20 + self.rng.random() * 400, ip=ip, status=200, response_body_bytes=8)
 
 
 def network(index: int) -> str:
@@ -65,16 +92,18 @@ def query(database, statement, params=None):
         return conn.execute(statement, params).fetchall()
 
 
-def make_upload(job: tuple[int, str, int]) -> bytes:
-    """One pulse run archive of network `index`, as its node uploads it."""
+def make_upload(job: tuple[int, str, int, int]) -> bytes:
+    """One pulse run archive of network `index`, as its node uploads it; its exits from the
+    pool of `shared` addresses every network shares, if any."""
     from storage_cases import enrichment, measurement
 
-    index, base, requests = job
+    index, base, requests, shared = job
+    exits = (lambda config: SharedIPs(config, shared)) if shared else RandomIPs
     with tempfile.TemporaryDirectory(dir=base) as temporary:
         directory = Path(temporary)
         run = asyncio.run(
             measurement(
-                directory, requests=requests, provider=network(index), transport_factory=RandomIPs
+                directory, requests=requests, provider=network(index), transport_factory=exits
             )
         )
         enrichment(run, release="b" * 64)
@@ -178,9 +207,10 @@ async def one_upload(session, url, token, body, delay, tally: Tally, began: floa
     tally.lost += 1
 
 
-async def sample_waiting(database, stop: asyncio.Event, found: list[int]) -> None:
+async def sample_waiting(database, stop: asyncio.Event, found: list, rows: list) -> None:
     while not stop.is_set():
         found.append((await asyncio.to_thread(query, database, WAITING))[0][0])
+        rows.append((await asyncio.to_thread(query, database, ROW_WAITS))[0][0])
         try:
             await asyncio.wait_for(stop.wait(), 0.5)
         except TimeoutError:
@@ -192,6 +222,19 @@ def percentile(values: list[float], share: float) -> float | None:
         return None
     ordered = sorted(values)
     return round(ordered[min(len(ordered) - 1, int(share * len(ordered)))], 2)
+
+
+def slow_imports(lines: list[str]) -> dict:
+    """The orchestrator's slow-import lines: how many, their longest hold and shared step (none
+    before IMPORT-LOCK-SCOPE-1)."""
+    slow = [line for line in lines if "slow import of batch" in line]
+    held = [float(m.group(1)) for m in map(HELD.search, slow) if m]
+    shared = [float(m.group(1)) for m in map(SHARED.search, slow) if m]
+    return {
+        "slow_imports": len(slow),
+        "slow_held_max_s": max(held, default=None),
+        "slow_shared_max_s": max(shared, default=None),
+    }
 
 
 def summary(tally: Tally, waiting: list[int], kernel: dict, took: float) -> dict:
@@ -221,9 +264,9 @@ async def burst(args, database, url, runs, bodies) -> dict:
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
     connector = aiohttp.TCPConnector(limit=0, ssl=context, force_close=True)
     timeout = aiohttp.ClientTimeout(sock_connect=READ_TIMEOUT, sock_read=READ_TIMEOUT)
-    tally, waiting, stop = Tally(), [], asyncio.Event()
+    tally, waiting, rows, stop = Tally(), [], [], asyncio.Event()
     before, began = netstat(), time.monotonic()
-    sampler = asyncio.create_task(sample_waiting(database, stop, waiting))
+    sampler = asyncio.create_task(sample_waiting(database, stop, waiting, rows))
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
         await asyncio.gather(
             *(
@@ -243,7 +286,9 @@ async def burst(args, database, url, runs, bodies) -> dict:
     await sampler
     after = netstat()
     kernel = {k: after[k] - before.get(k, 0) for k in after}
-    return summary(tally, waiting, kernel, time.monotonic() - began)
+    found = summary(tally, waiting, kernel, time.monotonic() - began)
+    mean = round(sum(rows) / len(rows), 1) if rows else 0
+    return found | {"row_waiters_max": max(rows, default=0), "row_waiters_mean": mean}
 
 
 def start_server(args, work: Path, database: Path) -> tuple[subprocess.Popen, str]:
@@ -300,10 +345,10 @@ async def main_async(args) -> None:
     try:
         await ready(url, server)
         runs = plan(database, args.networks, args.uploads)
-        jobs = [(i, str(work), args.requests) for i, _, _ in runs]
+        jobs = [(i, str(work), args.requests, args.shared_ips) for i, _, _ in runs]
         with ProcessPoolExecutor(args.makers) as pool:
             bodies = list(pool.map(make_upload, jobs, chunksize=16))
-        names = ("label", "uploads", "networks", "spread", "requests", "per_network")
+        names = ("label", "uploads", "networks", "spread", "requests", "per_network", "shared_ips")
         head = {n: getattr(args, n) for n in names}
         print(json.dumps(head | {"env": args.env, "server_src": args.server_src}), flush=True)
         result = await burst(args, database, url, runs, bodies)
@@ -315,6 +360,7 @@ async def main_async(args) -> None:
         marks = ("listen backlog", "import threads", "upload CPU pool")
         started = [line for line in lines if any(mark in line for mark in marks)]
         print("\n".join(started + lines[-5:]), file=sys.stderr)
+        print(json.dumps(slow_imports(lines)), flush=True)
     if args.probe:
         print(json.dumps(probed(lines, result), indent=1), flush=True)
 
@@ -346,6 +392,7 @@ def main() -> None:
     parser.add_argument("--server-src", help="the src/ directory of the code to serve")
     parser.add_argument("--per-network", type=int, help="results.ingest_per_network to set")
     parser.add_argument("--probe", action="store_true", help="serve through loop_probe_server")
+    parser.add_argument("--shared-ips", type=int, default=0, help="one pool of exits, this size")
     asyncio.run(main_async(parser.parse_args()))
 
 

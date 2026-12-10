@@ -108,7 +108,10 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
     assert line.startswith("slow import of batch 3,4 (net-a,net-b): 5.9s; waits ")
-    assert "waits ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s write=1.0s;" in line
+    assert (
+        "waits ingest_shared=1.0s shared=0.0s network=3.0s run=0.5s partition=1.5s write=1.0s;"
+        in line
+    )
     assert "network lock held 3.5s; commit 2.5s; 7 IP rows; write step " in line
     assert line.endswith(" other=1.0s; over 2s: none")
 
@@ -241,9 +244,11 @@ def test_an_import_takes_no_overlap_lock(database, tmp_path):
         blocker.close()
 
 
-def test_an_import_waiting_on_a_table_lock_names_the_write_stage_and_no_advisory_lock(
+def test_an_import_waiting_on_a_table_lock_names_the_shared_stage_and_no_advisory_lock(
     database, tmp_path
 ):
+    """IMPORT-LOCK-SCOPE-1: the addresses are added in the shared step, before the network's
+    lock."""
     storage.ingest(daily_test(tmp_path / "first", 0, ips=60, repeats=20), database)
     blocker = connect(database)  # a transaction of its own, open until closed
     blocker.execute("LOCK TABLE ip_addresses IN EXCLUSIVE MODE")
@@ -252,7 +257,7 @@ def test_an_import_waiting_on_a_table_lock_names_the_write_stage_and_no_advisory
             storage.ingest(
                 daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database, lock_wait="1s"
             )
-        assert (raised.value.ingest_stage, raised.value.ingest_lock) == ("write", None)
+        assert (raised.value.ingest_stage, raised.value.ingest_lock) == ("shared", None)
         assert raised.value.ingest_statement == "ip_addresses"  # INGEST-LOCK-LOG-3
     finally:
         blocker.close()

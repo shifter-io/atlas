@@ -1,7 +1,9 @@
 """storage.ingest_many's session temp tables: each holds the rows of every run of a batch with
-the run's index in it (idx), and is dropped at commit. A multi-row statement carries as many rows
-as PostgreSQL's PARAMETERS allow; all go in pipeline mode, so filling the tables costs no round
-trip.
+the run's index in it (idx). They outlive the import's first transaction, which adds the shared
+rows before its locks (IMPORT-LOCK-SCOPE-1, storage._stage): the import drops them after its
+COMMIT (drop), and load() drops any left on the session. A multi-row
+statement carries as many rows as PostgreSQL's PARAMETERS allow; all go in pipeline mode, so
+filling the tables costs no round trip.
 
 INGEST-HANG-1: every round trip ends with sync() below, never the pipeline's own sync()."""
 
@@ -24,7 +26,7 @@ POOL = (
 # Rows fill each table's leading columns; incoming_runs takes its types from the tables its rows
 # go to. A report to add has the run_key of a stored run, a new one's after insert_runs.
 TABLES = {
-    "incoming_runs": "ON COMMIT DROP AS SELECT 0 AS idx,t.run_id,t.started_at,t.finished_at,"
+    "incoming_runs": "AS SELECT 0 AS idx,t.run_id,t.started_at,t.finished_at,"
     "t.status,t.summary_sha256,t.summary,t.batch_id,p.provider,p.name AS product,s.scope_hash,"
     "s.concurrency,s.timeout_seconds,s.requests_per_second,g.url,g.engine,l.pool_hash,"
     + ",".join(f"l.{name}" for name in POOL)
@@ -34,14 +36,19 @@ TABLES = {
     "response_body_bytes bigint,errors jsonb,status_codes jsonb,histogram_steps integer[],"
     "histogram_counts integer[],extra jsonb,outcome_counters boolean,"
     + ",".join(f"{name} bigint" for name in OUTCOME_KEYS)
-    + ") ON COMMIT DROP",
+    + ")",
     "incoming_ips": "(idx integer,bucket timestamptz,ip inet,count bigint,first_seen timestamptz,"
-    "last_seen timestamptz,PRIMARY KEY(idx,bucket,ip)) ON COMMIT DROP",
+    "last_seen timestamptz,PRIMARY KEY(idx,bucket,ip))",
     "incoming_releases": "(idx integer,release text,metadata jsonb,checksum text,run_key bigint,"
-    "release_id integer,PRIMARY KEY(idx,release)) ON COMMIT DROP",
+    "release_id integer,PRIMARY KEY(idx,release))",
     "incoming_enrichment": "(idx integer,release text,bucket timestamptz,ip inet,count bigint,"
-    "attributes jsonb,PRIMARY KEY(idx,release,bucket,ip)) ON COMMIT DROP",
+    "attributes jsonb,PRIMARY KEY(idx,release,bucket,ip))",
 }
+# Every staged table, storage_ingest's too, named in the session's own schema.
+STAGED = ",".join(
+    f"pg_temp.{table}"
+    for table in (*TABLES, "incoming_geo_buckets", "incoming_geo", "incoming_checks")
+)
 # The batch's stored runs, with each one's imported enrichment releases (sha256: checksum).
 STORED = (
     "SELECT t.run_id,to_jsonb(t)-'summary',(SELECT jsonb_object_agg(d.sha256,e.artifact_sha256) "
@@ -75,8 +82,14 @@ def sync(conn, pipeline) -> None:
     pipeline.sync()
 
 
+def drop(conn) -> None:
+    """Drop the staged tables there are."""
+    conn.execute("DROP TABLE IF EXISTS " + STAGED)
+
+
 def load(conn, rows):
     """Create the temp tables, add their rows ({table: [row]}) and give the planner their sizes."""
+    drop(conn)
     for table, columns in TABLES.items():
         conn.execute(f"CREATE TEMP TABLE {table} {columns}")
         many(conn, f"INSERT INTO {table} VALUES ", "", None, rows[table])

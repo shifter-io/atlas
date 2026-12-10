@@ -66,16 +66,20 @@ MIGRATABLE |= {(19, V19_CHECKSUM): 19, (20, V20_CHECKSUM): 20, (21, V21_CHECKSUM
 MIGRATABLE |= {(22, V22_CHECKSUM): 22, (23, V23_CHECKSUM): 23}
 PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # Imports hold the ingest lock shared, so they run side by side (INGEST-PARALLEL-1) while a purge,
-# seed, migration or rebuild, which holds it exclusively, waits for them and they for it. Imports
-# of one network go one at a time: each takes its networks' locks before any write (so its
-# network's counts, _network, see every earlier import of it). No import takes the global overlap
-# lock (storage_locks.OVERLAP_LOCK) any more: the lifetime provider_overlap counter is frozen
-# (INGEST-OVERLAP-OFF-1; storage_status).
+# seed, migration, rebuild, partition creation or IP-RETENTION's sweep, which holds it
+# exclusively, waits for them and they for it. An import holds it for its session, from before
+# its first read to after its COMMIT (IMPORT-LOCK-SCOPE-1): its first transaction commits the
+# shared rows (addresses, releases, labels, per-IP enrichment) before its second takes the
+# network's lock, and no sweep may delete an address it found between the two. Imports of one
+# network go one at a time: each takes its networks' locks before any write to the network's
+# rows (so its network's counts, _network, see every earlier import of it). No import takes the
+# global overlap lock (storage_locks.OVERLAP_LOCK) any more: the lifetime provider_overlap counter
+# is frozen (INGEST-OVERLAP-OFF-1; storage_status).
 # 817452902 is the calculation's lock, 817452903 detect's (detect.LOCK) and 817452907 the
 # planners' (orchestrator.batches.PLAN_LOCK). INGEST_LOCK is one number;
 # RUN_LOCK and NETWORK_LOCK (storage_locks) the first of two integers (never equal to a one-number
-# key), taken at the start in this order, each set sorted: the batch's networks' (providers'), then
-# its runs' (two imports of one run go one after the other).
+# key), taken in this order after the shared rows, each set sorted: the batch's networks'
+# (providers'), then its runs' (two imports of one run go one after the other).
 NETWORK_LOCKS = (
     f"SELECT pg_advisory_xact_lock({NETWORK_LOCK},h) FROM (SELECT DISTINCT hashtext(p) h "
     "FROM unnest(%s::text[]) p ORDER BY h) s"
@@ -204,11 +208,43 @@ def _rows(runs):
     return rows
 
 
-def _store_runs(conn, runs, fresh, existing, marks):
-    """Queue the batch's statements after the first round trip, its runs' own rows first, then
-    each network's counts, with the marks timing the step's STATEMENTS (storage_locks); the
-    cursors to read after it."""
+def _state(runs):
+    """What _stage's rows follow, per run: stored or not, its key, the reports it adds, counted."""
+    return [(bool(r.stored), r.run_key, [a[0] for a in r.added], r.counted) for r in runs]
+
+
+def _stage(conn, runs, fresh, marks, step):
+    """Queue the batch's temp tables (storage_batch) and the rows it adds to the tables every
+    network shares, each in key order with ON CONFLICT DO NOTHING: its addresses, releases,
+    labels and, unless the checks fail, per-IP enrichment; the checks' cursor, or None. Step
+    "shared" commits them in a transaction of their own, before the network's lock
+    (IMPORT-LOCK-SCOPE-1): another network's import then never waits on them; "write" adds them
+    under the locks (a run stored meanwhile), as every import did before. A failure after the
+    first leaves only those rows, which nothing reads without a run's row."""
+    if step == "shared":
+        conn.execute("BEGIN")
+        conn.execute("SET LOCAL jit=off")
     storage_batch.load(conn, _rows(runs))
+    # Every insert into a table other imports share goes in key order: no two wait in a cycle.
+    storage_ingest.stage_geo(conn, fresh)
+    if any(run.counted for run in runs):
+        marks.mark(conn, step)
+        conn.execute(
+            "INSERT INTO ip_addresses(ip) SELECT DISTINCT ip FROM incoming_ips ORDER BY ip "
+            "ON CONFLICT(ip) DO NOTHING"
+        )
+        marks.mark(conn, "ip_addresses")
+    added = any(run.added for run in runs)
+    checks = storage_ingest.add_releases(conn, marks, step) if added else None
+    if step == "shared":
+        conn.execute("COMMIT")
+        marks.mark(conn, "shared")
+    return checks
+
+
+def _store_runs(conn, runs, fresh, existing, marks):
+    """Queue the batch's locked statements, its runs' own rows first, then each network's counts,
+    with the marks timing the step's STATEMENTS (storage_locks); the cursors to read after it."""
     # A stored run without a batch joins the one it is imported with.
     unlinked = [r for r in runs if r.stored and r.stored.get("batch_id") is None]
     links = [(r.run_key, r.batch_id) for r in unlinked if r.batch_id is not None]
@@ -221,12 +257,13 @@ def _store_runs(conn, runs, fresh, existing, marks):
     counted = [run for run in runs if run.counted]
     if counted:
         stored = [(r.idx, r.run_key) for r in counted if r.stored]
-        _add_addresses(conn, stored, runs[0].counters, marks)
-    enriched = storage_ingest.enrich(conn, marks) if any(run.added for run in runs) else None
+        _add_observations(conn, stored, runs[0].counters, marks)
+    if any(run.added for run in runs):
+        storage_ingest.enrich(conn)
     summaries = conn.execute(storage_batch.SUMMARIES)
     new_ips = _network(conn, runs[0].counters, marks) if counted else None
     scopes = conn.execute(storage_batch.SCOPES)
-    return summaries, scopes, new_ips, enriched
+    return summaries, scopes, new_ips
 
 
 def _scope_totals(runs, scopes, new_ips):
@@ -252,21 +289,13 @@ def _read(idx, directory, batch_id, ip_rows, counters):
     return run
 
 
-def _begin(conn, pipeline, runs, marks):
-    """Open the import's transaction under its locks, taken before any write in one order: the
-    ingest lock shared, its networks', its runs'. The stored runs (STORED rows) and the names of
-    the partitions found, after one round trip; every read after the locks (READ COMMITTED)
-    sees every import of the networks committed before. JIT is off for it: compiling took as long
-    as the enrichment insert itself, while the network's lock is held (CALC-PERF-1)."""
-    conn.execute("BEGIN")
-    conn.execute("SET LOCAL jit=off")
+def _read_stored(conn, pipeline, runs, marks):
+    """Take the ingest lock shared for the session and read, before any write and after one
+    round trip: the stored runs (STORED rows) and the names of the partitions found, the schema
+    version checked. No partition is made and no address swept until _release."""
     marks.mark(conn, "start")  # each mark closes its stage (storage_locks)
-    conn.execute(f"SELECT pg_advisory_xact_lock_shared({INGEST_LOCK})")
+    conn.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
     marks.mark(conn, "ingest_shared")
-    conn.execute(NETWORK_LOCKS, (sorted({run.provider for run in runs}),))
-    marks.mark(conn, "network")
-    conn.execute(RUN_LOCKS, ([run.run_id for run in runs],))
-    marks.mark(conn, "run")
     version = conn.execute("SELECT max(version) FROM schema_versions")
     stored = conn.execute(storage_batch.STORED, ([run.run_id for run in runs],))
     # The names partition() looks for: the month's partition, then the day's.
@@ -281,11 +310,32 @@ def _begin(conn, pipeline, runs, marks):
     return stored.fetchall(), {n for (n,) in found}
 
 
+def _release(conn):
+    """Queue the release of the ingest lock _read_stored took for the session."""
+    conn.execute(f"SELECT pg_advisory_unlock_shared({INGEST_LOCK})")
+
+
+def _lock(conn, pipeline, runs, marks):
+    """Open the import's locked transaction: its networks' locks, then its runs', and the stored
+    runs (STORED rows) read again after the round trip; every read after the locks (READ
+    COMMITTED) sees every import of the networks committed before. JIT is off for it: compiling
+    took as long as the enrichment insert itself, while the network's lock is held (CALC-PERF-1)."""
+    conn.execute("BEGIN")
+    conn.execute("SET LOCAL jit=off")
+    conn.execute(NETWORK_LOCKS, (sorted({run.provider for run in runs}),))
+    marks.mark(conn, "network")
+    conn.execute(RUN_LOCKS, ([run.run_id for run in runs],))
+    marks.mark(conn, "run")
+    stored = conn.execute(storage_batch.STORED, ([run.run_id for run in runs],))
+    storage_batch.sync(conn, pipeline)
+    return stored.fetchall()
+
+
 def _create_partitions(conn, missing):
-    """Leave the import's transaction and queue the missing partitions' creation in one of their
-    own, under the ingest lock held exclusively: creating one locks its parent and the tables its
-    foreign keys reference, so no import may hold locks on them meanwhile (it would deadlock)."""
-    conn.execute("ROLLBACK")
+    """Queue the missing partitions' creation in a transaction of its own, under the ingest lock
+    held exclusively, the import's shared one released first (_release): creating one locks its
+    parent and the tables its foreign keys reference, so no import may hold locks on them
+    meanwhile (it would deadlock), and two imports needing one day would wait on each other."""
     conn.execute("BEGIN")
     conn.execute(f"SELECT pg_advisory_xact_lock({INGEST_LOCK})")
     for table, name, start, end in missing:
@@ -296,9 +346,9 @@ def _create_partitions(conn, missing):
 
 def _create_partitions_as_owner(conn, pipeline, missing, owner_file):
     """_create_partitions over a connection of owner_file's login, the partitions' owner, for an
-    import whose own login may only add rows (SEC-INGEST-ROLE-1): the import's transaction ends
-    first, so the exclusive lock never waits for its shared one."""
-    conn.execute("ROLLBACK")
+    import whose own login may only add rows (SEC-INGEST-ROLE-1): the import's shared lock is
+    released first, so the exclusive lock never waits for it."""
+    _release(conn)
     storage_batch.sync(conn, pipeline)
     with connect(owner_file) as owner:
         owner.autocommit = True  # _create_partitions' BEGIN and COMMIT
@@ -307,50 +357,71 @@ def _create_partitions_as_owner(conn, pipeline, missing, owner_file):
 
 def _store(runs, conn, partitions_file=None):
     """_stored, naming the lock stage of a failure on its error and logging a slow import's
-    timing (storage_locks), both quietly: the error itself is raised unchanged."""
-    marks = storage_locks.Marks()
+    timing (storage_locks), both quietly: the error itself is raised unchanged. A failed import
+    closes conn, so the ingest lock its session holds never outlives it."""
+    marks, stored = storage_locks.Marks(), False
     try:
-        return _stored(runs, conn, partitions_file, marks)
+        result = _stored(runs, conn, partitions_file, marks)
+        stored = True
+        return result
     except psycopg.Error as error:
         storage_locks.quietly(storage_locks.attach, error, marks, runs)
         raise
     finally:
         storage_locks.quietly(marks.log_slow, runs)
+        if not stored:
+            conn.close()
+
+
+def _partitioned(conn, pipeline, runs, marks, partitions_file):
+    """The stored runs and the partitions found (_read_stored), after creating any missing ones
+    (with partitions_file, over a connection of that file's login) and reading again."""
+    stored, existing = _read_stored(conn, pipeline, runs, marks)
+    missing = storage_ingest.missing(storage_batch.existing(runs, stored), existing)
+    if not missing:
+        return stored, existing
+    if partitions_file is not None:
+        _create_partitions_as_owner(conn, pipeline, missing, partitions_file)
+    else:
+        _release(conn)
+        _create_partitions(conn, missing)  # sent with the next read
+    marks.mark(conn, "partition")
+    return _read_stored(conn, pipeline, runs, marks)
 
 
 def _stored(runs, conn, partitions_file, marks):
-    """Store read runs in one transaction and three round trips on conn: the shared lock with the
-    reads under it, every statement of the batch, the scope totals with COMMIT. A batch that
-    needs a new day's partitions creates them and begins again (one more round trip; with
-    partitions_file, over a connection of that file's login)."""
+    """Store read runs in four round trips on conn under the ingest lock (_read_stored): the
+    reads; the shared rows committed (_stage) with the locks taken and the stored runs read
+    again; every locked statement of the batch; the scope totals with COMMIT. A batch that needs
+    a new day's partitions creates them and reads again (one more round trip, _partitioned)."""
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
     with conn.pipeline() as pipeline:
-        # The entire history/enrichment/cache update commits together.
-        stored, existing = _begin(conn, pipeline, runs, marks)
-        missing = storage_ingest.missing(storage_batch.existing(runs, stored), existing)
-        if missing and partitions_file is not None:
-            _create_partitions_as_owner(conn, pipeline, missing, partitions_file)
-        elif missing:
-            _create_partitions(conn, missing)  # sent with the next begin
-        if missing:
-            marks.mark(conn, "partition")
-            stored, existing = _begin(conn, pipeline, runs, marks)
+        stored, existing = _partitioned(conn, pipeline, runs, marks, partitions_file)
         fresh = storage_batch.existing(runs, stored)
-        summaries, scopes, new_ips, enriched = _store_runs(conn, runs, fresh, existing, marks)
+        staged = _state(runs)
+        checks = _stage(conn, runs, fresh, marks, "shared")
+        # The entire history/enrichment/cache update commits together.
+        fresh = storage_batch.existing(runs, _lock(conn, pipeline, runs, marks))
+        if _state(runs) != staged:  # another import stored a run meanwhile
+            checks = _stage(conn, runs, fresh, marks, "write")
+        summaries, scopes, new_ips = _store_runs(conn, runs, fresh, existing, marks)
         marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
             storage_ingest.check_stored(runs[idx], summary)
             runs[idx].run_key = run_key
-        if enriched and enriched[0].fetchall():
+        conflicting, conflicts = checks.fetchone() if checks else (False, False)
+        if conflicting:
             raise ValueError("Conflicting enrichment for the same IP")
-        if enriched and enriched[1].fetchone()[0]:
+        if conflicts:
             raise ValueError("Enrichment release conflicts with prior data")
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
         marks.mark(conn, "counters")
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
+        storage_batch.drop(conn)
+        _release(conn)
     return [
         {"run_id": run.run_id, "run_key": run.run_key, "imported": not run.stored}
         | {"observation_rows": 0 if run.counters else len(run.ips)}
@@ -384,8 +455,8 @@ def ingest_many(
     batch_ids holds one batch id (or None) per directory. Each directory is checked first and
     raises its own error; any error in the transaction rolls the batch back and raises
     IngestBatchError naming its run ids, to retry one at a time with ingest. With conn (an open
-    connection, idle) the batch goes over it and credentials_file is not read. counters is
-    ingest's.
+    connection, idle) the batch goes over it and credentials_file is not read; a failed batch
+    closes it (_store). counters is ingest's.
     """
     runs = _read_all(directories, batch_ids, ip_rows, counters)
     try:
@@ -425,16 +496,11 @@ def ingest(
     return _connected(runs, credentials_file, partitions_file, settings)[0]
 
 
-def _add_addresses(conn, stored, counters, marks):
-    """Add the new addresses and, unless counters, the observations: the runs' own rows. stored
-    holds the (idx, run_key) of the stored runs counted with their first enrichment (counters)."""
-    # Every insert into a table other imports share goes in key order: no two wait on each other.
+def _add_observations(conn, stored, counters, marks):
+    """Stage the observations with their ids and, unless counters, add them: the runs' own rows,
+    their addresses added before (_stage). stored holds the (idx, run_key) of the stored runs
+    counted with their first enrichment (counters)."""
     marks.mark(conn, "write")
-    conn.execute(
-        "INSERT INTO ip_addresses(ip) SELECT DISTINCT ip FROM incoming_ips ORDER BY ip "
-        "ON CONFLICT(ip) DO NOTHING"
-    )
-    marks.mark(conn, "ip_addresses")
     conn.execute(
         "CREATE TEMP TABLE incoming_observations ON COMMIT DROP AS SELECT i.idx,i.bucket,a.ip_id,"
         "i.count,i.first_seen,i.last_seen,r.run_key,r.provider,r.product_id,r.pool_id,r.scope_id "
