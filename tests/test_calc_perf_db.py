@@ -8,7 +8,7 @@ import pytest
 from census_pulse_cases import scenario
 from storage_cases import enrichment, measurement
 
-from atlas import traffic
+from atlas import storage, traffic
 from atlas.calculated import rollups, store
 from atlas.storage import connect, ingest
 
@@ -35,7 +35,10 @@ async def test_an_import_runs_without_jit(database, tmp_path, monkeypatch):
     directory = await measurement(tmp_path)
     enrichment(directory)
     assert ingest(directory, database)["imported"]
-    assert sent[sent.index("BEGIN") + 1] == "SET LOCAL jit=off"
+    # Both of the import's transactions (IMPORT-LOCK-SCOPE-1); a new day's partitions' has its own.
+    begun = [sent[n + 1] for n, query in enumerate(sent) if query == "BEGIN"]
+    creating = f"SELECT pg_advisory_xact_lock({storage.INGEST_LOCK})"
+    assert begun.count("SET LOCAL jit=off") == 2 and set(begun) <= {"SET LOCAL jit=off", creating}
 
 
 @pytest.mark.asyncio

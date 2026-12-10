@@ -214,15 +214,17 @@ def test_a_failed_import_closes_its_session_and_leaves_only_shared_rows(
 @pytest.mark.parametrize("owner", [False, True])
 def test_an_import_creating_partitions_ends_holding_no_lock(owner, database, tmp_path, monkeypatch):
     """A new day's partitions (over the import's connection or the owner's login): the import
-    lets its shared lock go for the creation, reads again and ends holding none, marked in the
+    lets its shared lock go for the creation (over its own connection it takes it back before
+    the creation's COMMIT; over the owner's it reads again) and ends holding none, marked in the
     new order."""
     stages = recorded(monkeypatch)
     runs = storage._read_all([small(tmp_path / "a", 0)], None, True)
     with connect(database) as conn:
         assert storage._store(runs, conn, database if owner else None)[0]["imported"]
         assert conn.execute(MINE).fetchone()[0] == 0 and conn.execute(STAGED).fetchone()[0] == 0
+    again = ("start", "ingest_shared") if owner else ()  # the lock let go meanwhile: read again
     assert stages == [
-        *("start", "ingest_shared", "partition", "start", "ingest_shared"),
+        *("start", "ingest_shared", "partition", *again),
         *("shared", "ip_addresses", "shared", "enrichment_check", "names", "ip_enrichment"),
         *("shared", "network", "run", "write", "observations", "write", "memberships"),
         *("product_ips", "memberships", "write", "counters", "commit"),

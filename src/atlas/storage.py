@@ -220,10 +220,13 @@ def _stage(conn, runs, fresh, marks, step):
     "shared" commits them in a transaction of their own, before the network's lock
     (IMPORT-LOCK-SCOPE-1): another network's import then never waits on them; "write" adds them
     under the locks (a run stored meanwhile), as every import did before. A failure after the
-    first leaves only those rows, which nothing reads without a run's row."""
+    first leaves only those rows, which nothing reads without a run's row. Its COMMIT waits for
+    no WAL flush (synchronous_commit off): the import's own COMMIT flushes the WAL before it, and
+    shared rows lost in a crash before that are rows nothing refers to."""
     if step == "shared":
         conn.execute("BEGIN")
         conn.execute("SET LOCAL jit=off")
+        conn.execute("SET LOCAL synchronous_commit=off")
     storage_batch.load(conn, _rows(runs))
     # Every insert into a table other imports share goes in key order: no two wait in a cycle.
     storage_ingest.stage_geo(conn, fresh)
@@ -331,16 +334,20 @@ def _lock_networks(conn, pipeline, runs, marks):
     return stored.fetchall()
 
 
-def _create_partitions(conn, missing):
+def _create_partitions(conn, missing, keep=False):
     """Queue the missing partitions' creation in a transaction of its own, under the ingest lock
     held exclusively, the import's shared one released first (_release): creating one locks its
     parent and the tables its foreign keys reference, so no import may hold locks on them
-    meanwhile (it would deadlock), and two imports needing one day would wait on each other."""
+    meanwhile (it would deadlock), and two imports needing one day would wait on each other.
+    keep takes the shared one back for the session before the COMMIT: no exclusive holder (a
+    migration) comes between, so the reads before still hold."""
     conn.execute("BEGIN")
     conn.execute(f"SELECT pg_advisory_xact_lock({INGEST_LOCK})")
     for table, name, start, end in missing:
         for query in creation(table, name, start, end):
             conn.execute(query)
+    if keep:
+        conn.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
     conn.execute("COMMIT")
 
 
@@ -374,26 +381,29 @@ def _store(runs, conn, partitions_file=None):
 
 
 def _partitioned(conn, pipeline, runs, marks, partitions_file):
-    """The stored runs and the partitions found (_read_stored), after creating any missing ones
-    (with partitions_file, over a connection of that file's login) and reading again."""
+    """The stored runs and the partitions found (_read_stored), after creating any missing ones:
+    over conn, sent with the shared step; with partitions_file, over a connection of that file's
+    login, then reading again (the ingest lock was let go meanwhile)."""
     stored, existing = _read_stored(conn, pipeline, runs, marks)
     missing = storage_ingest.missing(storage_batch.existing(runs, stored), existing)
     if not missing:
         return stored, existing
     if partitions_file is not None:
         _create_partitions_as_owner(conn, pipeline, missing, partitions_file)
-    else:
-        _release(conn)
-        _create_partitions(conn, missing)  # sent with the next read
+        marks.mark(conn, "partition")
+        return _read_stored(conn, pipeline, runs, marks)
+    _release(conn)
+    _create_partitions(conn, missing, keep=True)
     marks.mark(conn, "partition")
-    return _read_stored(conn, pipeline, runs, marks)
+    return stored, existing | {name for _, name, _, _ in missing}
 
 
 def _stored(runs, conn, partitions_file, marks):
     """Store read runs in four round trips on conn under the ingest lock (_read_stored): the
     reads; the shared rows committed (_stage) with the locks taken and the stored runs read
     again; every locked statement of the batch; the scope totals with COMMIT. A batch that needs
-    a new day's partitions creates them and reads again (one more round trip, _partitioned)."""
+    a new day's partitions creates them with the shared rows (_partitioned; with partitions_file
+    two more round trips)."""
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
     with conn.pipeline() as pipeline:
         stored, existing = _partitioned(conn, pipeline, runs, marks, partitions_file)
@@ -417,10 +427,10 @@ def _stored(runs, conn, partitions_file, marks):
             raise ValueError("Enrichment release conflicts with prior data")
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
+        storage_batch.drop(conn)  # in this transaction: no commit of its own
         marks.mark(conn, "counters")
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
-        storage_batch.drop(conn)
         _release(conn)
     return [
         {"run_id": run.run_id, "run_key": run.run_key, "imported": not run.stored}

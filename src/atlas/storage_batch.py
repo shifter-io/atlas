@@ -1,6 +1,6 @@
 """storage.ingest_many's session temp tables: each holds the rows of every run of a batch with
 the run's index in it (idx). They outlive the import's first transaction, which adds the shared
-rows before its locks (IMPORT-LOCK-SCOPE-1, storage._stage): the import drops them after its
+rows before its locks (IMPORT-LOCK-SCOPE-1, storage._stage): the import drops them before its
 COMMIT (drop), and load() drops any left on the session. A multi-row
 statement carries as many rows as PostgreSQL's PARAMETERS allow; all go in pipeline mode, so
 filling the tables costs no round trip.
