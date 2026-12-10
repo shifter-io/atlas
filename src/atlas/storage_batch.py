@@ -48,7 +48,7 @@ TABLES = {
 STORED = (
     "SELECT t.run_id,to_jsonb(t)-'summary',(SELECT jsonb_object_agg(d.sha256,e.artifact_sha256) "
     "FROM run_enrichments e JOIN dbip_releases d USING(release_id) WHERE e.run_key=t.run_key) "
-    "FROM test_runs t WHERE t.run_id=ANY(%s::uuid[])"
+    "FROM test_runs t WHERE t.run_id=ANY(%s::uuid[]) ORDER BY t.run_id"
 )
 # The ids of stored runs (idx, run_key arrays), as upsert_scopes gives a new run's.
 STORED_IDS = (

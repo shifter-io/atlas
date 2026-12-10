@@ -276,7 +276,9 @@ def _share(conn, runs, marks):
     (IP, release) pair, each one's check run before the other's row committed, both succeed and
     the first value is kept: so it was across networks before, with the first one's whole locked
     transaction as the window; it is now the milliseconds of the second transaction, and two
-    imports of one network (no longer kept apart there by its lock) may meet in it too."""
+    imports of one network (no longer kept apart there by its lock) may meet in it too. A batch
+    failing after the shared step keeps its per-IP enrichment, so a later report of other values
+    for those pairs conflicts with it, as with any stored row."""
     ips = {row[1] for run in runs if run.reports or not run.counters for row in run.ips}
     marks.mark(conn, "shared")
     _shared_begin(conn)

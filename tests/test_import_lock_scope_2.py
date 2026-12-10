@@ -125,7 +125,7 @@ def unlike_stored(directory):
 )
 def test_a_conflicting_batch_commits_no_enrichment_row(change, message, database, tmp_path):
     """A batch whose report disagrees with itself or with the stored rows of its release (IPs
-    18-59 stored, 60-101 new) fails as before and adds no ip_enrichment row and no run: only
+    42-59 stored, 60-101 new) fails as before and adds no ip_enrichment row and no run: only
     the dictionary rows its first shared transaction committed (its new addresses)."""
     ingest(small(tmp_path / "first", 0, "net-a"), database)
     before = counts(database)
