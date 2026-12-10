@@ -207,7 +207,7 @@ Rejected outright:
 
 **Job.** A new orchestrator job, `ip_retention`, lives in a new module `archive/ip_retention.py`.
 Like `archive`, it is off until the setting `ip_retention.enabled` is turned on. The operator
-starts it by hand with `atlas archive ip-retention --dry-run`, which prints the counts and
+starts it by hand with `atlas db ip-retention --dry-run`, which prints the counts and
 deletes nothing. The first production run is a dry run that the operator reads.
 
 **When.** It starts daily at 01:30 UTC, after `archive` (00:40) and `overlap_limits` (00:50).
