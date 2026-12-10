@@ -255,6 +255,54 @@ def test_address_work_owed_by_a_stopped_run_is_done_by_the_next_and_a_monthly_wa
     assert one(database, OWED) == 0 and one(database, ADDRESS, ip(20))
 
 
+def test_a_walk_longer_than_a_run_keeps_its_place_past_later_step_one_deletes(
+    database, tmp_path, monkeypatch
+):
+    """Chunks of 3: a monthly walk stops after its first chunk and saves its place. The next run
+    sweeps a row whose address lies below that place (its candidate, cleaned first), then walks
+    one chunk and stops: the saved place moves on past it instead of back to it, so the walk is
+    never restarted from the bottom. A third run finishes it: the orphans go, then the setting."""
+    world(database, tmp_path)
+    assert sweep_of(database, Clock(NOW)).gap() == "done"
+    with connect(database) as conn:
+        conn.execute(
+            "INSERT INTO ip_addresses(ip) SELECT '10.0.0.200'::inet+n FROM generate_series(0,5) n"
+        )
+        ids = [i for (i,) in conn.execute("SELECT ip_id FROM ip_addresses ORDER BY ip_id")]
+    monkeypatch.setattr(ip_retention, "ADDRESS_CHUNK", 3)
+    place = (
+        f"SELECT (SELECT (value#>>'{{}}')::bigint FROM settings WHERE key='{ip_retention.OWED}')"
+    )
+
+    def stopping(hour, past, **options):
+        """A run whose clock jumps past the gap's end once the saved place is above `past`."""
+        clock = Clock(NOW.replace(hour=hour))
+        sweep = sweep_of(database, clock, **options)
+
+        def pause(seconds):
+            clock.pause(seconds)
+            if (one(database, place) or -1) > past:
+                clock.now = NOW.replace(hour=hour, minute=56)
+
+        sweep.pace.pause = pause
+        return sweep
+
+    monthly = stopping(3, 0, all_addresses=True)
+    assert monthly.gap() == "gap_end" and one(database, place) == ids[2]
+    five = one(database, ADDRESS, ip(5))
+    assert five < ids[2]
+    with connect(database) as conn:  # IP 5, seen only by net-a, now last seen on OLD
+        conn.execute(
+            "UPDATE product_ips SET first_seen=%s,last_seen=%s WHERE ip_id=%s", (OLD, OLD, five)
+        )
+    later = stopping(4, ids[2])
+    assert later.gap() == "gap_end" and later.deleted["product_ips"] == 1
+    assert later.deleted["ip_addresses"] == 1 and one(database, place) == ids[5] > five
+    last = sweep_of(database, Clock(NOW.replace(hour=5)))
+    assert last.gap() == "done" and last.deleted["ip_addresses"] == 6  # the orphans
+    assert one(database, OWED) == 0
+
+
 def test_a_cutoff_moving_back_mid_run_stops_it(database, tmp_path):
     world(database, tmp_path)
     clock = Clock(NOW)

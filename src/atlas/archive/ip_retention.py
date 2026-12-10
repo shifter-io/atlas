@@ -82,10 +82,10 @@ OWE = (  # an address walk is owed from id (the lowest wins)
     "updated_at=now()"
 )
 OWED_FROM = f"SELECT (value#>>'{{}}')::bigint FROM settings WHERE key='{OWED}'"
-WALKED = (  # unless a step-1 batch owed a lower id meanwhile
-    "UPDATE settings SET value=to_jsonb(%(last)s::bigint),updated_at=now() "
-    f"WHERE key='{OWED}' AND value=to_jsonb(%(after)s::bigint)"
-)
+# The walk's place, saved with each chunk. A lower id a step-1 batch owed meanwhile is overwritten:
+# that batch's candidates are all cleaned before the walk goes on (_addresses), and a run stopped
+# before then never gets here, so its owed id stays.
+WALKED = f"UPDATE settings SET value=to_jsonb(%(last)s::bigint),updated_at=now() WHERE key='{OWED}'"
 USED = "(SELECT min(release_id) FROM run_enrichments)"
 OLD_RELEASES = (  # those still holding rows (ip_enrichment_location starts with release_id)
     f"SELECT release_id FROM dbip_releases r WHERE release_id<{USED} AND EXISTS "
@@ -378,7 +378,7 @@ class Sweep:
         while self.after is not None and (
             ids := self._ids(NEXT_ADDRESSES, self.after, ADDRESS_CHUNK)
         ):
-            if reason := self._clean(ids, (WALKED, {"last": ids[-1], "after": self.after})):
+            if reason := self._clean(ids, (WALKED, {"last": ids[-1]})):
                 return reason
             self.after = ids[-1]
         self.after = None
