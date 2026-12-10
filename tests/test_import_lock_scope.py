@@ -133,14 +133,14 @@ def test_no_exclusive_taker_of_the_ingest_lock_runs_between_the_two_transactions
     is deleted before its writes join it. The taker proceeds once the import ends; the import's
     session, still open, holds no advisory lock and no staged table after it."""
     ingest(pulse(tmp_path / "first", 2), database)  # the day's partitions
-    blocker, conn = network_held(database, "net-a"), connect(database)
+    blocker, conn = network_held(database, "net-a"), connect(database, "lock_timeout=60s")
 
     def exclusive():
-        with connect(database) as taker:
+        with connect(database, "lock_timeout=60s") as taker:
             taker.execute(f"SELECT pg_advisory_xact_lock({storage.INGEST_LOCK})")
 
-    try:
-        with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(2) as pool:
+        try:
             directory = small(tmp_path / "a", 0, "net-a")
             imported = pool.submit(ingest_many, [directory], None, conn=conn)
             assert until(lambda: one(database, NETWORK_WAITS) == 1)
@@ -149,13 +149,12 @@ def test_no_exclusive_taker_of_the_ingest_lock_runs_between_the_two_transactions
             assert until(lambda: one(database, INGEST, False) == 1)
             time.sleep(0.5)
             assert not taker.done() and not imported.done()
-            blocker.close()
-            assert imported.result(30)[0]["imported"]
-            taker.result(30)
-        assert conn.execute(MINE).fetchone()[0] == 0 and conn.execute(STAGED).fetchone()[0] == 0
-    finally:
-        blocker.close()
-        conn.close()
+        finally:
+            blocker.close()  # before the pool waits for its threads
+        assert imported.result(30)[0]["imported"]
+        taker.result(30)
+    assert conn.execute(MINE).fetchone()[0] == 0 and conn.execute(STAGED).fetchone()[0] == 0
+    conn.close()
 
 
 def fail_in_shared(database, monkeypatch):

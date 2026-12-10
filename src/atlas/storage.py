@@ -315,7 +315,7 @@ def _release(conn):
     conn.execute(f"SELECT pg_advisory_unlock_shared({INGEST_LOCK})")
 
 
-def _lock(conn, pipeline, runs, marks):
+def _lock_networks(conn, pipeline, runs, marks):
     """Open the import's locked transaction: its networks' locks, then its runs', and the stored
     runs (STORED rows) read again after the round trip; every read after the locks (READ
     COMMITTED) sees every import of the networks committed before. JIT is off for it: compiling
@@ -401,7 +401,7 @@ def _stored(runs, conn, partitions_file, marks):
         staged = _state(runs)
         checks = _stage(conn, runs, fresh, marks, "shared")
         # The entire history/enrichment/cache update commits together.
-        fresh = storage_batch.existing(runs, _lock(conn, pipeline, runs, marks))
+        fresh = storage_batch.existing(runs, _lock_networks(conn, pipeline, runs, marks))
         if _state(runs) != staged:  # another import stored a run meanwhile
             checks = _stage(conn, runs, fresh, marks, "write")
         summaries, scopes, new_ips = _store_runs(conn, runs, fresh, existing, marks)

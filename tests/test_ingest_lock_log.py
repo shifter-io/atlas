@@ -112,7 +112,7 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
         "waits ingest_shared=1.0s shared=0.0s network=3.0s run=0.5s partition=1.5s write=1.0s;"
         in line
     )
-    assert "network lock held 3.5s; commit 2.5s; 7 IP rows; write step " in line
+    assert "network lock held 3.5s; commit 2.5s; 7 IP rows; shared step " in line
     assert line.endswith(" other=1.0s; over 2s: none")
 
 
