@@ -404,6 +404,8 @@ def test_staging_init_end_to_end(tmp_path, capsys):
             ).fetchall()
             assert enabled == [("BG",), ("RO",)]
             settings = dict(conn.execute("SELECT key,value FROM settings").fetchall())
+            # The base schema's own: since when the lifetime counters are frozen (schema v25).
+            assert settings.pop("lifetime_counters.frozen_at")
             assert settings == {
                 "census.every_minutes": 4,
                 "census.min_sample": 1000,

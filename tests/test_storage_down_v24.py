@@ -15,10 +15,12 @@ later comment-only edit of schema.sql) is accepted, and v23_checksum chooses the
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from migration_cases import catalog
 from test_refused_runs_correction import psql
 from test_storage_migrate_v13 import rows
 from test_storage_migrate_v24 import SCHEMA_V23, load_v23
+from v24_cases import as_v24_build
 
 from atlas import storage
 from atlas.calculated import store
@@ -52,7 +54,9 @@ def load_v24(database):
     """The v23 release's database migrated by the v24 code, with one refused run: the batch run
     (batch, product) failed and not imported, with its counts, and its hour not measured."""
     load_v23(database)
-    migrate(database)
+    with pytest.MonkeyPatch.context() as patch:
+        as_v24_build(patch)  # the v24 release's code (this one goes on to v25)
+        migrate(database)
     with connect(database) as conn:
         run = conn.execute(
             "SELECT batch_id,product_id FROM batch_runs WHERE run_key IS NULL ORDER BY 1,2 LIMIT 1"

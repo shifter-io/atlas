@@ -180,7 +180,8 @@ def compacted(start, layered, upgraded):
     and an empty table: no rewrite. v18 → v19 updates some rows of the
     small country_verdicts table (one row a daily test): nothing worth compacting. v19 → v20
     drops a column of that small table, v20 → v21 swaps a check constraint, v21 → v22 adds a
-    nullable column, v22 → v23 an empty table and v23 → v24 two nullable columns: no rewrite.
+    nullable column, v22 → v23 an empty table and v23 → v24 two nullable columns, and v24 → v25
+    drops two tables and a foreign key and sets three tables' autovacuum: no rewrite.
     """
     tables = ["enrichment_locations", "enrichment_networks"] if start < 9 else []
     if start == 4:
