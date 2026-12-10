@@ -264,6 +264,7 @@ def test_job_table_registers_every_job_with_its_schedule():
         "offline": {"every_s": 15},
         "results_watch": minute,
         "db_restart": {"every_s": 300},
+        "lock_sampler": {"at_minute": 0},
         "calculate": minute,
         "estimates_release": {"every_s": jobs.RELEASE_EVERY_S},
         "detect": minute,

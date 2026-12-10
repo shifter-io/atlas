@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import batches, db_restart, nodework, pulse, results_watch
+from . import batches, db_restart, lock_sampler, nodework, pulse, results_watch
 from .browser import browser_plan
 from .db import Database
 from .node_hearing import Hearing
@@ -18,7 +18,8 @@ from .scheduler import Scheduler
 
 # Kept out of the hour-start window (scheduler.py, HOURSTART-QUIET-1), firing at its end in this
 # order: raw_upload and reap first, whose delay matters most. "memory" is app.py's gauge job.
-# Never here: calculate, the upload path, heartbeats, offline, pulse_evaluate, results_watch.
+# Never here: calculate, the upload path, heartbeats, offline, pulse_evaluate, results_watch,
+# lock_sampler (it samples that window).
 QUIET_JOBS = (
     "raw_upload",
     "reap",
@@ -98,6 +99,9 @@ def _register_planners(scheduler: Scheduler, db: Database) -> None:
     async def db_restarted() -> dict[str, Any]:
         return await db_restart.check(db)
 
+    async def lock_sampled() -> dict[str, Any]:
+        return await lock_sampler.job(db)
+
     scheduler.add("census_plan", census_plan, every_s=60, aligned=True)
     scheduler.add("pulse_plan", pulse_plan, every_s=60, aligned=True)
     scheduler.add("pulse_evaluate", pulse_evaluate, every_s=60)
@@ -105,6 +109,7 @@ def _register_planners(scheduler: Scheduler, db: Database) -> None:
     scheduler.add("offline", offline, every_s=15)
     scheduler.add("results_watch", results_stalled, every_s=60)
     scheduler.add("db_restart", db_restarted, every_s=300)
+    scheduler.add("lock_sampler", lock_sampled, at_minute=0)  # runs until HH:10
 
 
 def _register_data_jobs(

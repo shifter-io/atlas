@@ -303,8 +303,9 @@ def _enrichment_rows(artifact, run_id, release, declared):
     return rows
 
 
-def enrich(conn):
-    """Add the batch's new enrichment reports; the cursors of their two checks."""
+def enrich(conn, marks):
+    """Add the batch's new enrichment reports; the cursors of their two checks. The marks time
+    the conflict check, the shared names and the ip_enrichment insert (storage_locks)."""
     conn.execute(
         "INSERT INTO dbip_releases(sha256,metadata) SELECT DISTINCT ON(release) release,metadata "
         "FROM incoming_releases ORDER BY release,idx ON CONFLICT DO NOTHING"
@@ -320,7 +321,7 @@ def enrich(conn):
         "SELECT DISTINCT idx FROM incoming_enrichment GROUP BY idx,release,ip "
         "HAVING count(DISTINCT attributes)>1"
     )
-    conflicts = _store_enrichment(conn)
+    conflicts = _store_enrichment(conn, marks)
     conn.execute(
         "INSERT INTO run_enrichments SELECT r.run_key,r.release_id,r.checksum,coalesce((SELECT "
         "jsonb_object_agg(c.country,jsonb_build_object('requests',c.requests,'unique_ips',c.ips)) "
@@ -331,7 +332,7 @@ def enrich(conn):
     return conflicting, conflicts
 
 
-def _store_enrichment(conn):
+def _store_enrichment(conn, marks):
     """Add incoming_enrichment's per-IP enrichment; the cursor of the check that it agrees with
     any stored for its release, and the batch's reports of one release with each other."""
     # Cast and compare the same typed values used on insert; missing and null
@@ -346,6 +347,7 @@ def _store_enrichment(conn):
     # Each IP's distinct typed values per release; more than one conflicts inside the batch.
     # Each is looked up by key (LATERAL ... LIMIT 1), whatever the planner knows of the tables.
     typed = [f"{value} AS {key}" for key, value in zip(ENRICHMENT_FIELDS, values, strict=True)]
+    marks.mark(conn, "write")
     conflicts = conn.execute(
         "WITH b AS MATERIALIZED (SELECT DISTINCT a.ip_id,r.release_id,"
         + ",".join(typed)
@@ -356,9 +358,11 @@ def _store_enrichment(conn):
         + " OR ".join(comparisons)
         + ") LIMIT 1) x) OR EXISTS (SELECT 1 FROM b GROUP BY ip_id,release_id HAVING count(*)>1)"
     )
+    marks.mark(conn, "enrichment_check")
     joins = names.resolve(
         conn, "incoming_enrichment g", lambda f: f"(g.attributes->>'{f}')::{ENRICHMENT_FIELDS[f]}"
     )
+    marks.mark(conn, "names")
     conn.execute(
         "INSERT INTO ip_enrichment(ip_id,release_id,location_id,network_id,matched,"
         "extra_attributes) SELECT DISTINCT a.ip_id,r.release_id,location_id.location_id,"
@@ -367,4 +371,5 @@ def _store_enrichment(conn):
         + "),'{}'::jsonb) FROM incoming_enrichment g JOIN incoming_releases r USING(idx,release) "
         "JOIN ip_addresses a USING(ip) " + joins + " ORDER BY 1,2 ON CONFLICT DO NOTHING"
     )
+    marks.mark(conn, "ip_enrichment")
     return conflicts

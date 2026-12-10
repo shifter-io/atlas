@@ -153,6 +153,10 @@ DEFAULTS: dict[str, Any] = {
     # measures and production takes after that gate.
     "results.ingest_per_network": None,
     "results.ingest_admission_seconds": 20,
+    # INGEST-LOCK-LOG-3 (orchestrator/lock_sampler.py): from HH:00 to HH:10, every 5 s, log the
+    # sessions holding a network's import lock over 5 s, with their waits and blockers. Off
+    # unless an operator turns it on; read at each hour start, so no restart.
+    "results.lock_sampler": False,
     # The major alert results_stalled when no upload got a 2xx for this long while nodes upload
     # (orchestrator/results_watch.py, INGEST-HANG-2).
     "results.stalled_alert_minutes": 5,
