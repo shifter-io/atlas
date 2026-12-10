@@ -374,8 +374,10 @@ deploy of the older commit stops first, naming the down step). Use the variable 
 script's header gives; compute the checksum from `$V24` as that header says. S4 shows that the
 v24 code builds on the swept, rolled-back database and serves the same answers. Record the down
 step's output and duration.
-Staging runs PostgreSQL 17, so the down step puts the key back on each partition; its path for
-18 or newer (the key on the parent) is a known untested limit.
+CI runs PostgreSQL 17; the down step picks its foreign-key path from `server_version_num` (17:
+per leaf partition; 18 and newer: the parent). Staging runs 17.12 (read 9 Dec); production's
+version is recorded in the rehearsal inventory. The parent path (18+) is untested in CI: if
+either database is on 18, the rehearsal's S4 rollback step is its real test.
 
 Staging then stays on v24 with the rehearsal's data. The next staging deploy of v25 migrates it
 up again, which also checks up → down → up on real data.

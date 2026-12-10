@@ -87,9 +87,11 @@ After it, the v24 import adds every IP to the recreated, empty pool and scope me
 so `db-status` shows the frozen `unique_ips` counts of pools and scopes jumping (they count each
 IP a second time). That is expected after the rollback, not data damage, and it is not
 corrected.
-The down step runs only with the orchestrator stopped. It puts the key back on each partition on
-PostgreSQL 17 and on the parent on 18 or newer; CI, staging and production run 17, so the 18
-path is a known untested limit.
+The down step runs only with the orchestrator stopped.
+CI runs PostgreSQL 17; the down step picks its foreign-key path from `server_version_num` (17:
+per leaf partition; 18 and newer: the parent). Staging runs 17.12 (read 9 Dec); production's
+version is recorded in the rehearsal inventory. The parent path (18+) is untested in CI: if
+either database is on 18, the rehearsal's S4 rollback step is its real test.
 
 ## Before asking for a production deploy
 
