@@ -48,7 +48,9 @@ nothing. So step 2 purges the raw days older than 30 days, as production's archi
 2. **Staging database only.** Every write names staging's database file
    (`~/.config/atlas/staging/database.toml`, database `proxy_reviews_staging`). Check its
    `dbname` before each step. `scripts/retention_rehearsal.py purge` refuses any other database
-   by itself.
+   by itself, and so does `atlas db ip-retention --apply --expect-dbname proxy_reviews_staging`
+   (#1570: `--apply` needs the flag, and a different `current_database()` exits 2 with nothing
+   changed).
 3. **No production database access**, not even read-only, by any step here. Production's build
    durations come from the operator's normal monitoring.
 4. **Spaces is read-only here.** Only `retention_rehearsal.py fetch` (that is,
@@ -312,11 +314,16 @@ before the sweep, so a difference is pinned to the migration or to the sweep.
 The command and flag names are those #1565 ships (`atlas db ip-retention --help`); adjust
 them here if they differ.
 
-1. **Dry run:** `$ATLAS db ip-retention --dry-run --database-file "$STAGING_DB"
-   > "$OUT/sweep-dry.json"`. It prints the cutoff, `held_by_archive` and the rows per table it
-   would delete. The cutoff must be about now − 31 days (not held at day 0); `product_ips`
-   must have rows to delete (the IPs seen only in the purged days); `ip_enrichment` should show
-   at least one whole release (E1).
+1. **Dry run**, in an HH:30–HH:55 gap between builds (since #1570 it is refused outside one,
+   exit 2): `$ATLAS db ip-retention --dry-run --expect-dbname proxy_reviews_staging
+   --database-file "$STAGING_DB" > "$OUT/sweep-dry.json"`. It prints the database's name, the
+   cutoff, `held_by_archive` and the rows per table it would delete. The cutoff must be about
+   now − 31 days (not held at day 0); `product_ips` must have rows to delete (the IPs seen only
+   in the purged days); `ip_enrichment` should show at least one whole release (E1).
+   `ip_addresses_walk` and `ip_enrichment_e2_walk` are what the 1st of a month's address walk
+   would delete too. `not_finished` must be empty. A statement listed there as `cancelled` ran
+   into the gap's end: record it and its `statement_seconds`, because the sweep's own scan would
+   stall the same way. That is a finding for the architect; do not work around it.
 2. **The lock sampler**, in a second terminal, for the whole real run:
 
    ```sh
@@ -337,11 +344,14 @@ them here if they differ.
 3. **The real sweep**, by hand, in an HH:30–HH:55 gap between builds (the sweep's own gap
    rule, #1565, refuses outside it):
    `/usr/bin/time -f "%e s" -o "$OUT/sweep.time" $ATLAS db ip-retention --apply
-   --database-file "$STAGING_DB" > "$OUT/sweep.json"`. It may stop at its budget or at the gap's
-   end: run it again in the next gap until it reports nothing left. Record each run's summary
-   line. Stop the sampler after the last run.
+   --expect-dbname proxy_reviews_staging --database-file "$STAGING_DB" > "$OUT/sweep.json"`.
+   It may stop at its budget or at the gap's end: run it again in the next gap (a new
+   `sweep-<n>.json`) until it reports nothing left. Record each run's summary line, with its
+   `batch_seconds` (each step's batches, p50, p99 and longest) and `cancelled`. Stop the sampler
+   after the last run.
 4. **After:** the proof queries of `docs/plans/ip-retention.md` section 6 (all of them,
-   including the invariant: both counts 0), then a **second dry run**: it must show 0 rows for
+   including the invariant: both counts 0), then a **second dry run** (in a gap, with
+   `--expect-dbname proxy_reviews_staging`, as in step 1): it must show 0 rows for
    every table. Then take **the counts after** (section 5).
 
 ### Step 6. S3, and the comparisons
@@ -392,8 +402,9 @@ Everything goes to `$OUT/results.md`, from these files:
 | Load: per day fetched, missing, runs, imported, unlinked, not_enriched, duration | `fetch.jsonl`, `rebuild.jsonl` |
 | Purge: days, rows per table | `purge-dry.json`, `purge.json` |
 | Migration v24 → v25 and the down step: output, duration | the commands' output |
-| Sweep dry run: cutoff, `held_by_archive`, rows per table | `sweep-dry.json` |
+| Sweep dry run: cutoff, `held_by_archive`, rows per table, the walk's rows, `statement_seconds`, `not_finished` | `sweep-dry.json` |
 | Sweep: duration, each run's summary line, rows deleted per table and step, budget or gap stops | `sweep.json`, `sweep.time` |
+| Sweep batches: each `--apply` run's p50, p99 and longest per step, and any cancelled statement | `batch_seconds`, `cancelled` in each `sweep*.json` |
 | Locks and waits during the sweep: the longest transaction, every wait and blocker | `sweep-locks.txt` |
 | Build durations S1, S1b, S2b, S3, S4 | `*.build-time` |
 | Rows and sizes before and after the sweep | the queries below |
@@ -454,8 +465,11 @@ Each gate needs the one before it.
    calculation running), then the full setup, then the orchestrator started and the next build
    checked. Never in the same deploy as another migration. The site check and the key-set check
    as for any release (`docs/release-checklist.md`). `ip_retention.enabled` stays off.
-3. **Dry-run counts for a few days.** `atlas db ip-retention --dry-run` once a day, its cutoff
-   and rows per table logged and shown to the owner with this rehearsal's summary.
+3. **Dry-run counts for a few days.** `atlas db ip-retention --dry-run` once a day, in an
+   HH:30–HH:55 gap (it is refused outside one), its cutoff, rows per table (with the walk's) and
+   `statement_seconds` logged and shown to the owner with this rehearsal's summary. A
+   `not_finished` entry `cancelled` means the scan does not fit in one gap: report it before the
+   sweep is switched on.
 4. **The sweep ON**, with the owner's go: the setting `ip_retention.enabled`.
 5. **The first real run watched:** database sessions and locks, the API's error rate, the next
    builds' durations, the job's summary line and `job_runs` row; then the proof queries.

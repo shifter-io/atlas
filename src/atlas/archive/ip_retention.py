@@ -23,6 +23,8 @@ work; never inside a transaction while it pauses or waits (autocommit). ip_reten
 
 from __future__ import annotations
 
+import math
+import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -44,6 +46,7 @@ STALL, STALL_ANYWAY, BUDGET_RUNS = timedelta(days=33), timedelta(days=38), 3
 GAP = (30, 55)  # HH:30 to HH:55 UTC, away from the hour starts' uploads
 PRODUCT_BATCH, RELEASE_BATCH, ADDRESS_CHUNK = 10_000, 50_000, 5_000
 NETWORK_WAIT, BUSY_PAUSE_S = "5s", 1.0
+SAMPLE = 4096  # batch durations kept per step for p50/p99 (a uniform sample past it)
 APPLICATION = "application_name=atlas-ip-retention"
 DELETED = ("product_ips", "ip_enrichment_e1", "ip_enrichment_e2", "ip_addresses")
 CUTOFF = f"SELECT {OLDEST},(SELECT min(bucket_start) FROM ip_observations)"
@@ -173,10 +176,55 @@ def scan_keys(conn, now: datetime, found: datetime) -> dict[str, Any]:
     return {"older_than_31d": count, "oldest": oldest, "held": held, "held_oldest": held_oldest}
 
 
+def bounded(conn, end: datetime, clock, call, *args) -> tuple[Any, datetime]:
+    """(call(*args), or None when its statement_timeout up to end cancelled it; when it began).
+    call never returns None."""
+    began = clock()
+    seconds = max(1, int((end - began).total_seconds()))
+    conn.execute("SELECT set_config('statement_timeout',%s,false)", (f"{seconds}s",))
+    try:
+        return call(*args), began
+    except psycopg.errors.QueryCanceled:
+        return None, began
+    finally:
+        conn.execute("SELECT set_config('statement_timeout','0',false)")
+
+
+@dataclass
+class Timings:
+    """One step's batch durations (IP-RETENTION-4): the count, the longest and a bounded sample."""
+
+    count: int = 0
+    longest: float = 0.0
+    sample: list[float] = field(default_factory=list)
+
+    def add(self, seconds: float) -> None:
+        self.count += 1
+        self.longest = max(self.longest, seconds)
+        if len(self.sample) < SAMPLE:
+            self.sample.append(seconds)
+        elif (slot := random.randrange(self.count)) < SAMPLE:
+            self.sample[slot] = seconds
+
+    def figures(self) -> dict[str, float]:
+        ordered = sorted(self.sample)
+
+        def rank(share: float) -> float:  # the nearest rank
+            return round(ordered[max(0, math.ceil(share * len(ordered)) - 1)], 3)
+
+        return {
+            "batches": self.count,
+            "p50": rank(0.5),
+            "p99": rank(0.99),
+            "longest": round(self.longest, 3),
+        }
+
+
 @dataclass
 class Pace:
     """The run's clock, pacing and work time: after a batch of s seconds it pauses
-    s * (1 - duty) / duty; only the batches count as work (the budget)."""
+    s * (1 - duty) / duty; only the batches count as work (the budget). Each step's durations go
+    to `steps`; a long statement cancelled at the gap's end goes to `cancelled` instead."""
 
     budget: timedelta
     duty: float = 0.5
@@ -185,18 +233,30 @@ class Pace:
     spent: timedelta = timedelta()
     batches: int = 0
     longest: float = 0.0
+    steps: dict[str, Timings] = field(default_factory=dict)
+    cancelled: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not 0 < self.duty <= 1:
             raise ValueError(f"ip_retention.duty must be above 0 and at most 1, not {self.duty}")
 
-    def after(self, began: datetime) -> None:
-        """Count the batch that began then and pause after it."""
+    def after(self, began: datetime, step: str, cancelled: bool = False) -> None:
+        """Count the batch of `step` that began then and pause after it."""
         took = self.clock() - began
+        seconds = took.total_seconds()
         self.spent += took
         self.batches += 1
-        self.longest = max(self.longest, took.total_seconds())
-        self.pause(took.total_seconds() * (1 - self.duty) / self.duty)
+        self.longest = max(self.longest, seconds)
+        if cancelled:
+            self.cancelled.append({"statement": step, "seconds": round(seconds, 1)})
+        else:
+            self.steps.setdefault(step, Timings()).add(seconds)
+        self.pause(seconds * (1 - self.duty) / self.duty)
+
+    def figures(self) -> dict[str, Any]:
+        """Each step's batch count, p50, p99 and longest, in seconds, and the cancelled ones."""
+        steps = {step: timings.figures() for step, timings in self.steps.items()}
+        return {"batch_seconds": steps, "cancelled": self.cancelled}
 
     def over(self) -> bool:
         return self.spent >= self.budget
@@ -254,19 +314,12 @@ class Sweep:
         elif found < self.found:
             raise InvariantBroken(f"the cutoff moved back to {found} from {self.found}")
 
-    def _long(self, call, *args):
-        """call(*args), one long statement, under a statement_timeout up to the gap's end, as a
-        paced batch; None on the timeout."""
-        began = self.pace.clock()
-        seconds = max(1, int((self.end - began).total_seconds()))
-        self.conn.execute("SELECT set_config('statement_timeout',%s,false)", (f"{seconds}s",))
-        try:
-            return call(*args)
-        except psycopg.errors.QueryCanceled:
-            return None
-        finally:
-            self.conn.execute("SELECT set_config('statement_timeout','0',false)")
-            self.pace.after(began)
+    def _long(self, name: str, call, *args):
+        """call(*args), the long statement `name`, under a statement_timeout up to the gap's end,
+        as a paced batch; None on the timeout."""
+        found, began = bounded(self.conn, self.end, self.pace.clock, call, *args)
+        self.pace.after(began, name, cancelled=found is None)
+        return found
 
     def _steps(self) -> str:
         for step in (self._check, self._products, self._releases, self._addresses):
@@ -282,7 +335,7 @@ class Sweep:
     def _check(self) -> str | None:
         if self.checked:
             return None
-        found = self._long(violations, self.conn, self.pace.clock(), self.found)
+        found = self._long("invariant_check", violations, self.conn, self.pace.clock(), self.found)
         if found is None:
             return "gap_end"
         if found:
@@ -292,7 +345,9 @@ class Sweep:
 
     def _products(self) -> str | None:
         if self.scanned is None:
-            self.scanned = self._long(scan_keys, self.conn, self.pace.clock(), self.found)
+            self.scanned = self._long(
+                "scan_keys", scan_keys, self.conn, self.pace.clock(), self.found
+            )
             if self.scanned is None:
                 return "gap_end"
         networks = self.conn.execute("SELECT DISTINCT provider FROM ipr_keys ORDER BY 1")
@@ -319,7 +374,7 @@ class Sweep:
         except psycopg.errors.LockNotAvailable:
             return None
         finally:
-            self.pace.after(began)
+            self.pace.after(began, "product_ips")
         self.deleted["product_ips"] += deleted
         return keys
 
@@ -334,7 +389,7 @@ class Sweep:
                 return None
         return reason
 
-    def _exclusive(self, statements) -> tuple[str | None, list[int]]:
+    def _exclusive(self, step: str, statements) -> tuple[str | None, list[int]]:
         """The statements in one transaction under the ingest lock held exclusively, tried until
         no import holds it: (a stop reason, their row counts)."""
         while (reason := self._halt()) is None:
@@ -343,7 +398,7 @@ class Sweep:
                 if self.conn.execute(TRY_EXCLUSIVE).fetchone()[0]:
                     counts = [self.conn.execute(q, p).rowcount for q, p in statements]
             if counts is not None:
-                self.pace.after(began)
+                self.pace.after(began, step)
                 return None, counts
             self.busy += 1
             self.pace.pause(BUSY_PAUSE_S)
@@ -353,7 +408,9 @@ class Sweep:
         for (release,) in self.conn.execute(OLD_RELEASES).fetchall():
             counts = [RELEASE_BATCH]
             while counts[0] == RELEASE_BATCH:
-                reason, counts = self._exclusive([(E1, {"r": release, "n": RELEASE_BATCH})])
+                reason, counts = self._exclusive(
+                    "ip_enrichment_e1", [(E1, {"r": release, "n": RELEASE_BATCH})]
+                )
                 if reason:
                     return reason
                 self.deleted["ip_enrichment_e1"] += counts[0]
@@ -362,9 +419,9 @@ class Sweep:
     def _ids(self, query: str, *params) -> list[int]:
         return [i for (i,) in self.conn.execute(query, params).fetchall()]
 
-    def _clean(self, ids: list[int], *more) -> str | None:
+    def _clean(self, ids: list[int], step: str, *more) -> str | None:
         work = [(E2, {"ids": ids}), (ADDRESSES, {"ids": ids}), (PROCESSED, {"ids": ids}), *more]
-        reason, counts = self._exclusive(work)
+        reason, counts = self._exclusive(step, work)
         if not reason:
             self.deleted["ip_enrichment_e2"] += counts[0]
             self.deleted["ip_addresses"] += counts[1]
@@ -373,12 +430,12 @@ class Sweep:
     def _addresses(self) -> str | None:
         """The candidates, then the owed walk; OWED goes once no step-1 work is left."""
         while ids := self._ids(NEXT_CANDIDATES, ADDRESS_CHUNK):
-            if reason := self._clean(ids):
+            if reason := self._clean(ids, "candidates"):
                 return reason
         while self.after is not None and (
             ids := self._ids(NEXT_ADDRESSES, self.after, ADDRESS_CHUNK)
         ):
-            if reason := self._clean(ids, (WALKED, {"last": ids[-1]})):
+            if reason := self._clean(ids, "address_walk", (WALKED, {"last": ids[-1]})):
                 return reason
             self.after = ids[-1]
         self.after = None
