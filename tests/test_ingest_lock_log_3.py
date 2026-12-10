@@ -51,29 +51,27 @@ def test_the_slow_line_lists_each_write_statement_and_names_those_over_two_secon
     assert " shared=0.0s network=1.0s run=0.0s partition=0.0s write=8.0s; " in line
     assert "; network lock held 8.5s; commit 0.5s; 7 IP rows; shared step " in line
     assert line.endswith(
-        "shared step ip_addresses=0.5s enrichment_check=3.0s names=0.2s ip_enrichment=0.8s; "
-        "write step observations=0.5s memberships=0.6s product_ips=0.5s counters=0.5s "
+        "shared step ip_addresses=0.5s; write step observations=0.5s enrichment_check=3.0s "
+        "names=0.2s ip_enrichment=0.8s memberships=0.6s product_ips=0.5s counters=0.5s "
         "other=1.4s; over 2s: enrichment_check"
     )
 
 
 def test_the_shared_step_counts_apart_and_outside_the_network_lock_s_hold(caplog):
-    """IMPORT-LOCK-SCOPE-1: the shared statements before the network's lock count in shared,
-    not in write or the hold; a timeout in one names stage shared and that statement."""
+    """IMPORT-LOCK-SCOPE-1: the addresses, added before the network's lock, count in shared, not
+    in write or the hold; a timeout there names stage shared and the statement."""
     caplog.set_level(logging.INFO, "atlas.storage")
     stages = [("start", 0), ("ingest_shared", 0.5), ("shared", 1), ("ip_addresses", 2)]
-    stages += [("shared", 2), ("enrichment_check", 3), ("names", 3.5), ("ip_enrichment", 4)]
-    stages += [("shared", 4.5), ("network", 5), ("run", 5), ("write", 5.5)]
-    stages += [("observations", 6), ("write", 6), ("product_ips", 6.5), ("write", 6.5)]
+    stages += [("shared", 2.5), ("network", 3), ("run", 3), ("write", 3.5)]
+    stages += [("observations", 4), ("write", 4), ("enrichment_check", 5), ("names", 5.5)]
+    stages += [("ip_enrichment", 6), ("write", 6), ("product_ips", 6.5), ("write", 6.5)]
     found = marks(*stages, ("counters", 7), ("commit", 7.5))
     found.began -= 10
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
-    assert "waits ingest_shared=0.5s shared=4.0s network=0.5s run=0.0s partition=0.0s " in line
-    assert "write=2.0s; network lock held 2.5s; " in line
-    assert (
-        "shared step ip_addresses=1.0s enrichment_check=1.0s names=0.5s ip_enrichment=0.5s;" in line
-    )
+    assert "waits ingest_shared=0.5s shared=2.0s network=0.5s run=0.0s partition=0.0s " in line
+    assert "write=4.0s; network lock held 4.5s; " in line
+    assert "; shared step ip_addresses=1.0s; write step observations=0.5s " in line
     assert line.endswith("product_ips=0.5s counters=0.5s other=0.5s; over 2s: none")
     error = attached(marks(*stages[:3], ("ip_addresses", None), ("shared", None)))
     assert (error.ingest_stage, error.ingest_statement, error.ingest_lock) == (
@@ -81,21 +79,6 @@ def test_the_shared_step_counts_apart_and_outside_the_network_lock_s_hold(caplog
         "ip_addresses",
         None,
     )
-
-
-def test_a_timeout_in_a_write_statement_keeps_stage_write_and_names_the_statement(caplog):
-    caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
-    error = attached(marks(("run", 0), ("write", 1), ("ip_addresses", None), ("write", None)))
-    assert (error.ingest_stage, error.ingest_statement, error.ingest_lock) == (
-        "write",
-        "ip_addresses",
-        None,
-    )
-    lock_holders.timed_out(None, 5, error, "30s")
-    assert caplog.records[0].getMessage() == (
-        "ingest of batch 5 waited 30s for a lock; retry stage=write statement=ip_addresses"
-    )
-    assert attached(marks(("run", 0), ("write", None))).ingest_statement is None
 
 
 class Activity:

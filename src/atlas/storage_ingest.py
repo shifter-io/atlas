@@ -303,39 +303,13 @@ def _enrichment_rows(artifact, run_id, release, declared):
     return rows
 
 
-def share_enrichment(conn, runs, marks, step):
-    """Add the batch's new releases and, unless its enrichment conflicts (one IP with two values in
-    a run's report or the batch, or a value unlike one stored for its release), its per-IP
-    enrichment, from parameter arrays (shared_enrichment, dropped at commit); the cursor of the
-    checks (conflicting, conflicts), read with the batch's other results. The marks time the
-    checks, the shared names and the ip_enrichment insert, after a mark of step (storage_locks)."""
-    releases, rows = [], {}
-    for run in runs:
-        for release, metadata, _, enriched in run.added:
-            releases.append((run.idx, release, metadata))
-            for _, ip, _, attributes in enriched:  # one row per value, not per bucket
-                rows[(run.idx, release, ip, json.dumps(attributes.obj, sort_keys=True))] = (
-                    attributes
-                )
+def enrich(conn, marks):
+    """Add the batch's new enrichment reports; the cursors of their two checks. The marks time
+    the conflict check, the shared names and the ip_enrichment insert (storage_locks)."""
     conn.execute(
         "INSERT INTO dbip_releases(sha256,metadata) SELECT DISTINCT ON(release) release,metadata "
-        "FROM unnest(%s::int[],%s::text[],%s::jsonb[]) r(idx,release,metadata) "
-        "ORDER BY release,idx ON CONFLICT DO NOTHING",
-        [list(column) for column in zip(*releases, strict=True)],
+        "FROM incoming_releases ORDER BY release,idx ON CONFLICT DO NOTHING"
     )
-    keys = list(rows)
-    conn.execute(
-        "CREATE TEMP TABLE shared_enrichment ON COMMIT DROP AS SELECT * FROM "
-        "unnest(%s::int[],%s::text[],%s::text[]::inet[],%s::jsonb[]) g(idx,release,ip,attributes)",
-        ([k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], list(rows.values())),
-    )
-    return _store_enrichment(conn, marks, step)
-
-
-def enrich(conn):
-    """Add the batch's new enrichment reports (run_enrichments: each country's requests and
-    unique IPs), memoize off as share_enrichment's resolve() leaves it."""
-    conn.execute("SET LOCAL enable_memoize=off")
     conn.execute(
         "UPDATE incoming_releases i SET release_id=d.release_id FROM dbip_releases d "
         "WHERE d.sha256=i.release"
@@ -343,6 +317,11 @@ def enrich(conn):
     conn.execute(
         "UPDATE incoming_releases i SET run_key=r.run_key FROM incoming_runs r WHERE r.idx=i.idx"
     )
+    conflicting = conn.execute(
+        "SELECT DISTINCT idx FROM incoming_enrichment GROUP BY idx,release,ip "
+        "HAVING count(DISTINCT attributes)>1"
+    )
+    conflicts = _store_enrichment(conn, marks)
     conn.execute(
         "INSERT INTO run_enrichments SELECT r.run_key,r.release_id,r.checksum,coalesce((SELECT "
         "jsonb_object_agg(c.country,jsonb_build_object('requests',c.requests,'unique_ips',c.ips)) "
@@ -350,11 +329,12 @@ def enrich(conn):
         "sum(g.count) AS requests,count(DISTINCT g.ip) AS ips FROM incoming_enrichment g "
         "WHERE (g.idx,g.release)=(r.idx,r.release) GROUP BY 1) c),'{}') FROM incoming_releases r"
     )
+    return conflicting, conflicts
 
 
-def _store_enrichment(conn, marks, step):
-    """Check shared_enrichment (incoming_checks) and add its per-IP enrichment unless a check
-    failed: a rejected batch commits no value that would refuse later imports."""
+def _store_enrichment(conn, marks):
+    """Add incoming_enrichment's per-IP enrichment; the cursor of the check that it agrees with
+    any stored for its release, and the batch's reports of one release with each other."""
     # Cast and compare the same typed values used on insert; missing and null
     # known fields both map to SQL NULL. Unknown attributes remain lossless.
     values = [f"(g.attributes->>'{key}')::{kind}" for key, kind in ENRICHMENT_FIELDS.items()]
@@ -367,25 +347,20 @@ def _store_enrichment(conn, marks, step):
     # Each IP's distinct typed values per release; more than one conflicts inside the batch.
     # Each is looked up by key (LATERAL ... LIMIT 1), whatever the planner knows of the tables.
     typed = [f"{value} AS {key}" for key, value in zip(ENRICHMENT_FIELDS, values, strict=True)]
-    marks.mark(conn, step)
-    conn.execute(
-        "CREATE TEMP TABLE incoming_checks ON COMMIT DROP AS SELECT EXISTS (SELECT FROM "
-        "shared_enrichment "
-        "GROUP BY idx,release,ip HAVING count(DISTINCT attributes)>1) AS conflicting,"
-        "(WITH b AS MATERIALIZED (SELECT DISTINCT a.ip_id,r.release_id,"
+    marks.mark(conn, "write")
+    conflicts = conn.execute(
+        "WITH b AS MATERIALIZED (SELECT DISTINCT a.ip_id,r.release_id,"
         + ",".join(typed)
-        + f",({extras}) AS extra_attributes FROM shared_enrichment g JOIN dbip_releases r "
-        "ON r.sha256=g.release JOIN ip_addresses a USING(ip)) SELECT EXISTS (SELECT 1 FROM b, "
+        + f",({extras}) AS extra_attributes FROM incoming_enrichment g JOIN incoming_releases r "
+        "USING(idx,release) JOIN ip_addresses a USING(ip)) SELECT EXISTS (SELECT 1 FROM b, "
         "LATERAL (SELECT 1 FROM ip_enrichment_fields e WHERE (e.ip_id,e.release_id)="
         "(b.ip_id,b.release_id) AND ("
         + " OR ".join(comparisons)
-        + ") LIMIT 1) x) OR EXISTS (SELECT 1 FROM b GROUP BY ip_id,release_id HAVING count(*)>1))"
-        " AS conflicts"
+        + ") LIMIT 1) x) OR EXISTS (SELECT 1 FROM b GROUP BY ip_id,release_id HAVING count(*)>1)"
     )
-    checks = conn.execute("SELECT conflicting,conflicts FROM incoming_checks")
     marks.mark(conn, "enrichment_check")
     joins = names.resolve(
-        conn, "shared_enrichment g", lambda f: f"(g.attributes->>'{f}')::{ENRICHMENT_FIELDS[f]}"
+        conn, "incoming_enrichment g", lambda f: f"(g.attributes->>'{f}')::{ENRICHMENT_FIELDS[f]}"
     )
     marks.mark(conn, "names")
     conn.execute(
@@ -393,11 +368,8 @@ def _store_enrichment(conn, marks, step):
         "extra_attributes) SELECT DISTINCT a.ip_id,r.release_id,location_id.location_id,"
         "network_id.network_id,(g.attributes->>'matched')::boolean,nullif(("
         + extras
-        + "),'{}'::jsonb) FROM shared_enrichment g JOIN dbip_releases r ON r.sha256=g.release "
-        "JOIN ip_addresses a USING(ip) "
-        + joins
-        + " WHERE NOT (SELECT conflicting OR conflicts FROM incoming_checks) ORDER BY 1,2 "
-        "ON CONFLICT DO NOTHING"
+        + "),'{}'::jsonb) FROM incoming_enrichment g JOIN incoming_releases r USING(idx,release) "
+        "JOIN ip_addresses a USING(ip) " + joins + " ORDER BY 1,2 ON CONFLICT DO NOTHING"
     )
     marks.mark(conn, "ip_enrichment")
-    return checks
+    return conflicts

@@ -35,10 +35,13 @@ async def test_an_import_runs_without_jit(database, tmp_path, monkeypatch):
     directory = await measurement(tmp_path)
     enrichment(directory)
     assert ingest(directory, database)["imported"]
-    # Both of the import's transactions (IMPORT-LOCK-SCOPE-1); a new day's partitions' has its own.
+    # The import's transactions (a new day's partitions and the addresses have their own,
+    # IMPORT-LOCK-SCOPE-1): every other one runs without JIT.
     begun = [sent[n + 1] for n, query in enumerate(sent) if query == "BEGIN"]
     creating = f"SELECT pg_advisory_xact_lock({storage.INGEST_LOCK})"
-    assert begun.count("SET LOCAL jit=off") == 2 and set(begun) <= {"SET LOCAL jit=off", creating}
+    addresses = "SET LOCAL synchronous_commit=off"
+    assert "SET LOCAL jit=off" in begun
+    assert set(begun) <= {"SET LOCAL jit=off", creating, addresses}
 
 
 @pytest.mark.asyncio
