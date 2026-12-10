@@ -350,7 +350,8 @@ them here if they differ.
    `batch_seconds` (each step's batches, p50, p99 and longest) and `cancelled`. Stop the sampler
    after the last run.
 4. **After:** the proof queries of `docs/plans/ip-retention.md` section 6 (all of them,
-   including the invariant: both counts 0), then a **second dry run**: it must show 0 rows for
+   including the invariant: both counts 0), then a **second dry run** (in a gap, with
+   `--expect-dbname proxy_reviews_staging`, as in step 1): it must show 0 rows for
    every table. Then take **the counts after** (section 5).
 
 ### Step 6. S3, and the comparisons

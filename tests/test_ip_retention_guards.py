@@ -197,19 +197,19 @@ def test_a_statement_after_the_gap_ends_is_not_started(database, tmp_path):
 
 
 def test_the_dry_run_never_pauses(database, tmp_path, monkeypatch):
-    """On a real clock 3.5 s before the gap's end, a scan of 2 s: the sweep's pause after it (as
+    """On a real clock 5 s before the gap's end, a scan of 3 s: the sweep's pause after it (as
     long again, at duty 0.5) would end past the gap and leave every count after it unstarted.
     The dry run goes straight on and finishes them all."""
     world(database, tmp_path)
-    monkeypatch.setattr(ip_retention_run, "scan_keys", slow_scan(2))
-    start, began = NOW.replace(minute=54, second=56, microsecond=500_000), time.monotonic()
+    monkeypatch.setattr(ip_retention_run, "scan_keys", slow_scan(3))
+    start, began = NOW.replace(minute=54, second=55), time.monotonic()
     with connect(database) as conn:
         conn.autocommit = True
         found = ip_retention_run.dry_run(
             conn, lambda: start + timedelta(seconds=time.monotonic() - began)
         )
     assert found["not_finished"] == [] and found["would_delete"] == SWEPT | WALKS
-    assert found["statement_seconds"]["scan_keys"] >= 2
+    assert found["statement_seconds"]["scan_keys"] >= 3
 
 
 def test_timings_keep_a_bounded_sample_and_nearest_rank_figures(monkeypatch):
