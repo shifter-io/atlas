@@ -1,6 +1,7 @@
 """How a node's run ends: finish_run, fail_run and refuse_run (nodework.py re-exports them), with
 the run lookup and the counters that nodework.py's other transitions share. The lock order is
-batches.py's.
+batches.py's: the run and its events first, the barrier (close_batch, which locks the shared
+batch row) last (BATCH-LOCK-1).
 """
 
 from __future__ import annotations
@@ -111,7 +112,6 @@ async def finish_run(
     for moment in {_moment(summary.get("started_at")) or now, now}:  # its events' months
         await db.ensure_partition("test_events", moment)
     async with db.transaction() as conn:
-        await _row(conn, "SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
         updated = await _row(
             conn,
             FINISH_SQL,
@@ -134,10 +134,10 @@ async def finish_run(
         await census_recovered(conn, batch_id, product_id, summary)
         await run_finished(conn, batch_id, product_id, ended)
         await census_down(conn, batch_id, product_id, summary)
-        await close_batch(conn, batch_id, now)
         await census_retry(conn, batch_id, product_id, now)
         if updated["reaped"] and updated["status"] == "done":
             await finished(conn, batch_id)  # a run abandoned earlier closes its alert
+        await close_batch(conn, batch_id, now)
         return updated["status"]
 
 
@@ -162,7 +162,6 @@ async def refuse_run(
     }
     await db.ensure_partition("test_events", now)
     async with db.transaction() as conn:
-        await _row(conn, "SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
         run = await _row(conn, REFUSE_SQL, values)
         if run is None:
             existing = await _run(conn, node, batch_id)
@@ -180,7 +179,6 @@ async def fail_run(
     now = _now(now)
     await db.ensure_partition("test_events", now)
     async with db.transaction() as conn:
-        await _row(conn, "SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
         run = await _row(
             conn,
             "UPDATE batch_runs SET status='failed',error=%s,finished_at=%s,"
@@ -192,7 +190,7 @@ async def fail_run(
             existing = await _run(conn, node, batch_id)
             return existing["status"] if existing else None
         await run_finished(conn, batch_id, run["product_id"], now)
-        await close_batch(conn, batch_id, now)
         if error.startswith(CHROME_OUTDATED):
             await chrome_outdated(conn, node, batch_id, error[:500], now)
+        await close_batch(conn, batch_id, now)
         return "failed"
