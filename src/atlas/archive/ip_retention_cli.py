@@ -1,9 +1,12 @@
 """`atlas db ip-retention --dry-run | --apply` (operator, IP-RETENTION-3; ip_retention_run.py).
 
 `--dry-run` prints the cutoff and the rows a full sweep would delete per table, read only.
-`--apply [--budget-minutes N] [--all-addresses]` runs the sweep in the current HH:30-HH:55 gap,
-as the orchestrator's job does; outside a gap it is refused (exit 2, nothing changed). An
-invariant failure stops it (exit 1, nothing more deleted). Both print JSON.
+`--apply --expect-dbname NAME [--budget-minutes N] [--all-addresses]` runs the sweep in the
+current HH:30-HH:55 gap, as the orchestrator's job does. Both are refused outside a gap (exit 2,
+nothing changed). IP-RETENTION-4: `--apply` needs `--expect-dbname` (a usage error without it,
+exit 2); when given, the session's current_database() is read first, before anything else, and a
+different name is refused (exit 2, nothing else run). An invariant failure stops the sweep (exit
+1, nothing more deleted). Both print JSON with the database's name.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ def register(commands) -> None:
     mode = sweep.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="Count what it would delete")
     mode.add_argument("--apply", action="store_true", help="Delete, in the current gap only")
+    sweep.add_argument("--expect-dbname", help="The database's name (required with --apply)")
     sweep.add_argument("--budget-minutes", type=float, default=BUDGET_MINUTES)
     sweep.add_argument("--all-addresses", action="store_true", help="Walk every address")
 
@@ -32,8 +36,19 @@ def dispatch(args) -> int:
     from .ip_retention import APPLICATION, IpRetentionError
     from .ip_retention_run import apply_gap, dry_run
 
+    if args.apply and not args.expect_dbname:
+        print("ip-retention: --apply needs --expect-dbname <the database's name>", file=sys.stderr)
+        return 2
     with connect(args.database_file, APPLICATION) as conn:
         conn.autocommit = True
+        name = conn.execute("SELECT current_database()").fetchone()[0]
+        if args.expect_dbname not in (None, name):
+            expected = args.expect_dbname
+            print(
+                f"ip-retention refused: connected to {name}, expected {expected}; nothing changed",
+                file=sys.stderr,
+            )
+            return 2
         try:
             if args.dry_run:
                 report = dry_run(conn)
@@ -45,5 +60,5 @@ def dispatch(args) -> int:
     if report is None:
         print("ip-retention refused: outside the HH:30-HH:55 gap; nothing changed", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2))
+    print(json.dumps({"database": name} | report, indent=2))
     return 0

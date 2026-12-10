@@ -45,6 +45,8 @@ RUNS = (
 # A full sweep of the purged world: the rows last seen on OLD (net-a 0-4 and 20, net-b 0-2, net-c
 # 30-31), R1 whole (E1: 0-9 and 20), the R2 rows of 30-31 (E2), the addresses 0-4 and 30-31.
 SWEPT = {"product_ips": 11, "ip_enrichment_e1": 11, "ip_enrichment_e2": 2, "ip_addresses": 7}
+WALKS = {"ip_addresses_walk": 0, "ip_enrichment_e2_walk": 0}  # the dry run's monthly-walk figures
+NOTHING = dict.fromkeys(SWEPT | WALKS, 0)
 TABLES = ("product_ips", "ip_enrichment", "ip_addresses", "ip_observations")
 UNADDRESSED = (
     "SELECT count(*) FROM ip_observations o WHERE NOT EXISTS "
@@ -139,7 +141,7 @@ def sweep_of(database, clock, budget=timedelta(hours=1), **options):
 def dry(database, now=NOW):
     with connect(database) as conn:
         conn.autocommit = True
-        return ip_retention_run.dry_run(conn, now)
+        return ip_retention_run.dry_run(conn, lambda: now)
 
 
 async def day_run(database, clock, budget=timedelta(hours=1)):
@@ -155,8 +157,15 @@ def test_the_gap_and_the_pace():
     paused, clock = [], Clock(NOW)
     pace = Pace(timedelta(seconds=10), duty=0.25, clock=clock, pause=paused.append)
     clock.now += timedelta(seconds=3)
-    pace.after(NOW)
+    pace.after(NOW, "product_ips")
     assert paused == [9.0] and pace.batches == 1 and pace.longest == 3 and not pace.over()
+    pace.after(clock.now, "scan_keys", cancelled=True)  # counts as work, not in the figures
+    figures = {"batches": 1, "p50": 3.0, "p99": 3.0, "longest": 3.0}
+    assert pace.figures() == {
+        "batch_seconds": {"product_ips": figures},
+        "cancelled": [{"statement": "scan_keys", "seconds": 0.0}],
+    }
+    assert pace.batches == 2 and paused[-1] == 0
     with pytest.raises(ValueError, match="ip_retention.duty"):
         Pace(timedelta(seconds=1), duty=0)
 
@@ -168,16 +177,29 @@ def test_the_dry_run_counts_what_the_sweep_deletes_and_deletes_nothing(database,
     assert counts(database) == before
     assert found["cutoff"] == (NOW - timedelta(days=31)).isoformat()
     assert not found["held_by_archive"] and found["invariant_violations"] == 0
-    assert found["would_delete"] == SWEPT
+    assert found["would_delete"] == SWEPT | WALKS and found["not_finished"] == []
+    assert set(found["statement_seconds"]) == {
+        "invariant_check",
+        "scan_keys",
+        "candidates",
+        *NOTHING,
+    }
     sweep = sweep_of(database, Clock(NOW))
     assert sweep.gap() == "done" and sweep.deleted == SWEPT
+    steps = ("invariant_check", "scan_keys", "product_ips", "ip_enrichment_e1", "candidates")
+    found = ip_retention_run.summary(sweep)
+    assert set(found["batch_seconds"]) == set(steps) and found["cancelled"] == []
+    assert found["batch_seconds"]["product_ips"] == {"batches": 3} | dict.fromkeys(
+        ("p50", "p99", "longest"), 0.0
+    )
+    assert found["check_completed"] and found["scan_completed"]
     after = {"product_ips": 11, "ip_enrichment": 11, "ip_addresses": 11, "ip_observations": 11}
     assert counts(database) == after
     assert one(database, ADDRESS, ip(20)) and one(database, UNADDRESSED) == 0
     with connect(database) as conn:  # 20 stays: net-b saw it on RECENT
         assert conn.execute(ADDRESS, (ip(3),)).fetchone() is None
     again = dry(database)
-    assert again["would_delete"] == dict.fromkeys(SWEPT, 0)
+    assert again["would_delete"] == NOTHING
     assert again["address_walk_owed_from"] is None and one(database, OWED) == 0
     assert sweep.gap() == "done" and sweep.deleted == SWEPT  # a rerun finds nothing more
     assert counts(database) == after
@@ -190,7 +212,7 @@ async def test_the_archive_holds_the_sweep_back_and_the_stall_alert_names_it(dat
     before = counts(database)
     found = dry(database)
     assert found["cutoff"] == OLD.replace(hour=0).isoformat() and found["held_by_archive"]
-    assert found["would_delete"] == dict.fromkeys(SWEPT, 0) and found["held_rows"] == 11
+    assert found["would_delete"] == NOTHING and found["held_rows"] == 11
     with connect(database) as conn:
         conn.execute(ENABLED)
     with pytest.raises(Stalled, match="last seen 2026-10-01"):
@@ -213,6 +235,7 @@ def test_an_observation_without_its_row_stops_the_run_before_any_delete(
         sweep_of(database, Clock(NOW), all_addresses=True).gap()
     monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW)
     command = ["db", "ip-retention", "--database-file", str(database), "--apply"]
+    command += ["--expect-dbname", one(database, "SELECT current_database()")]
     assert main([*command, "--all-addresses"]) == 1
     assert "2 observed IPs" in capsys.readouterr().err
     assert counts(database) == before
@@ -447,14 +470,20 @@ async def test_the_daily_job_runs_gap_after_gap_and_alerts_a_sweep_that_cannot_f
 
 def test_the_cli_dry_run_and_apply(database, tmp_path, capsys, monkeypatch):
     world(database, tmp_path)
+    name = one(database, "SELECT current_database()")
     command = ["db", "ip-retention", "--database-file", str(database)]
+    apply = [*command, "--apply", "--expect-dbname", name]
     monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW)
     assert main([*command, "--dry-run"]) == 0
-    assert json.loads(capsys.readouterr().out)["would_delete"] == SWEPT
-    monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW.replace(minute=20))
-    assert main([*command, "--apply"]) == 2
-    assert "outside the HH:30-HH:55 gap" in capsys.readouterr().err
-    monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW)
-    assert main([*command, "--apply", "--budget-minutes", "5"]) == 0
     found = json.loads(capsys.readouterr().out)
-    assert found["stopped"] == "done" and found["deleted"] == SWEPT
+    assert found["database"] == name and found["not_finished"] == []
+    assert found["would_delete"] == SWEPT | WALKS
+    monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW.replace(minute=20))
+    for refused in ([*command, "--dry-run"], apply):
+        assert main(refused) == 2
+        assert "outside the HH:30-HH:55 gap" in capsys.readouterr().err
+    monkeypatch.setattr(ip_retention_run, "utc_now", lambda: NOW)
+    assert main([*apply, "--budget-minutes", "5"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["stopped"] == "done" and found["deleted"] == SWEPT and found["database"] == name
+    assert found["batch_seconds"]["product_ips"]["batches"] == 3

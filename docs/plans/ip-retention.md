@@ -211,6 +211,26 @@ starts it by hand with `atlas db ip-retention --dry-run`, which prints the count
 deletes nothing (as built, IP-RETENTION-3: `--apply` runs one gap by hand). The first production
 run is a dry run that the operator reads.
 
+As built, IP-RETENTION-4 (#1570):
+
+- `--apply` requires `--expect-dbname <name>`. Before any other statement the tool compares it
+  with `current_database()`; a different name is refused (exit 2, nothing changed). So a hand run
+  with the wrong credentials file cannot sweep the wrong database. The orchestrator's job is
+  unchanged: it sweeps its own database.
+- The dry run keeps to the gap like `--apply`: it is refused outside HH:30–HH:55, and each heavy
+  statement (the invariant check, the scan, the candidates, each count) runs under a
+  `statement_timeout` that ends with the gap, without the sweep's pauses. It prints each
+  statement's seconds. A statement that did not finish is named in `not_finished` with its
+  reason (`cancelled`, `gap_ended` or `needs:<statement>`), and its count is null. If the dry
+  run's scan cannot finish inside one gap, the sweep's own scan would stall too: that is a
+  finding to report, not something to work around.
+- The dry run also counts the monthly address walk. The walk deletes every address with no
+  `product_ips` row, together with its enrichment: it runs E2 before the address delete. (The
+  card's wording, "no `product_ips` and no `ip_enrichment` row", is narrower than what the code
+  does.) `ip_addresses_walk` counts those addresses, minus the candidates;
+  `ip_enrichment_e2_walk` counts their enrichment rows of used or newer releases (the older ones
+  are in E1). No row is counted twice.
+
 **When.** It starts daily at 01:30 UTC, after `archive` (00:40) and `overlap_limits` (00:50).
 
 - It works only in each hour's gap, HH:30–HH:55. Builds start at least 6 minutes past the hour
@@ -225,6 +245,17 @@ run is a dry run that the operator reads.
   now − 33 days, the same idea as the archive's stall alert. As built: not when the run stopped at
   its budget (a first run catching up), but always past now − 38 days or after 3 runs in a row
   stopped at the budget.
+- As built, IP-RETENTION-4: that oldest row is known only from a run's own scan. A run whose scan
+  never completes (the invariant check or the scan is cancelled at the gap's end, every gap)
+  therefore adds 1 to the setting `ip_retention.unscanned_runs`, whatever stopped it (never a
+  switched-off run). A completed scan sets it back to 0. At 3 the alert fires and names the cause:
+  "the sweep's scan did not complete in 3 runs in a row (<stop reason>, the longest cancelled
+  statement <s> s)". It uses a counter rather than an independent `min(last_seen)` read, because
+  that read would need an index on `product_ips(last_seen)` (rejected in section 3).
+- As built, IP-RETENTION-4: the summary line gives each step's batch count, p50, p99 and longest
+  (`batch_seconds`, from a sample of at most 4,096 durations per step). It lists apart the long
+  statements cancelled at a gap's end (`cancelled`), which still count against the budget. This
+  measures the "< 0.5 s per batch" in the table below.
 - As built, the invariant check before the first delete reads only the observations older than
   30 days (a held or a restored day): newer ones are imported with their `product_ips` row.
 
