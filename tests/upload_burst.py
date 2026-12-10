@@ -15,7 +15,13 @@ every network shares, so imports of different networks add the same IPs at once;
 also gives the sessions waiting on another transaction's rows (Lock/transactionid, most and mean)
 and the orchestrator's slow-import lines (storage_locks): how many, and their longest network
 lock hold and shared step. --stages serves through tests/burst_stages_server.py, which logs every
-import's timing; the line then gives each timing's p50 and p99 over the burst's imports.
+import's timing; the line then gives each timing's p50, p99 and mean over the burst's imports.
+
+IMPORT-LOCK-SCOPE-2: every run reports the same release, so shared IPs are shared (IP, release)
+pairs too; the sampler also counts the sessions waiting on another transaction's rows in INSERT
+INTO ip_enrichment while holding a network's lock (the wait the change removes) and those waiting
+on rows without one (inside the shared step), and the line gives the box's CPU busy share over
+the burst (Linux), to tell a cost from queueing on a saturated box.
 
 Run it on a disposable server, never on a workstation: tests/upload_burst.sh makes a throwaway
 PostgreSQL; this script then makes a scratch database and starts `atlas orchestrator` over
@@ -74,6 +80,15 @@ HOLDS = (
     "SELECT count(*),coalesce(max(extract(epoch FROM clock_timestamp()-a.xact_start)),0) "
     "FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE l.locktype='advisory' "
     f"AND l.granted AND l.classid={NETWORK_LOCK}::oid AND l.objsubid=2"
+)
+# Per sample: the sessions waiting on another transaction's rows in INSERT INTO ip_enrichment
+# while holding a network's lock, and those waiting on rows without holding one (the shared step).
+SPLIT_WAITS = (
+    "SELECT count(*) FILTER (WHERE starts_with(a.query,'INSERT INTO ip_enrichment') AND "
+    "h.pid IS NOT NULL),count(*) FILTER (WHERE h.pid IS NULL) FROM pg_stat_activity a "
+    "LEFT JOIN (SELECT DISTINCT pid FROM pg_locks WHERE locktype='advisory' AND granted "
+    f"AND classid={NETWORK_LOCK}::oid AND objsubid=2) h USING(pid) WHERE "
+    "a.datname=current_database() AND a.wait_event_type='Lock' AND a.wait_event='transactionid'"
 )
 HELD, SHARED = re.compile(r"network lock held ([\d.]+)s;"), re.compile(r" shared=([\d.]+)s ")
 FIRST_SHARED = 11 << 24 | 1  # public, as RandomIPs' exits
@@ -168,6 +183,16 @@ def plan(database: Path, networks: int, uploads: int) -> list[tuple[int, str, in
     return runs[:uploads]
 
 
+def cpu_times() -> tuple[int, int]:
+    """The box's (busy, total) CPU jiffies since boot (Linux; (0, 0) elsewhere)."""
+    try:
+        fields = [int(n) for n in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+    except (OSError, ValueError):
+        return 0, 0
+    idle = sum(fields[3:5])  # idle, iowait
+    return sum(fields) - idle, sum(fields)
+
+
 def netstat() -> dict[str, int]:
     """The kernel's TcpExt ListenOverflows and ListenDrops (Linux; {} elsewhere)."""
     try:
@@ -221,7 +246,8 @@ async def sample_waiting(database, stop: asyncio.Event, found: list, rows: list)
     while not stop.is_set():
         found.append((await asyncio.to_thread(query, database, WAITING))[0][0])
         waits = (await asyncio.to_thread(query, database, ROW_WAITS))[0][0]
-        rows.append((waits, *(await asyncio.to_thread(query, database, HOLDS))[0]))
+        split = (await asyncio.to_thread(query, database, SPLIT_WAITS))[0]
+        rows.append((waits, *(await asyncio.to_thread(query, database, HOLDS))[0], *split))
         try:
             await asyncio.wait_for(stop.wait(), 0.5)
         except TimeoutError:
@@ -254,7 +280,12 @@ def stages(lines: list[str]) -> dict:
     names = sorted({name for line in found for name in line})
     timed = {name: [line[name] * 1000 for line in found if name in line] for name in names}
     return {"imports": len(found)} | {
-        name: (percentile(values, 0.5), percentile(values, 0.99)) for name, values in timed.items()
+        name: (
+            percentile(values, 0.5),
+            percentile(values, 0.99),
+            round(sum(values) / len(values), 2),
+        )
+        for name, values in timed.items()
     }
 
 
@@ -286,7 +317,7 @@ async def burst(args, database, url, runs, bodies) -> dict:
     connector = aiohttp.TCPConnector(limit=0, ssl=context, force_close=True)
     timeout = aiohttp.ClientTimeout(sock_connect=READ_TIMEOUT, sock_read=READ_TIMEOUT)
     tally, waiting, rows, stop = Tally(), [], [], asyncio.Event()
-    before, began = netstat(), time.monotonic()
+    before, began, cpu = netstat(), time.monotonic(), cpu_times()
     sampler = asyncio.create_task(sample_waiting(database, stop, waiting, rows))
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
         await asyncio.gather(
@@ -308,18 +339,26 @@ async def burst(args, database, url, runs, bodies) -> dict:
     after = netstat()
     kernel = {k: after[k] - before.get(k, 0) for k in after}
     found = summary(tally, waiting, kernel, time.monotonic() - began)
+    busy, total = (b - a for a, b in zip(cpu, cpu_times(), strict=True))
+    found["cpu_busy_share"] = round(busy / total, 3) if total else None
     return found | held(rows)
 
 
 def held(rows: list) -> dict:
-    """The row waiters (most, mean), the network lock's holders (mean) and the oldest hold."""
+    """The row waiters (most, mean), the network lock's holders (mean) and the oldest hold; the
+    waiters in INSERT INTO ip_enrichment holding a network's lock and those holding none (most,
+    and the samples with any)."""
     n = max(len(rows), 1)
     return {
-        "row_waiters_max": max((w for w, _, _ in rows), default=0),
-        "row_waiters_mean": round(sum(w for w, _, _ in rows) / n, 1),
-        "holders_mean": round(sum(h for _, h, _ in rows) / n, 1),
-        "hold_max_s": round(float(max((age for _, _, age in rows), default=0)), 1),
-        "hold_mean_s": round(float(sum(age for _, _, age in rows)) / n, 2),
+        "row_waiters_max": max((r[0] for r in rows), default=0),
+        "row_waiters_mean": round(sum(r[0] for r in rows) / n, 1),
+        "holders_mean": round(sum(r[1] for r in rows) / n, 1),
+        "hold_max_s": round(float(max((r[2] for r in rows), default=0)), 1),
+        "hold_mean_s": round(float(sum(r[2] for r in rows)) / n, 2),
+        "enrichment_waiters_held_max": max((r[3] for r in rows), default=0),
+        "enrichment_waiters_held_samples": sum(1 for r in rows if r[3]),
+        "shared_waiters_max": max((r[4] for r in rows), default=0),
+        "shared_waiters_samples": sum(1 for r in rows if r[4]),
     }
 
 

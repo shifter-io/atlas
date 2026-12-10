@@ -9,10 +9,10 @@ the stage, and the answered marks' server times give the waits. Locks, their ord
 timeout stay as they were. Inside a step the same marks time its statements (INGEST-LOCK-LOG-3):
 a mark of the step before each of STATEMENTS, and one of its name after it.
 
-IMPORT-LOCK-SCOPE-1: the shared step, the import's first transaction, adds the batch's addresses
-(SHARED) before the network's lock; its marks read start, ingest_shared, shared (and SHARED),
-network, run, write (and WRITES), counters, commit; a new day's partitions add partition and
-those of a second begin after run.
+IMPORT-LOCK-SCOPE-1 and -2: the shared step, before the network's lock, stages the batch and adds
+its shared rows (SHARED) in transactions of their own; the marks read start, ingest_shared, shared
+(and SHARED), network, run, write (and WRITES), counters, commit; a new day's partitions add
+partition and a second start and ingest_shared after the first.
 """
 
 from __future__ import annotations
@@ -30,10 +30,12 @@ SLOW_SECONDS = 5.0  # an import taking longer logs its timing line
 WAITS = ("ingest_shared", "shared", "network", "run", "partition", "write")
 # The steps' statements timed apart (their marks), in the order an import sends them: the shared
 # step's, then the write step's. The timing line's "other" is the rest of the write step, and
-# "shared" and "write" in WAITS each whole step. A statement over STATEMENT_SLOW is named.
-SHARED = ("ip_addresses",)
-WRITES = ("observations", "enrichment_check", "names", "ip_enrichment", "memberships")
-WRITES += ("product_ips", "counters")
+# "shared" and "write" in WAITS each whole step (shared from the first round trip's reads on). A
+# statement over STATEMENT_SLOW is named. The shared step stages the batch, then adds its
+# addresses, releases and names in one transaction, its check and per-IP enrichment in a second.
+SHARED = ("staging", "ip_addresses", "releases", "names", "enrichment_check", "ip_enrichment")
+# memberships: the pool and scope memberships (schema 24), under the network lock.
+WRITES = ("observations", "memberships", "product_ips", "counters")
 STATEMENTS = SHARED + WRITES
 STEPS = ("shared", "write")
 STATEMENT_SLOW = 2.0
