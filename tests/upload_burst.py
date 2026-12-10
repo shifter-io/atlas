@@ -14,7 +14,8 @@ IMPORT-LOCK-SCOPE-1: --shared-ips N draws every run's exits from one pool of N a
 every network shares, so imports of different networks add the same IPs at once; the line then
 also gives the sessions waiting on another transaction's rows (Lock/transactionid, most and mean)
 and the orchestrator's slow-import lines (storage_locks): how many, and their longest network
-lock hold and shared step.
+lock hold and shared step. --stages serves through tests/burst_stages_server.py, which logs every
+import's timing; the line then gives each timing's p50 and p99 over the burst's imports.
 
 Run it on a disposable server, never on a workstation: tests/upload_burst.sh makes a throwaway
 PostgreSQL; this script then makes a scratch database and starts `atlas orchestrator` over
@@ -247,6 +248,16 @@ def slow_imports(lines: list[str]) -> dict:
     }
 
 
+def stages(lines: list[str]) -> dict:
+    """Each timing of burst_stages_server's STAGES lines: (p50, p99) in ms, and the count."""
+    found = [json.loads(line.split("STAGES ", 1)[1]) for line in lines if "STAGES {" in line]
+    names = sorted({name for line in found for name in line})
+    timed = {name: [line[name] * 1000 for line in found if name in line] for name in names}
+    return {"imports": len(found)} | {
+        name: (percentile(values, 0.5), percentile(values, 0.99)) for name, values in timed.items()
+    }
+
+
 def summary(tally: Tally, waiting: list[int], kernel: dict, took: float) -> dict:
     times = [seconds for _, seconds, _ in tally.answers]
     first = [seconds for _, seconds, is_first in tally.answers if is_first]
@@ -326,6 +337,8 @@ def start_server(args, work: Path, database: Path) -> tuple[subprocess.Popen, st
     argv = [sys.executable, "-c", "from atlas.cli import main; raise SystemExit(main())"]
     if args.probe:  # LOOP-IO-1: the loop's pauses, thread hops and pool tasks
         argv = [sys.executable, str(ROOT / "tests" / "loop_probe_server.py")]
+    if args.stages:  # IMPORT-LOCK-SCOPE-1: every import's timing
+        argv = [sys.executable, str(ROOT / "tests" / "burst_stages_server.py")]
     argv += ["orchestrator", "--host", "127.0.0.1", "--port", str(args.port)]
     argv += ["--database-file", str(database), "--tls-cert", str(cert), "--tls-key", str(key)]
     log = (work / "orchestrator.log").open("w")
@@ -382,6 +395,8 @@ async def main_async(args) -> None:
         started = [line for line in lines if any(mark in line for mark in marks)]
         print("\n".join(started + lines[-5:]), file=sys.stderr)
         print(json.dumps(slow_imports(lines)), flush=True)
+        if args.stages:
+            print(json.dumps(stages(lines), indent=1), flush=True)
     if args.probe:
         print(json.dumps(probed(lines, result), indent=1), flush=True)
 
@@ -414,6 +429,7 @@ def main() -> None:
     parser.add_argument("--per-network", type=int, help="results.ingest_per_network to set")
     parser.add_argument("--probe", action="store_true", help="serve through loop_probe_server")
     parser.add_argument("--shared-ips", type=int, default=0, help="one pool of exits, this size")
+    parser.add_argument("--stages", action="store_true", help="log every import's timing")
     asyncio.run(main_async(parser.parse_args()))
 
 
