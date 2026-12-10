@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from ingest_cases import RELEASE, dump
 from test_import_lock_scope import (
+    HERE,
     MINE,
     STAGED,
     Paused,
@@ -88,7 +89,9 @@ def test_the_dictionary_rows_are_committed_before_the_checks(database, tmp_path)
                 other.execute(
                     "INSERT INTO ip_addresses(ip) VALUES (%s) ON CONFLICT DO NOTHING", (added,)
                 )
-            held = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=%s"
+            # This database's network locks only: other xdist workers' imports share the cluster.
+            held = f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND {HERE} AND "
+            held += "classid=%s"
             assert one(database, held, storage.NETWORK_LOCK) == 0
         finally:
             blocker.close()
