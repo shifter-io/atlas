@@ -7,10 +7,12 @@ transaction of its own and re-checks its rule, so a stopped run is restarted by 
    per network in key order, under the ingest lock shared then the network's lock (the imports'
    order, NETWORK_WAIT; a network whose lock stays held waits for the next gap);
 2. ip_enrichment E1: the releases older than the oldest one a stored run uses;
-3. for the addresses whose product_ips rows went (monthly: every address), E2 (ip_enrichment of
-   ids without product_ips), then ip_addresses without either. 2 and 3 take the ingest lock
-   exclusively, only tried: an import holds it shared for its whole session (IMPORT-LOCK-SCOPE-1),
-   so no address it found goes before its writes join it.
+3. for the addresses whose product_ips rows went, E2 (ip_enrichment of ids without product_ips),
+   then ip_addresses without either. Each step-1 batch also lowers the setting OWED (an address
+   walk is owed from that id) in its transaction; a later run (or the 1st of a month, from 0)
+   walks every address from it, keeping its place there, and it goes once nothing is left.
+   2 and 3 take the ingest lock exclusively, only tried: an import holds it shared for its whole
+   session (IMPORT-LOCK-SCOPE-1), so no address it found goes before its writes join it.
 The invariant behind the dropped ip_observations key (every observed IP keeps its product_ips
 row): before its first delete a run checks the observations older than RAW_DAYS (a held or a
 restored day; newer ones were imported with their row), and before each step the cutoff must not
@@ -71,7 +73,18 @@ PRODUCTS = (
     "d AS (DELETE FROM product_ips m USING k WHERE (m.product_id,m.ip_id)=(k.product_id,k.ip_id) "
     "AND m.last_seen<%(cutoff)s RETURNING m.ip_id),c AS (INSERT INTO ipr_candidates "
     "SELECT DISTINCT ip_id FROM d ON CONFLICT DO NOTHING) "
-    "SELECT (SELECT count(*) FROM k),(SELECT count(*) FROM d)"
+    "SELECT (SELECT count(*) FROM k),(SELECT count(*) FROM d),(SELECT min(ip_id) FROM d)"
+)
+OWED = "ip_retention.address_after"
+OWE = (  # an address walk is owed from id (the lowest wins)
+    f"INSERT INTO settings AS s(key,value) VALUES ('{OWED}',to_jsonb(%(id)s::bigint)) ON CONFLICT"
+    "(key) DO UPDATE SET value=to_jsonb(least((s.value#>>'{}')::bigint,%(id)s::bigint)),"
+    "updated_at=now()"
+)
+OWED_FROM = f"SELECT (value#>>'{{}}')::bigint FROM settings WHERE key='{OWED}'"
+WALKED = (  # unless a step-1 batch owed a lower id meanwhile
+    "UPDATE settings SET value=to_jsonb(%(last)s::bigint),updated_at=now() "
+    f"WHERE key='{OWED}' AND value=to_jsonb(%(after)s::bigint)"
 )
 USED = "(SELECT min(release_id) FROM run_enrichments)"
 OLD_RELEASES = (  # those still holding rows (ip_enrichment_location starts with release_id)
@@ -203,7 +216,7 @@ class Sweep:
     scanned: dict[str, Any] | None = None
     checked: bool = False
     end: datetime | None = None
-    after: int = 0  # the last address id an all-addresses pass reached
+    after: int | None = None  # the address walk's place, while one is owed
     busy: int = 0
     beside_build: int = 0
     skipped: set[str] = field(default_factory=set)
@@ -234,6 +247,10 @@ class Sweep:
         found, held = cutoff(self.conn, self.pace.clock())
         if self.found is None:
             self.found, self.held = found, held
+            if self.all_addresses:
+                self.conn.execute(OWE, {"id": 0})
+            owed = self.conn.execute(OWED_FROM).fetchone()
+            self.after = owed[0] if owed else None
         elif found < self.found:
             raise InvariantBroken(f"the cutoff moved back to {found} from {self.found}")
 
@@ -296,7 +313,9 @@ class Sweep:
                 lock = f"SELECT pg_advisory_xact_lock({NETWORK_LOCK},hashtext(%s))"
                 self.conn.execute(lock, (network,))
                 params = {"p": network, "n": PRODUCT_BATCH, "cutoff": self.found}
-                keys, deleted = self.conn.execute(PRODUCTS, params).fetchone()
+                keys, deleted, low = self.conn.execute(PRODUCTS, params).fetchone()
+                if low is not None:
+                    self.conn.execute(OWE, {"id": low - 1})
         except psycopg.errors.LockNotAvailable:
             return None
         finally:
@@ -340,22 +359,34 @@ class Sweep:
                 self.deleted["ip_enrichment_e1"] += counts[0]
         return None
 
-    def _chunk(self) -> list[int]:
-        if not self.all_addresses:
-            return [i for (i,) in self.conn.execute(NEXT_CANDIDATES, (ADDRESS_CHUNK,)).fetchall()]
-        found = self.conn.execute(NEXT_ADDRESSES, (self.after, ADDRESS_CHUNK)).fetchall()
-        return [i for (i,) in found]
+    def _ids(self, query: str, *params) -> list[int]:
+        return [i for (i,) in self.conn.execute(query, params).fetchall()]
 
-    def _addresses(self) -> str | None:
-        while ids := self._chunk():
-            work = [(E2, {"ids": ids}), (ADDRESSES, {"ids": ids}), (PROCESSED, {"ids": ids})]
-            reason, counts = self._exclusive(work)
-            if reason:
-                return reason
-            self.after = ids[-1] if self.all_addresses else self.after
+    def _clean(self, ids: list[int], *more) -> str | None:
+        work = [(E2, {"ids": ids}), (ADDRESSES, {"ids": ids}), (PROCESSED, {"ids": ids}), *more]
+        reason, counts = self._exclusive(work)
+        if not reason:
             self.deleted["ip_enrichment_e2"] += counts[0]
             self.deleted["ip_addresses"] += counts[1]
-        self.all_addresses = False  # the full pass is done: back to the candidates
+        return reason
+
+    def _addresses(self) -> str | None:
+        """The candidates, then the owed walk; OWED goes once no step-1 work is left."""
+        while ids := self._ids(NEXT_CANDIDATES, ADDRESS_CHUNK):
+            if reason := self._clean(ids):
+                return reason
+        while self.after is not None and (
+            ids := self._ids(NEXT_ADDRESSES, self.after, ADDRESS_CHUNK)
+        ):
+            if reason := self._clean(ids, (WALKED, {"last": ids[-1], "after": self.after})):
+                return reason
+            self.after = ids[-1]
+        self.after = None
+        if (
+            not self.skipped
+            and not self.conn.execute("SELECT EXISTS (SELECT FROM ipr_keys)").fetchone()[0]
+        ):
+            self.conn.execute(f"DELETE FROM settings WHERE key='{OWED}'")
         return None
 
     def oldest_left(self) -> datetime | None:
@@ -365,36 +396,3 @@ class Sweep:
         left = self.conn.execute("SELECT min(last_seen) FROM ipr_keys").fetchone()[0]
         found = [m for m in (left, self.scanned["held_oldest"]) if m is not None]
         return min(found) if found else None
-
-    def summary(self) -> dict[str, Any]:
-        """The run's summary (logged once by the caller)."""
-        scanned = self.scanned or {}
-        return {
-            "cutoff": iso(self.found),
-            "held_by_archive": self.held,
-            "stopped": self.stopped,
-            "deleted": self.deleted,
-            "oldest_last_seen": iso(scanned.get("oldest")),
-            "oldest_left": iso(self.oldest_left()),
-            "older_than_31d": scanned.get("older_than_31d"),
-            "held_rows": scanned.get("held"),
-            "work_seconds": round(self.pace.spent.total_seconds(), 1),
-            "batches": self.pace.batches,
-            "longest_batch_seconds": round(self.pace.longest, 2),
-            "beside_build": self.beside_build,
-            "networks_skipped": sorted(self.skipped),
-            "ingest_busy": self.busy,
-        }
-
-    def stall(self, budget_runs: int = 0) -> None:
-        """Raise Stalled when old rows are left (STALL unless the run stopped at its budget,
-        STALL_ANYWAY), or after BUDGET_RUNS runs in a row stopped at the budget. Never after the
-        operator switched the job off."""
-        if self.stopped == "disabled":
-            return
-        oldest, now = self.oldest_left(), self.pace.clock()
-        late = oldest is not None and oldest < now - STALL and self.stopped != "budget"
-        if late or (oldest is not None and oldest < now - STALL_ANYWAY):
-            raise Stalled(f"product_ips rows last seen {oldest} are left ({self.stopped})")
-        if budget_runs >= BUDGET_RUNS:
-            raise Stalled(f"{budget_runs} runs in a row stopped at their budget")

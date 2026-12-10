@@ -56,6 +56,7 @@ FIRST_SEEN = (
     "JOIN ip_addresses a USING(ip_id) WHERE p.provider=%s AND a.ip=%s::inet"
 )
 ENABLED = "INSERT INTO settings(key,value) VALUES ('ip_retention.enabled','true')"
+OWED = f"SELECT count(*) FROM settings WHERE key='{ip_retention.OWED}'"
 
 
 class Clock:
@@ -175,7 +176,9 @@ def test_the_dry_run_counts_what_the_sweep_deletes_and_deletes_nothing(database,
     assert one(database, ADDRESS, ip(20)) and one(database, UNADDRESSED) == 0
     with connect(database) as conn:  # 20 stays: net-b saw it on RECENT
         assert conn.execute(ADDRESS, (ip(3),)).fetchone() is None
-    assert dry(database)["would_delete"] == dict.fromkeys(SWEPT, 0)
+    again = dry(database)
+    assert again["would_delete"] == dict.fromkeys(SWEPT, 0)
+    assert again["address_walk_owed_from"] is None and one(database, OWED) == 0
     assert sweep.gap() == "done" and sweep.deleted == SWEPT  # a rerun finds nothing more
     assert counts(database) == after
 
@@ -215,6 +218,43 @@ def test_an_observation_without_its_row_stops_the_run_before_any_delete(
     assert counts(database) == before
 
 
+def test_address_work_owed_by_a_stopped_run_is_done_by_the_next_and_a_monthly_walk_resumes(
+    database, tmp_path
+):
+    """A run whose address step never gets the ingest lock (an import in flight) ends after its
+    product_ips deletes, and its TEMP candidates go with its session; the setting OWED it wrote
+    in those batches makes the next run, on a new connection, walk the addresses: the swept
+    IPs' E2 rows and addresses go, then OWED does. The 1st of a month owes a walk from 0, kept
+    across runs the same way: an address no row refers to (a failed import's) goes then."""
+    world(database, tmp_path)
+    holder = connect(database)
+    holder.autocommit = True
+    holder.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
+    first = sweep_of(database, Clock(NOW.replace(minute=54, second=50)))
+    assert first.gap() == "gap_end" and first.deleted["product_ips"] == 11
+    first.conn.close()  # the run ends there: a budget stop, a restart, an --apply's one gap
+    assert dry(database)["address_walk_owed_from"] == 0  # below the lowest swept id
+    holder.close()
+    second = sweep_of(database, Clock(NOW + timedelta(hours=1)))
+    assert second.gap() == "done" and second.deleted == SWEPT | {"product_ips": 0}
+    assert one(database, OWED) == 0 and one(database, UNADDRESSED) == 0
+    with connect(database) as conn:
+        conn.execute("INSERT INTO ip_addresses(ip) VALUES ('10.0.0.200')")
+    holder = connect(database)
+    holder.autocommit = True
+    holder.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
+    monthly = sweep_of(
+        database, Clock(NOW.replace(hour=4, minute=54, second=50)), all_addresses=True
+    )
+    assert monthly.gap() == "gap_end" and monthly.busy > 0
+    monthly.conn.close()
+    holder.close()
+    assert one(database, OWED) == 1
+    third = sweep_of(database, Clock(NOW + timedelta(hours=3)))
+    assert third.gap() == "done" and third.deleted["ip_addresses"] == 1
+    assert one(database, OWED) == 0 and one(database, ADDRESS, ip(20))
+
+
 def test_a_cutoff_moving_back_mid_run_stops_it(database, tmp_path):
     world(database, tmp_path)
     clock = Clock(NOW)
@@ -237,7 +277,7 @@ def test_the_gap_the_budget_and_the_setting_stop_the_run_and_the_next_gap_goes_o
     assert budget.gap() == "budget" and budget.pace.batches == 1  # the slice check only
     off = sweep_of(database, Clock(NOW), job=True)  # ip_retention.enabled is not set
     assert off.gap() == "disabled"
-    off.stall()  # never after the operator switched it off
+    ip_retention_run.stall(off)  # never after the operator switched it off
     assert counts(database) == before
     clock = Clock(NOW.replace(minute=54, second=50), tick=1)
     sweep = sweep_of(database, clock)
