@@ -60,20 +60,23 @@ def _strip(value: Any, pat: tuple[str, ...]) -> None:
     head, rest = pat[0], pat[1:]
     if head == "**":
         _strip(value, rest)
-        kids = (
-            value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
-        )
-        for child in list(kids):
-            _strip(child, pat)
-    elif head == "[]" and isinstance(value, list):
-        for item in value:
-            _strip(item, rest)
-    elif isinstance(value, dict):
-        for key in list(value) if head == "*" else [head] if head in value else []:
-            if rest:
-                _strip(value[key], rest)
-            else:
-                del value[key]
+    kids = (
+        value
+        if isinstance(value, list)
+        else list(value.values())
+        if isinstance(value, dict)
+        else []
+    )
+    if head in ("**", "[]"):
+        for child in list(kids) if head == "**" or isinstance(value, list) else []:
+            _strip(child, pat if head == "**" else rest)
+        return
+    keys = (list(value) if head == "*" else [head]) if isinstance(value, dict) else []
+    for key in (k for k in keys if k in value):
+        if rest:
+            _strip(value[key], rest)
+        else:
+            del value[key]
 
 
 def strip_volatile(body: Any, route: str, volatile: list[Volatile]) -> Any:
