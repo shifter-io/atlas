@@ -462,6 +462,8 @@ schema_stop() {
 schema_gate() {
 	local want have reader
 	if [ ! -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]; then
+		# A release must prove the schema equal: without a venv to read it with, it stops.
+		[ -z "$RELEASE" ] || die "--release $RELEASE: no installed venv to read the database's schema with; nothing was changed"
 		say "NOTICE: no installed venv to read the database's schema version with; not compared"
 		return 0
 	fi
@@ -589,7 +591,7 @@ release_compare() {
 		plan "compare the database's schema and calculated layer (version, checksum), read-only with $UV_PROJECT_ENVIRONMENT, with $COMMIT's, read from git; never db-migrate"
 		return 0
 	fi
-	[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || die "--release: no installed venv to read the database's schema with; nothing was changed"
+	[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || die "--release $RELEASE: no installed venv to read the database's schema with; nothing was changed"
 	want=${RELEASE#v}
 	reader=$(checker db-schema.py) || exit 1
 	have=$(db_version "$reader") || exit 1

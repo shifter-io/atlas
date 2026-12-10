@@ -243,12 +243,19 @@ def test_an_unreadable_calculated_layer_stops(tmp_path):
     assert "nothing was changed" in out.stderr
 
 
-def test_no_live_venv_stops(tmp_path):
+@pytest.mark.parametrize("mode", [(), ("--migrate-only",)])
+def test_no_live_venv_stops(tmp_path, mode):
+    """A release must prove the schema equal: with no venv to read it with, the full run and
+    --migrate-only stop, nothing changed (without the flag a full run only notes it)."""
     commits = server(tmp_path)
     (tmp_path / "home" / "atlas" / "staging" / "venv" / "bin" / "python").unlink()
-    out = run(tmp_path, commits["R"], "--migrate-only", "--release", "v7")
+    before = snapshot(tmp_path)
+    out = run(tmp_path, commits["R"], *mode, "--release", "v7")
     assert out.returncode == 1
-    assert "--release: no installed venv to read the database's schema with" in out.stderr
+    stop = "--release v7: no installed venv to read the database's schema with; nothing was"
+    assert stop in out.stderr
+    assert "NOTICE" not in out.stdout
+    assert untouched(tmp_path, before)
 
 
 def test_the_dry_run_plans_the_comparison(tmp_path):
