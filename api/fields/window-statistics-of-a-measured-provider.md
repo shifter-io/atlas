@@ -20,6 +20,16 @@ ISO code; UNREAD-TEXT-1, #977), so the charts shade real outages.
 For a v1 snapshot `incidentCount` and `downtimeMinutes` are null and `bands` is
 empty.
 
+**Churn: new means not seen in the previous 31 days** (IP-RETENTION). `churnRate`
+(`windowStats.churnRate` of each window, and `pool.churnRate`) is the window's new IPs ÷ its
+unique IPs. An IP is new when its first sighting by the network falls in the window, and the
+database keeps a network's IPs (`product_ips`) only 31 days after their last sighting. So an IP
+that the network has not seen in the previous 31 days counts as new, also one it saw before
+that: "new" is "not seen in the previous 31 days", no longer "never seen". The value changes
+only for IPs that come back after more than 31 days, from the first daily retention sweep on;
+no other field changes. The calculator's per-IP state (unique IPs, recurring share) already
+keeps 31 days.
+
 **Capped incident lists** (CAP-INCIDENTS-1). The snapshot lists only the newest 50
 outages overlapping the 30d window (`profile.incidents[]`), so in a window that reaches
 back past the oldest listed one, older outages are missing from the list.

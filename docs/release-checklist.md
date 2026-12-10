@@ -71,6 +71,21 @@ down step (`scripts/db/down-v<new>-to-v<old>.sql`, its dry run and then `-v appl
 `server-setup.sh <env> --ref <old commit>`, start. A full run to the old commit before the down
 step stops, naming it.
 
+Schema v25 (IP-RETENTION-2) ships alone, after #1588 is deployed and never in the same deploy as
+another migration, and on staging first with every endpoint compared before and after
+(RETENTION-REHEARSAL-1). Its migration drops `pool_ips` and `scope_ips` (16.8 GB back at the
+commit) and the `ip_observations → ip_addresses` key, reading no row; its short exclusive locks
+are why the orchestrator is stopped. A `--migrate-only` try that waits past 3 s for a lock changes
+nothing, and the next try comes 30 s later. An anti-wraparound autovacuum on `product_ips`,
+`ip_enrichment` or `ip_addresses` does not yield its lock: if every try times out, run again once
+it has finished (`pg_stat_progress_vacuum`). Its rollback is `scripts/db/down-v25-to-v24.sql`. It
+gives the recreated tables to the roles that use `ip_observations` (SELECT and INSERT to the
+upload login, SELECT to readers) and prints each grant: check that the upload login is among them.
+After it, the v24 import adds every IP to the recreated, empty pool and scope memberships again,
+so `db-status` shows the frozen `unique_ips` counts of pools and scopes jumping (they count each
+IP a second time). That is expected after the rollback, not data damage, and it is not
+corrected.
+
 ## Before asking for a production deploy
 
 1. Deploy the release to staging (a release with a migration: the whole sequence of "A release
@@ -111,9 +126,11 @@ step stops, naming it.
    fix forward on production first.
    A release whose `atlas db-migrate` raised the schema version can only be rolled back after
    its down step (a migration is forward-only; an older release refuses the newer schema). Schema
-   v24 has one, `scripts/db/down-v24-to-v23.sql`: stop the orchestrator, check that no calculate
-   scope is running, run its dry run and then `-v apply=1`, install the v23 release, start
-   (docs/campaign.html, "Rolling back over a schema migration").
+   v25 has one, `scripts/db/down-v25-to-v24.sql`, and v24 has `scripts/db/down-v24-to-v23.sql`:
+   stop the orchestrator, check that no calculate scope is running, run its dry run and then
+   `-v apply=1`, install the older release, start (docs/campaign.html, "Rolling back over a
+   schema migration"). After the v25 one the frozen pool and scope `unique_ips` counts jump,
+   as the section above says.
 4. Post the check's summary line and table with the deploy report.
 5. Read the deploy's output for `NOTICE: ... differs from this release's unit` (UNIT-DRIFT-1). A
    deploy never installs the orchestrator's unit: the notice lists the lines where the installed

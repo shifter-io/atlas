@@ -79,8 +79,7 @@ async def test_a_pulse_upload_is_counted_with_the_manager_s_release(
     assert stored(database) == ([(0, [release])], [(3, 1)])
     ((counts,),) = query(database, "SELECT country_counts FROM run_enrichments")
     assert counts == {"DE": {"requests": 3, "unique_ips": 1}}  # labelled by the manager's file
-    memberships = "SELECT (SELECT count(*) FROM pool_ips),(SELECT count(*) FROM scope_ips)"
-    assert query(database, memberships) == [(0, 0)]
+    assert query(database, "SELECT count(*) FROM ip_observations") == [(0,)]  # counters only
 
 
 async def test_without_a_manager_file_the_droplet_s_enrichment_is_imported(

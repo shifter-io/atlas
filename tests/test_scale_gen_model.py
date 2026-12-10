@@ -145,17 +145,3 @@ def test_the_plan_counts_rows_per_table():
     )
     assert plan["ip_observations"] == sum(m.test(lane, d).rows for lane in m.lanes for d in (1, 2))
     assert plan["place_names"] == 1 + sum(p.cities for p in m.places)
-    assert plan["pool_ips"] >= plan["ip_addresses"]
-
-
-def test_borrowed_ips_are_counted_once_across_days():
-    class Fake:
-        def __init__(self, spans):
-            self.spans = spans
-
-        def test(self, lane, day):
-            first, after = self.spans[day - 1]
-            return synthetic.Test(lane, day, 0, 0, 1, after - first, first, 2, None, 1)
-
-    assert synthetic._borrowed_union(Fake([(0, 5), (3, 8), (10, 12)]), None, [1, 2, 3]) == 10
-    assert synthetic._borrowed_union(Fake([(0, 5), (1, 3), (5, 5)]), None, [1, 2, 3]) == 5

@@ -26,8 +26,6 @@ pytest_plugins = ["test_storage"]
 TABLES = {
     "ip_observations": "SELECT * FROM ip_observations ORDER BY 1,2,3",
     "product_ips": "SELECT * FROM product_ips ORDER BY 1,2",
-    "pool_ips": "SELECT * FROM pool_ips ORDER BY 1,2",
-    "scope_ips": "SELECT * FROM scope_ips ORDER BY 1,2",
     "overlap": "SELECT provider_a,provider_b,shared_ips FROM provider_overlap ORDER BY 1,2",
     "ip_enrichment": "SELECT * FROM ip_enrichment ORDER BY 1,2",
     "run_enrichments": "SELECT * FROM run_enrichments ORDER BY 1,2",

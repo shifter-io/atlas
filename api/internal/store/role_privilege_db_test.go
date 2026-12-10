@@ -105,8 +105,8 @@ func TestAPIRoleRunsEveryStatement(t *testing.T) {
 
 // refusedTables are the framework tables the audit named that the API must
 // not read: observed addresses, worker hosts, settings and run summaries.
-var refusedTables = []string{"ip_addresses", "ip_observations", "ip_enrichment", "product_ips", "pool_ips",
-	"scope_ips", "calculated_bucket_ips", "calculated_ip_last_seen", "nodes", "settings", "test_runs", "job_runs", "batch_runs"}
+var refusedTables = []string{"ip_addresses", "ip_observations", "ip_enrichment", "product_ips",
+	"calculated_bucket_ips", "calculated_ip_last_seen", "nodes", "settings", "test_runs", "job_runs", "batch_runs"}
 
 // TestAPIRoleIsRefused: with read-only switched off, the role reads no table
 // or view off the list, no catalog secret and no server file, runs no

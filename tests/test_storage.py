@@ -37,7 +37,8 @@ async def test_import_history_cache_enrichment_and_replay(database, tmp_path):
     assert saved["counts"]["ip_addresses"] == saved["counts"]["ip_enrichment"] == 1
     metrics = saved["cached_scopes"][0]["metrics"]
     assert metrics["runs"] == 2 and metrics["completed"] == metrics["successes"] == 5
-    assert metrics["unique_ips"] == 1 and metrics["latency_ms"]["p99"] == 11
+    # unique_ips is frozen (schema v25, IP-RETENTION-2): a new scope's stays 0.
+    assert metrics["unique_ips"] == 0 and metrics["latency_ms"]["p99"] == 11
     assert metrics["latency_mean_ms"] == 11
     with connect(database) as conn:
         assert conn.execute("SELECT country_counts FROM run_enrichments").fetchone()[0] == {
@@ -99,7 +100,7 @@ async def test_https_saves_ip_rows(database, tmp_path):
     saved = status(database)
     assert saved["counts"]["ip_addresses"] > 0
     assert saved["counts"]["ip_observations"] > 0
-    assert saved["cached_scopes"][0]["metrics"]["unique_ips"] > 0
+    assert saved["cached_scopes"][0]["metrics"]["unique_ips"] == 0  # frozen (v25)
 
 
 async def test_unreconciled_ip_counts_roll_back(database, tmp_path):
@@ -235,7 +236,7 @@ async def test_complete_summary_reconstructed_and_numeric_keys(database, tmp_pat
         read_summary(str(uuid.uuid4()), database)
 
 
-async def test_pool_membership_shared_but_scopes_and_geography_distinct(database, tmp_path):
+async def test_pools_shared_but_scopes_and_geography_distinct(database, tmp_path):
     for concurrency, timeout, country in [
         (2, 10, "us"),
         (4, 20, "us"),
@@ -249,12 +250,17 @@ async def test_pool_membership_shared_but_scopes_and_geography_distinct(database
     saved = status(database)
     assert len(saved["cached_scopes"]) == 3
     assert sorted(s["metrics"]["runs"] for s in saved["cached_scopes"]) == [1, 1, 2]
-    assert all(s["metrics"]["unique_ips"] == 1 for s in saved["cached_scopes"])
     assert len(saved["cached_pools"]) == 2
-    assert all(s["unique_ips"] == 1 for s in saved["cached_pools"])
+    # The lifetime counters are frozen (schema v25, IP-RETENTION-2), with no membership tables.
+    assert all(s["metrics"]["unique_ips"] == 0 for s in saved["cached_scopes"])
+    assert all(s["unique_ips"] == 0 for s in saved["cached_pools"])
     with connect(database) as conn:
-        assert conn.execute("SELECT count(*) FROM pool_ips").fetchone()[0] == 2
-        assert conn.execute("SELECT count(*) FROM scope_ips").fetchone()[0] == 3
+        assert conn.execute(
+            "SELECT to_regclass('pool_ips'),to_regclass('scope_ips')"
+        ).fetchone() == (
+            None,
+            None,
+        )
 
 
 async def test_dimension_nulls_and_distinct_tuples(database, tmp_path):
@@ -323,7 +329,7 @@ async def test_dimensions_keep_same_city_and_asn_with_different_details(database
             ).fetchone()[0]
             == 1
         )
-    assert status(database)["cached_scopes"][0]["metrics"]["unique_ips"] == 2
+    assert status(database)["cached_scopes"][0]["metrics"]["unique_ips"] == 0  # frozen (v25)
 
 
 async def test_multiple_buckets_reconstruct_and_count_one_product_run(database, tmp_path):
@@ -368,4 +374,4 @@ async def test_multiple_buckets_reconstruct_and_count_one_product_run(database, 
         extras = conn.execute("SELECT extra FROM run_buckets ORDER BY bucket_start").fetchall()
         assert extras == [(None,), ({"bucket_start": later["bucket_start"]},)]
         assert conn.execute("SELECT count(*) FROM ip_observations").fetchone()[0] == 2
-    assert status(database)["cached_scopes"][0]["metrics"]["unique_ips"] == 1
+    assert status(database)["cached_scopes"][0]["metrics"]["unique_ips"] == 0  # frozen (v25)

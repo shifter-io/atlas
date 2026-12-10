@@ -22,7 +22,6 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
-from model_tables import _borrowed_union as _borrowed_union
 from model_tables import plan as plan
 
 from atlas.estimates import compute

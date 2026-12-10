@@ -92,7 +92,7 @@ FACTS = (
 LOOKUPS = ("scope_stats", "pool_stats", "products", "providers", "ip_addresses")
 LOOKUPS += ("dbip_releases", "enrichment_locations", "enrichment_networks", "asn_labels")
 LOOKUPS += ("place_names", "asn_names", "cohorts", "score_reasons")
-CACHES = ("product_ips", "pool_ips", "scope_ips", "provider_overlap", "outages")
+CACHES = ("product_ips", "provider_overlap", "outages")
 # Caches of one lookup only: an IP's enrichment goes with the IP, but references its release,
 # location and network while the IP stays. The calculated_*ip_last_seen tables have no foreign key.
 OWN_CACHES = {
@@ -102,6 +102,9 @@ OWN_CACHES = {
         ("calculated_scope_ip_last_seen", "ip_id"),
     ]
 }
+# References without a foreign key: ip_observations.ip_id has none since schema v25
+# (IP-RETENTION-2), but an address an observation still holds is kept like any referenced row.
+KEYLESS = {"ip_addresses": [("ip_observations", "ip_id")]}
 REFERENCES = (
     "SELECT c.conrelid::regclass::text,a.attname FROM pg_constraint c JOIN pg_attribute a "
     "ON a.attrelid=c.conrelid AND a.attnum=c.conkey[1] WHERE c.contype='f' AND c.conparentid=0 "
@@ -186,7 +189,8 @@ def lookups(conn, base: dict) -> None:
         [key] = [row[0] for row in conn.execute(replay_baseline.PRIMARY, (name,)).fetchall()]
         own = OWN_CACHES.get(name, [])
         refs = conn.execute(REFERENCES, (name,)).fetchall()
-        refs = [ref for ref in sorted({*map(tuple, refs), *own}) if exists(conn, ref[0])]
+        refs = {*map(tuple, refs), *own, *KEYLESS.get(name, [])}
+        refs = [ref for ref in sorted(refs) if exists(conn, ref[0])]
         caches = {*CACHES, *(table for table, _ in own)}
         if name in base["keys"]:
             new = sql.SQL("l.{}::text<>ALL(%s::text[])").format(sql.Identifier(key))

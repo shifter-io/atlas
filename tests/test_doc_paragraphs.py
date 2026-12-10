@@ -32,6 +32,8 @@ finally:
 # HELD-POOL-1 its kept pool, place, list, estimate and overlap sentences. PULSE-REFUSED-SKIP-1
 # added the batch_runs row and its not_measured_hours sentences to the tables and the
 # STANDING-FREEZE-1 paragraph. INGEST-OVERLAP-OFF-1 marked the provider_overlap row frozen.
+# IP-RETENTION-2 rewrote the ip_addresses, product_ips, pool_ips and scope_stats rows (schema v25)
+# and said in the CALC-INC-2 paragraph that a new IP is one not seen in the previous 31 days.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -42,7 +44,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "5e449e273651aae8df05eba85547d63261bfc0dda9e6c036f8c2cce119c088ab"
+PAGE_BEFORE = "27b23385e347ca61d1b3b036813008ea7a10731ebfb7117a22809978195dfd5b"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )

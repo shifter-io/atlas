@@ -302,7 +302,7 @@ def test_a_daily_test_is_ingested_with_the_rows_it_counts(database, tmp_path):
     for table in ("run_buckets", "ip_observations", "run_enrichments", "estimated_hours"):
         found = query(database, f"SELECT count(*) FROM {table} WHERE run_key=%s", (run_key,))
         assert found[0][0] == expected[table], table
-    for table in ("ip_addresses", "ip_enrichment", "product_ips", "pool_ips"):
+    for table in ("ip_addresses", "ip_enrichment", "product_ips"):
         assert query(database, f"SELECT count(*) FROM {table}")[0][0] == expected[table], table
     summary = json.loads((directory / "summary.json").read_text())
     assert summary["unique_ips"] == test.size and summary["test_kind"] == "daily"

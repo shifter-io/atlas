@@ -17,7 +17,7 @@ from atlas.stats import Histogram
 from atlas.storage import connect
 
 TABLES = ("test_runs", "run_buckets", "run_geo_buckets", "ip_observations", "run_enrichments")
-TABLES += ("ip_enrichment", "ip_addresses", "product_ips", "pool_ips", "estimated_hours")
+TABLES += ("ip_enrichment", "ip_addresses", "product_ips", "estimated_hours")
 TABLES += ("batch_runs", "test_events")
 _OWN = "(SELECT count(*) FROM {} x WHERE x.run_key=r.run_key)"
 _IPS = "(SELECT o.ip_id FROM ip_observations o WHERE o.run_key=r.run_key)"
@@ -31,13 +31,11 @@ COUNTS = {
     "WHERE o.run_key=r.run_key)",
     "product_ips": "(SELECT count(*) FROM product_ips m WHERE m.product_id=r.product_id "
     f"AND m.ip_id IN {_IPS})",
-    "pool_ips": "(SELECT count(*) FROM pool_ips m WHERE m.pool_id=r.pool_id "
-    f"AND m.ip_id IN {_IPS})",
     "estimated_hours": _OWN.format("estimated_hours"),
     "batch_runs": _OWN.format("batch_runs"),
 }
 RUNS = (
-    "WITH r AS (SELECT t.run_key,t.batch_id,s.product_id,s.pool_id,p.provider,"
+    "WITH r AS (SELECT t.run_key,t.batch_id,s.product_id,p.provider,"
     "CASE WHEN t.summary->>'test_kind'='daily' THEN 'daily' "
     "WHEN b.kind='browser' THEN 'browser' END AS kind "
     "FROM test_runs t JOIN scope_stats s USING(scope_id) JOIN products p USING(product_id) "

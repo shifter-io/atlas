@@ -176,8 +176,6 @@ class Writer:
         for hour in range(24):
             self.pulses(day, hour, lanes)
         conn.execute(PRODUCT_IPS, (network + 1, start, end))
-        conn.execute(POOL_IPS, (network + 1, start, end))
-        conn.execute(SCOPE_IPS, (network + 1, start, end))
 
     def addresses(self, day: int, lanes):
         for lane in lanes:
@@ -363,7 +361,7 @@ RELEASE = (
     "UPDATE estimated_hours SET released_at=day+make_interval(hours=>hour+1) "
     "WHERE product_id=%s AND released_at IS NULL AND day+make_interval(hours=>hour+1)<=%s"
 )
-# The per-IP caches storage.ingest keeps, from one product's IP rows of the day.
+# The per-IP cache storage.ingest keeps, from one product's IP rows of the day.
 PRODUCT_IPS = (
     "INSERT INTO product_ips SELECT s.product_id,o.ip_id,min(o.first_seen),max(o.last_seen),"
     "sum(o.count),count(DISTINCT o.run_key) FROM ip_observations o JOIN test_runs r "
@@ -374,17 +372,4 @@ PRODUCT_IPS = (
     "last_seen=greatest(product_ips.last_seen,excluded.last_seen),"
     "observation_count=product_ips.observation_count+excluded.observation_count,"
     "run_count=product_ips.run_count+excluded.run_count"
-)
-POOL_IPS = (
-    "WITH added AS (INSERT INTO pool_ips SELECT DISTINCT s.pool_id,o.ip_id "
-    "FROM ip_observations o JOIN test_runs r USING(run_key) JOIN scope_stats s USING(scope_id) "
-    "WHERE s.product_id=%s AND o.bucket_start>=%s AND o.bucket_start<%s "
-    "ON CONFLICT DO NOTHING RETURNING pool_id) "
-    "UPDATE pool_stats p SET unique_ips=p.unique_ips+a.n "
-    "FROM (SELECT pool_id,count(*) AS n FROM added GROUP BY 1) a WHERE p.pool_id=a.pool_id"
-)
-SCOPE_IPS = (
-    "INSERT INTO scope_ips SELECT DISTINCT r.scope_id,o.ip_id FROM ip_observations o "
-    "JOIN test_runs r USING(run_key) JOIN scope_stats s USING(scope_id) "
-    "WHERE s.product_id=%s AND o.bucket_start>=%s AND o.bucket_start<%s ON CONFLICT DO NOTHING"
 )

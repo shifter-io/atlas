@@ -341,7 +341,7 @@ class Daily:
             found = compute.hours(lane.formula, lane.country, self.started_at, self.size, 1)
         except ValueError:  # no factor at the test hour: the test is not estimated
             found = []
-        shared = ("ip_enrichment", "ip_addresses", "product_ips", "pool_ips")
+        shared = ("ip_enrichment", "ip_addresses", "product_ips")
         return dict.fromkeys(shared, self.size) | {
             "test_runs": 1,
             "run_buckets": self.buckets,

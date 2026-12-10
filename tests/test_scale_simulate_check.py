@@ -87,8 +87,7 @@ def test_daily_ratios_and_unique_ips_against_the_reference_and_the_formulas(gene
         "enrichment_per_ip",
         "buckets_per_run",
         "product_ips_per_ip",
-        "pool_ips_per_ip",
-    }  # no scope_ips: neither the model's tables nor the reference count them
+    }
     assert ratios and all(c["pass"] for c in ratios)
     ips = named(found, "unique_ips")
     assert len(ips) == 2 * len(cases.NETWORKS) and all(c["pass"] for c in ips)
@@ -113,17 +112,18 @@ def test_a_days_rows_count_recurrence_and_list_back_fills_apart(generated):
     assert one["ip_addresses"] == sum(t.size for t in tests[1])
     assert two["ip_addresses"] == pytest.approx(sum(t.size * (1 - 0.45) for t in tests[2]), abs=1)
     assert two["ip_observations"] > two["ip_addresses"] and "run_buckets" not in two
-    first = {name: one[name] for name in one if name != "scope_ips"}
+    first = {name: one[name] for name in one if name != "product_ips"}
     second = {name: first[name] + two[name] for name in first}
-    second |= {"scope_ips": 1_000_000, "calculated_series": 500}  # v14's back-fill, a build
+    # product_ips as if a migration added it on day 2 (its back-fill), and a build's rows.
+    second |= {"product_ips": 1_000_000, "calculated_series": 500}
     sizes = {"0": snapshot(dict.fromkeys(first, 0)), "1": snapshot(first), "2": snapshot(second)}
     found = check.size(given, hours, built, sizes)
     rows = named(found, "day_rows")
     assert rows and all(c["pass"] for c in rows), [c for c in rows if not c["pass"]]
-    assert ("2", "scope_ips") not in {(str(c["day"]), c["metric"]) for c in rows}
+    assert ("2", "product_ips") not in {(str(c["day"]), c["metric"]) for c in rows}
     assert found["apart"]["2"] == {
         "calculated_series": {"rows": 500, "why": "not the ingest's"},
-        "scope_ips": {"rows": 1_000_000, "why": "new table: a back-fill"},
+        "product_ips": {"rows": 1_000_000, "why": "new table: a back-fill"},
     }
     every = second | {"ip_addresses": first["ip_addresses"] + one["ip_addresses"]}
     sizes["2"] = snapshot(every)  # day 2's IPs counted as all new: the old expectation

@@ -204,7 +204,7 @@ async def test_ingest_reconciles_replacements_and_other_country(database, tmp_pa
     metrics = status(database)["cached_scopes"][0]["metrics"]
     # The attempted total holds each replacement; the scope is the one without answer classes.
     assert metrics["requested"] == metrics["started"] == metrics["completed"] == 29
-    assert metrics["unique_ips"] == summary.unique_ips
+    assert summary.unique_ips > 0 and metrics["unique_ips"] == 0  # frozen (schema v25)
 
 
 async def test_ingest_counts_replacements_before_any_database_access(tmp_path):
@@ -286,8 +286,8 @@ def test_scope_metrics_add_runs_and_mean_latency():
         "errors": {"timeout": 2},
         "latency_ms": {"p50": 1},
     }
-    _add_run_metrics(metrics, run, 3, 5, histogram)
-    assert metrics["runs"] == 2 and metrics["requested"] == 6 and metrics["unique_ips"] == 9
+    _add_run_metrics(metrics, run, 3, histogram)  # unique_ips frozen since schema v25
+    assert metrics["runs"] == 2 and metrics["requested"] == 6 and metrics["unique_ips"] == 4
     assert metrics["completed"] == 4 and metrics["success_rate"] == 0.75
     assert metrics["errors"] == {"timeout": 3} and metrics["status_codes"] == {"200": 2}
     assert set(metrics["latency_ms"]) == {"p50", "p90", "p95", "p99"}
@@ -296,7 +296,6 @@ def test_scope_metrics_add_runs_and_mean_latency():
     _add_run_metrics(
         empty,
         dict.fromkeys(names, 0) | {"errors": {}, "status_codes": {}, "pool_eligible": False},
-        0,
         0,
         Histogram(),
     )

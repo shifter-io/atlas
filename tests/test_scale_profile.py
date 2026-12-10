@@ -473,7 +473,6 @@ async def test_reference_rows_and_bytes_per_run_in_one_read_only_transaction(
         "ip_enrichment": 1,
         "ip_addresses": 1,
         "product_ips": 1,
-        "pool_ips": 1,
         "estimated_hours": 0,
         "batch_runs": 0,
         "test_events": 0,
