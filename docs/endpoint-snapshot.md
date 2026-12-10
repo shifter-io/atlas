@@ -150,7 +150,8 @@ python3 scripts/api/data_fingerprint.py compare <private dir>/before.fingerprint
 - **Cost.** A table starts only in HH:15–HH:53 (`--any-time` lifts this, for a test database).
   Each table's rows and seconds are printed and kept in the output. Run it again with the same
   `--out` to resume: tables already done are kept while the served build is the same; another
-  build is refused. `--tables a,b` takes only those (a partial file). A build published during
+  build is refused. `--tables a,b` takes only those (a partial file, to measure their cost;
+  `compare` refuses a partial file, exit 2). A build published during
   the run makes it exit 1, its file removed.
 - **`compare`** prints one line per table (`ok`, `DIFF` with the counts, or `ONLY` in one),
   writes the lines to a report (`--report`, else `<B>-compare.json` beside B), and exits 1 on

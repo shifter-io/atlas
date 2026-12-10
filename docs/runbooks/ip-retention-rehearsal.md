@@ -15,8 +15,8 @@ together (API-DATA-FINGERPRINT-1), and rehearses the rollback:
   build tables the served build, its 30-day rank history and its network lists. The API's code
   is the same in S1 … S4 (`api/` has no Go change between `$V24` and v25), so at the same T
   equal readable rows mean equal answers on every deeper page too.
- The owner's condition (10 Dec): "tested properly on STAGING … test
-every single endpoint before and after and compare results". **Nothing of v25 or the sweep
+
+The owner's condition (10 Dec): "tested properly on STAGING … test every single endpoint before and after and compare results". **Nothing of v25 or the sweep
 reaches production before this rehearsal passes.**
 
 - **Who runs it:** the operator, on the server that hosts staging (production's manager). The
@@ -222,10 +222,12 @@ sys.exit(d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1.fingerpri
     || { echo "STOP: $1's fingerprint is not at T"; return 1; }
 }
 
-both() {  # both <A> <B>: both layers compared; each must exit 0
-  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/$1" "$OUT/$2"
+both() {  # both <A> <B>: both layers compared, always both; fails unless each exits 0
+  local http=0 data=0
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/$1" "$OUT/$2" || http=$?
   "$PY" "$SRC/scripts/api/data_fingerprint.py" compare \
-    "$OUT/$1.fingerprint.json" "$OUT/$2.fingerprint.json"
+    "$OUT/$1.fingerprint.json" "$OUT/$2.fingerprint.json" || data=$?
+  [ "$http" = 0 ] && [ "$data" = 0 ] || { echo "STOP: $1/$2 HTTP $http, data $data"; return 1; }
 }
 ```
 
@@ -248,6 +250,10 @@ both() {  # both <A> <B>: both layers compared; each must exit 0
   it runs makes it exit 1 and start again from nothing. Record each table's seconds: the first
   run is the measure of its cost. A table that reaches the 30-minute statement timeout is a
   finding for the architect; never raise the timeout.
+- **Schema `site`** has no volatile path: nothing in the rehearsal writes it. The deploy's
+  catalog step (`atlas db-seed --only targets`) writes only missing or differing rows, so an
+  unchanged catalog leaves `site.revision` and every `updated_at` as they were. A `site`
+  difference is a finding like any other.
 - **The as-of.** `**.asOf` is a volatile field, so no comparison would show a build at the
   wrong time. The snapshot records `/v1/meta`'s `snapshot.asOf`, asked before and after the
   run, in its `snapshot.json` (null when the two differ or a resume mixes builds). `snap` stops

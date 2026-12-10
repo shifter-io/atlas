@@ -332,6 +332,7 @@ def fake(tables, **over):
         "volatile": "y",
         "columns": {t: ["a:int"] for t in tables},
         "tables": {t: {"rows": 1, "hash": h, "seconds": 0.1} for t, h in tables.items()},
+        "partial": False,
     }
     return doc | over
 
@@ -363,6 +364,7 @@ def test_compare_exit_codes(tmp_path, capsys):
         ({"volatile": "z"}, "different volatile"),
         ({"columns": {"public.providers": ["a:numeric"]}}, "public.providers columns differ"),
         ({"format": "other"}, "not a data fingerprint"),
+        ({"partial": True}, "a partial fingerprint"),
     ],
 )
 def test_compare_refuses_fingerprints_that_do_not_compare(tmp_path, capsys, over, error):

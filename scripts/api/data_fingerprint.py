@@ -269,6 +269,8 @@ def comparable(a: dict, b: dict) -> None:
     """Refused when two fingerprints were taken in ways whose hashes do not compare."""
     if a.get("format") != FORMAT or b.get("format") != FORMAT:
         raise Refused("not a data fingerprint file")
+    if a.get("partial", True) or b.get("partial", True):
+        raise Refused("a partial fingerprint (--tables, or a stopped run: resume it first)")
     for key in ("session", "apiTables", "volatile"):
         if a[key] != b[key]:
             raise Refused(f"taken with different {key}: the hashes do not compare")

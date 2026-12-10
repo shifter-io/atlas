@@ -21,7 +21,7 @@ public.calculated_snapshots  payload.networks.[].windows.*.lists.id  # (1) the n
 public.calculated_snapshots  api_head.snapshot_id     # (1) as payload.snapshot_id, in the head the API reads
 public.calculated_snapshots  api_head.generated_at    # (1) as payload.generated_at
 public.calculated_snapshots  api_head.networks.[].windows.*.lists.id  # (1) as payload's list ids
-public.calculated_lists      list_id           # (1) new in every build (netlists.py); its rows carry the list's key instead
-public.calculated_lists      created_build     # (1) the id of the build that wrote the list
-public.calculated_lists      created_at        # (1) the list's wall-clock write time
+public.calculated_lists      list_id           # (1) a network list (the only lists the API reads) is written anew for every build (netlists.py); its rows carry the list's key instead
+public.calculated_lists      created_build     # (1) the id of the build that wrote the network list
+public.calculated_lists      created_at        # (1) the network list's wall-clock write time
 public.calculated_list_rows  list_id           # (1) as calculated_lists.list_id; replaced by the list's (product_id, cohort, window_hours)
