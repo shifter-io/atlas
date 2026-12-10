@@ -343,4 +343,5 @@ def test_normalise_and_diff():
         (".b", sd.ABSENT, None),
     ]
     assert sd.diff({"a": 1}, [1]) == [(".", {"a": 1}, [1])]
+    assert sd.diff({"{x}": [1]}, {"{x}": [2]}) == [(".{x}[0]", 1, 2)]
     assert sd.short("x" * 500).endswith("...") and sd.short(sd.ABSENT) == sd.ABSENT

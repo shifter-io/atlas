@@ -102,11 +102,11 @@ def _number(v: Any) -> bool:
 def diff(a: Any, b: Any, path: str = "") -> list[tuple[str, Any, Any]]:
     """Every (path, before, after) where a and b differ; list items by position."""
     if isinstance(a, dict) and isinstance(b, dict):
-        keys, sub = sorted(set(a) | set(b)), path + ".{}"
+        keys, wrap = sorted(set(a) | set(b)), (".", "")
     elif isinstance(a, list) and isinstance(b, list):
-        keys, sub, a, b = (
+        keys, wrap, a, b = (
             range(max(len(a), len(b))),
-            path + "[{}]",
+            ("[", "]"),
             dict(enumerate(a)),
             dict(enumerate(b)),
         )
@@ -116,10 +116,11 @@ def diff(a: Any, b: Any, path: str = "") -> list[tuple[str, Any, Any]]:
         return [(path or ".", a, b)]
     out = []
     for k in keys:
+        sub = f"{path}{wrap[0]}{k}{wrap[1]}"  # never str.format: a key may hold a brace
         if k in a and k in b:
-            out += diff(a[k], b[k], sub.format(k))
+            out += diff(a[k], b[k], sub)
         else:
-            out.append((sub.format(k), a.get(k, ABSENT), b.get(k, ABSENT)))
+            out.append((sub, a.get(k, ABSENT), b.get(k, ABSENT)))
     return out
 
 

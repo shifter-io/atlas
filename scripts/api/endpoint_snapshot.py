@@ -12,6 +12,7 @@ compare, nothing differs), 1 otherwise, 2 on bad use. docs/endpoint-snapshot.md 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -48,7 +49,7 @@ class Client:
         except urllib.error.HTTPError as e:
             wait = e.headers.get("Retry-After", "") if e.headers else ""
             return e.code, e.read(), url, float(wait) if wait.isdigit() else None
-        except OSError:  # URLError, a timeout, a reset connection
+        except (OSError, http.client.HTTPException):  # URLError, timeout, reset, cut body
             return 0, b"", url, None
 
     def get(self, url: str) -> tuple[int, bytes, str]:

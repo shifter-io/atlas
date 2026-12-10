@@ -48,7 +48,7 @@ def discover(snap: Any, routes: dict[str, dict], kinds: list[str], cap: int | No
         p: body_of(snap.fetch(make_request(routes[p], {}, {}))) for p in INDEX_ROUTES if p in routes
     }
     nets = [
-        (n["slug"], n.get("kinds") or [n.get("kind", "")])
+        (n["slug"], [k for k in n.get("kinds") or [n.get("kind")] if k])
         for n in body.get("/v1/networks", {}).get("networks", [])
     ]
     nets = nets[:cap]

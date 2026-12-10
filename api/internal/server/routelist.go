@@ -126,7 +126,7 @@ func Routes() RouteList {
 var pathVar = regexp.MustCompile(`\{([a-z]+)\}`)
 
 func pathParams(pattern string) []RouteParam {
-	var out []RouteParam
+	out := []RouteParam{} // never null in the JSON: the tool iterates it
 	for _, m := range pathVar.FindAllStringSubmatch(pattern, -1) {
 		out = append(out, RouteParam{Name: m[1]})
 	}
