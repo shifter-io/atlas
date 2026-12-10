@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from ingest_cases import START, daily_test, dump, pulse
+from storage_cases import wait_locks
 from test_ingest_many import mix
 
 from atlas import storage, storage_locks
@@ -229,7 +230,7 @@ def test_a_failed_import_closes_its_session_and_leaves_only_shared_rows(
     assert conn.closed
     if stage is not None:
         assert raised.value.__cause__.ingest_stage == stage
-    assert one(database, INGEST, True) == 0
+    assert wait_locks(database, storage.INGEST_LOCK, 0) == 0  # its backend may still be exiting
     after = counts(database)
     assert {t: after[t] - before[t] for t in after} == {"ip_addresses": shared} | (
         dict.fromkeys(RUN_ROWS, 0)

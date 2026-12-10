@@ -12,13 +12,14 @@ The test modules import its names before pytest loads it, so pytest cannot rewri
 import gzip
 import json
 import os
+import time
 
 import pytest
 from helpers import FakeTransport, drop_databases, scratch_database
 
 from atlas import JsonSink, ProxyConfig, RunConfig, RunOptions, run
 from atlas.providers.credentials import read_credentials
-from atlas.storage import initialize
+from atlas.storage import connect, initialize
 
 
 def admin_credentials():
@@ -70,6 +71,20 @@ def databases(tmp_path):
 @pytest.fixture
 def database(databases, database_template):
     return databases(template=database_template)
+
+
+def wait_locks(database, key, expected, timeout=5.0):
+    """The advisory locks, granted or waiting, in this database on `key` (one number) or, with
+    None, on any key: read every 50 ms for up to `timeout` s until there are `expected`. A closed
+    connection's backend lets its session locks go a moment after the close (TEST-LOCK-POLL-1)."""
+    query = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid "
+    query += "FROM pg_database WHERE datname=current_database())"
+    query += "" if key is None else f" AND classid=0 AND objid={int(key)} AND objsubid=1"
+    end = time.monotonic() + timeout
+    with connect(database) as conn:
+        while (found := conn.execute(query).fetchone()[0]) != expected and time.monotonic() < end:
+            time.sleep(0.05)
+    return found
 
 
 async def measurement(

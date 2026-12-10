@@ -15,6 +15,7 @@ import time
 import psycopg
 import pytest
 from ingest_cases import pulse, run_id
+from storage_cases import wait_locks
 
 from atlas import sizing, storage, storage_batch, storage_parallel
 from atlas.storage import connect
@@ -185,8 +186,8 @@ def test_an_upload_s_import_waits_for_a_lock_at_most_its_lock_wait(database, tmp
         assert isinstance(psycopg.errors.LockNotAvailable("x"), psycopg.OperationalError)
     finally:
         blocker.close()
+    assert wait_locks(database, None, 0) == 0  # the blocker's backend may still be exiting
     with connect(database) as conn:
-        assert conn.execute(ADVISORY).fetchone()[0] == 0
         stored = "SELECT count(*) FROM test_runs WHERE run_id=%s::uuid"
         assert conn.execute(stored, (run_id("pulse", 3),)).fetchone()[0] == 0
     assert storage.ingest(directory, database, lock_wait="1s")["imported"]

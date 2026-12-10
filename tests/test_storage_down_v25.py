@@ -9,8 +9,9 @@ records v24. That leaves a database whose catalog equals a fresh v24 one but for
 on 17, which the v24 build's guards accept, and into which the v24 import adds memberships again
 (the frozen counters jump). Migrating it again gives a fresh v25's catalog with no key left. A
 v24 database, a v25 record with either table or a key, two records, a bad v24_checksum, a held
-table lock (within lock_timeout), a held calculation or ingest lock are refused with nothing
-changed; a v25 record with another checksum is accepted, and v24_checksum chooses the v24 record.
+table lock (within lock_timeout), a held calculation, ingest or planner lock are refused with
+nothing changed; a v25 record with another checksum is accepted, and v24_checksum chooses the v24
+record.
 """
 
 import uuid
@@ -195,6 +196,7 @@ def test_only_a_quiet_v25_database_goes_down(databases, tmp_path, monkeypatch):
         (817452908, "a calculation holds its lock"),  # run_lock.KEY
         (817452902, "a calculation holds its lock"),  # rollups.LOCK
         (817452901, "the ingest lock (advisory 817452901) is held"),
+        (817452907, "the planner lock (advisory 817452907, batches.PLAN_LOCK) is held"),
     ):
         with connect(database) as holder:
             holder.autocommit = True
