@@ -408,7 +408,8 @@ For (b), two cards. **Card 1** must merge before card 2 enables the `ip_addresse
      - the comment and docstring wording in section 5, which is not hashed.
 
 Order: IP-RETENTION-2 after the pending v24 release, in its own deploy, with its down step.
-IP-RETENTION-3 after it, its job off, then a dry run, then on.
+IP-RETENTION-3 after it, its job off, then a dry run, then on. Neither reaches production before
+the staging rehearsal passes: `docs/runbooks/ip-retention-rehearsal.md` (RETENTION-REHEARSAL-1).
 
 **15 Dec, day-31 check:** `product_ips`, `ip_enrichment`, `scope_ips`, `pool_ips` and
 `ip_addresses` will still hold everything since 14 Nov. That is expected, and this card is the
