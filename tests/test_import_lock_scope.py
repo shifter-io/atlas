@@ -1,11 +1,12 @@
 """IMPORT-LOCK-SCOPE-1: an import adds the batch's addresses (ip_addresses) in a transaction of
 its own, committed before it takes its network's lock, and holds the ingest lock shared for its
-session from its first statement to after its COMMIT.
+session from its first statement to after its COMMIT. IMPORT-LOCK-SCOPE-2 adds the batch's
+releases, names and per-IP enrichment there too (test_import_lock_scope_2).
 
 A throwaway PostgreSQL (test_storage's fixtures): two networks' imports sharing IPs never wait on
 each other's uncommitted addresses; the rows stored are those of the order before; a failure
-leaves only addresses and no ingest lock; an exclusive taker of the ingest lock (a purge,
-IP-RETENTION's sweep) never runs between the two transactions.
+leaves only shared rows and no ingest lock; an exclusive taker of the ingest lock (a purge,
+IP-RETENTION's sweep) never runs between the shared step and the import's transaction.
 """
 
 from __future__ import annotations
@@ -14,12 +15,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import psycopg
 import pytest
 from ingest_cases import START, daily_test, dump, pulse
 from storage_cases import wait_locks
 from test_ingest_many import mix
 
-from atlas import storage, storage_locks
+from atlas import storage, storage_batch, storage_ingest, storage_locks
 from atlas.storage import IngestBatchError, connect, ingest, ingest_many, seed
 
 pytest_plugins = ["test_storage"]
@@ -36,14 +38,15 @@ NETWORK_WAITS = (
     f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND {HERE} AND NOT granted "
     f"AND classid={storage.NETWORK_LOCK} AND objsubid=2"
 )
-STAGED = "SELECT count(*) FROM pg_class WHERE relpersistence='t' AND relname LIKE 'incoming%'"
+STAGED = (
+    "SELECT count(*) FROM pg_class WHERE relpersistence='t' AND starts_with(relname,'incoming')"
+)
 RUN_ROWS = ("test_runs", "ip_observations", "product_ips", "run_enrichments", "run_buckets")
-RUN_ROWS += ("ip_enrichment",)
 
 
 def small(directory, index, provider=None, enriched=True):
-    """A daily test of 60 IPs; without its enrichment report (enriched False) it adds no row to
-    the shared lists, whose waits IMPORT-LOCK-SCOPE-1 leaves under the network's lock."""
+    """A daily test of 60 IPs, 18 of them in the next index's too; without its enrichment report
+    (enriched False) it adds no release, name or per-IP enrichment row."""
     found = daily_test(directory, index, ips=60, repeats=20, provider=provider)
     for path in [] if enriched else [*found.glob("enrich*.json"), *found.glob("enriched-*")]:
         path.unlink()
@@ -59,7 +62,7 @@ def until(check, seconds=30.0):
     return False
 
 
-def counts(database, tables=("ip_addresses", *RUN_ROWS)):
+def counts(database, tables=("ip_addresses", "ip_enrichment", *RUN_ROWS)):
     with connect(database) as conn:
         return {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
 
@@ -202,27 +205,48 @@ def fail_in_write(database, monkeypatch):
     return None
 
 
+def fail_by_crash(database, monkeypatch):
+    """The import's backend ends between the shared step's COMMITs and its own (IMPORT-LOCK-
+    SCOPE-2): after its writes, before its COMMIT, the only open transaction in the database."""
+
+    def crashed(runs, scopes):
+        with connect(database) as killer:
+            killer.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid<>"
+                "pg_backend_pid() AND datname=current_database() AND state='idle in transaction'"
+            )
+        return storage_scope_totals(runs, scopes)
+
+    monkeypatch.setattr(storage, "_scope_totals", crashed)
+    return None
+
+
+storage_scope_totals = storage._scope_totals
+
+
 @pytest.mark.parametrize(
     ("failing", "stage", "shared"),
     [
         (fail_in_shared, "shared", 0),
         (fail_at_network, "network:net-a", 60),
         (fail_in_write, None, 60),
+        (fail_by_crash, None, 60),
     ],
 )
 def test_a_failed_import_closes_its_session_and_leaves_only_shared_rows(
     failing, stage, shared, database, tmp_path, monkeypatch
 ):
-    """A failure in the shared step, waiting for the network's lock or after the locked writes:
-    its connection is closed (its ingest lock goes with it, never back to a pool) and only the
-    addresses committed before the lock stay, which nothing reads without a run's row (and
-    IP-RETENTION's sweep removes): no run, observation, membership or enrichment."""
+    """A failure in the shared step, waiting for the network's lock, after the locked writes or by
+    its backend's end before its COMMIT: its connection is closed (its ingest lock and staged
+    tables go with it, never back to a pool) and only the shared rows committed before the lock
+    stay, the addresses and per-IP enrichment, which nothing reads without a run's row (and
+    IP-RETENTION's sweep removes): no run, observation, membership or run enrichment."""
     ingest(pulse(tmp_path / "first", 2), database)  # the day's partitions
     before = counts(database)
     blocker = failing(database, monkeypatch)
     conn = connect(database, "lock_timeout=1s")
     try:
-        with pytest.raises((IngestBatchError, RuntimeError)) as raised:
+        with pytest.raises((IngestBatchError, RuntimeError, psycopg.Error)) as raised:
             ingest_many([small(tmp_path / "a", 0, "net-a")], None, conn=conn)
     finally:
         if blocker is not None:
@@ -231,28 +255,30 @@ def test_a_failed_import_closes_its_session_and_leaves_only_shared_rows(
     if stage is not None:
         assert raised.value.__cause__.ingest_stage == stage
     assert wait_locks(database, storage.INGEST_LOCK, 0) == 0  # its backend may still be exiting
+    assert until(lambda: one(database, STAGED) == 0)  # its staged tables went with it
     after = counts(database)
-    assert {t: after[t] - before[t] for t in after} == {"ip_addresses": shared} | (
-        dict.fromkeys(RUN_ROWS, 0)
-    )
+    shared_rows = {"ip_addresses": shared, "ip_enrichment": shared}
+    assert {t: after[t] - before[t] for t in after} == shared_rows | dict.fromkeys(RUN_ROWS, 0)
 
 
 @pytest.mark.parametrize("owner", [False, True])
 def test_an_import_creating_partitions_ends_holding_no_lock(owner, database, tmp_path, monkeypatch):
     """A new day's partitions (over the import's connection or the owner's login): the import
-    lets its shared lock go for the creation, takes it again and adds the addresses again (a
-    sweep may have come between) and ends holding none, marked in the new order."""
+    lets its shared lock go for the creation, takes it again and only then adds its shared rows
+    (a sweep may have come between), and ends holding none, marked in the new order
+    (IMPORT-LOCK-SCOPE-2: no second read; the one under the locks finds what changed)."""
     stages = recorded(monkeypatch)
     runs = storage._read_all([small(tmp_path / "a", 0)], None, True)
     with connect(database) as conn:
         assert storage._store(runs, conn, database if owner else None)[0]["imported"]
         assert conn.execute(MINE).fetchone()[0] == 0 and conn.execute(STAGED).fetchone()[0] == 0
-    begin = ("start", "ingest_shared", "shared", "ip_addresses", "shared", "network", "run")
+    begin = ("start", "ingest_shared")
     assert stages == [
         *begin,
         "partition",
         *begin,
-        *("write", "observations", "write", "enrichment_check", "names", "ip_enrichment"),
+        *("shared", "staging", "ip_addresses", "releases", "names", "enrichment_check"),
+        *("ip_enrichment", "shared", "network", "run", "write", "observations"),
         *("write", "product_ips", "write", "counters", "commit"),  # no memberships since v25
     ]
 
@@ -269,9 +295,15 @@ def batches(tmp_path):
 
 
 def today_s_order(monkeypatch):
-    """The order before IMPORT-LOCK-SCOPE-1: the addresses added in the import's transaction,
-    under the locks, with the statement it ran then."""
-    real = storage._add_observations
+    """The order before IMPORT-LOCK-SCOPE-1 and -2: the addresses, releases, names and per-IP
+    enrichment added in the import's transaction, under the locks, with the address statement it
+    ran then; the batch staged just before it."""
+    real, enrich = storage._add_observations, storage_ingest.enrich
+
+    def staged(conn, runs, marks):
+        conn.execute("BEGIN")
+        storage_batch.load(conn, storage._rows(runs))
+        conn.execute("COMMIT")
 
     def observations(conn, stored, counters, marks):
         conn.execute(
@@ -280,15 +312,22 @@ def today_s_order(monkeypatch):
         )
         real(conn, stored, counters, marks)
 
-    monkeypatch.setattr(storage, "_share", lambda conn, runs, marks: None)
+    def enriched(conn):
+        marks = storage_locks.Marks()
+        storage_ingest.share_names(conn, marks)
+        storage_ingest.share_enrichment(conn, marks)
+        enrich(conn)
+
+    monkeypatch.setattr(storage, "_share", staged)
     monkeypatch.setattr(storage, "_add_observations", observations)
+    monkeypatch.setattr(storage_ingest, "enrich", enriched)
 
 
 def test_the_stored_rows_are_those_of_today_s_order(
     databases, database_template, tmp_path, monkeypatch
 ):
-    """The same batches stored now and in the order before IMPORT-LOCK-SCOPE-1: the same rows,
-    the addresses of counters pulses without an enrichment report (not counted) too."""
+    """The same batches stored now and in the order before IMPORT-LOCK-SCOPE-1 and -2: the same
+    rows, the addresses of counters pulses without an enrichment report (not counted) too."""
     found, given = {}, batches(tmp_path)
     for order in ("now", "before"):
         if order == "before":

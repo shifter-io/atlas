@@ -53,6 +53,10 @@ UNADDRESSED = (
     "(SELECT 1 FROM ip_addresses a WHERE a.ip_id=o.ip_id)"
 )
 ADDRESS = "SELECT ip_id FROM ip_addresses WHERE ip=%s::inet"
+ENRICHED = (
+    "SELECT count(*) FROM ip_enrichment JOIN ip_addresses USING(ip_id) JOIN dbip_releases "
+    "USING(release_id) WHERE ip=%s::inet AND sha256=%s"
+)
 FIRST_SEEN = (
     "SELECT m.first_seen FROM product_ips m JOIN products p USING(product_id) "
     "JOIN ip_addresses a USING(ip_id) WHERE p.provider=%s AND a.ip=%s::inet"
@@ -400,9 +404,10 @@ def test_an_import_in_flight_keeps_its_addresses_and_a_returning_ip_counts_as_ne
     database, tmp_path
 ):
     """IMPORT-LOCK-SCOPE-1's race: an import has committed the address of IP 0 (its product_ips
-    rows just swept) and waits for its network's lock. Its shared ingest lock keeps every
-    address step out until it has joined the address; then 0 stays and 1-4 go. An IP that comes
-    back after its address went gets a new id and counts as new (first_seen of its return)."""
+    rows just swept) and, IMPORT-LOCK-SCOPE-2, its R2 enrichment (an E2 candidate: no product_ips
+    row), and waits for its network's lock. Its shared ingest lock keeps every address step out
+    until it has joined them; then 0 and its enrichment stay and 1-4 go. An IP that comes back
+    after its address went gets a new id and counts as new (first_seen of its return)."""
     world(database, tmp_path)
     holder = connect(database)  # an import in flight during the first gap
     holder.autocommit = True
@@ -418,10 +423,12 @@ def test_an_import_in_flight_keeps_its_addresses_and_a_returning_ip_counts_as_ne
         try:
             imported = pool.submit(ingest_many, [late], None, conn=conn)
             assert until(lambda: one(database, NETWORK_WAITS) == 1)
+            assert one(database, ENRICHED, ip(0), R2) == 1  # committed before the lock
             holder.close()
             clock.now, busy = NOW.replace(hour=3, minute=54, second=50), sweep.busy
             assert sweep.gap() == "gap_end" and sweep.busy > busy
             assert sweep.deleted["ip_addresses"] == 0 and one(database, ADDRESS, ip(0)) == zero
+            assert sweep.deleted["ip_enrichment_e2"] == 0 and one(database, ENRICHED, ip(0), R2)
         finally:
             blocker.close()
         assert imported.result(30)[0]["imported"]
@@ -429,6 +436,7 @@ def test_an_import_in_flight_keeps_its_addresses_and_a_returning_ip_counts_as_ne
     clock.now = NOW.replace(hour=4)
     assert sweep.gap() == "done" and sweep.deleted["ip_addresses"] == 6  # 1-4, 30, 31
     assert one(database, ADDRESS, ip(0)) == zero and one(database, UNADDRESSED) == 0
+    assert one(database, ENRICHED, ip(0), R2) == 1
     assert one(database, FIRST_SEEN, "net-z", ip(0)) >= RECENT + timedelta(hours=2)
     back = RECENT + timedelta(hours=3)
     assert ingest(made(tmp_path / "g", "g", back, [3], "net-a", R2), database)["imported"]
