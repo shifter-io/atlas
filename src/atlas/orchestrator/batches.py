@@ -74,20 +74,17 @@ log = logging.getLogger(__name__)
 
 TERMINAL_RUNS = ("done", "failed", "skipped", "killed")
 OPEN_BATCHES = ("scheduled", "running")
-_IN_TERMINAL = ",".join(f"'{status}'" for status in TERMINAL_RUNS)
 LOCK_BATCH = "SELECT 1 FROM test_batches WHERE batch_id=%s FOR NO KEY UPDATE"
 # The barrier's decision, sent after LOCK_BATCH: a statement of its own, so its snapshot holds
 # every run committed before the lock was granted. `was` is the status before (the outer SELECT
 # reads the statement's snapshot), `closed` the status it closed with, NULL while runs are open.
 BARRIER_SQL = (
-    f"WITH runs AS (SELECT bool_and(status IN ({_IN_TERMINAL})) AS ended,"
-    "bool_or(status='done') AS done FROM batch_runs WHERE batch_id=%(batch)s), "
-    "closed AS (UPDATE test_batches b SET finished_at=%(now)s,"
-    "status=CASE WHEN runs.done THEN 'done' ELSE 'failed' END FROM runs "
-    "WHERE b.batch_id=%(batch)s AND b.status IN ('scheduled','running') "
-    "AND coalesce(runs.ended,true) RETURNING b.status) "
-    "SELECT b.status AS was,(SELECT status FROM closed) AS closed FROM test_batches b "
-    "WHERE b.batch_id=%(batch)s"
+    f"WITH runs AS (SELECT bool_and(status IN {TERMINAL_RUNS}) AS ended,bool_or(status='done') "
+    "AS done FROM batch_runs WHERE batch_id=%(batch)s), closed AS (UPDATE test_batches b SET "
+    "finished_at=%(now)s,status=CASE WHEN runs.done THEN 'done' ELSE 'failed' END FROM runs "
+    f"WHERE b.batch_id=%(batch)s AND b.status IN {OPEN_BATCHES} AND coalesce(runs.ended,true) "
+    "RETURNING b.status) SELECT b.status AS was,(SELECT status FROM closed) AS closed "
+    "FROM test_batches b WHERE b.batch_id=%(batch)s"
 )
 # Census slots are matched in [now - census.lead_seconds - CENSUS_GRACE, now + CENSUS_HORIZON):
 # from a minute before the slot until two minutes past its start_at. A slot whose previous
@@ -380,11 +377,8 @@ async def pulse_plan(db: Database, now: datetime | None = None) -> dict[str, Any
 
 async def close_batch(conn: psycopg.AsyncConnection, batch_id: int, now: datetime) -> str:
     """The barrier: close the batch once every run is terminal; its status. Call inside a
-    transaction, as its last statement (the lock order above).
-
-    Tape events are per product (census_started / census_finished, see run_finished); the
-    batch itself writes none (pulse batches are detect.py's).
-    """
+    transaction, as its last statement (the lock order above). Tape events are per product
+    (census_started / census_finished, see run_finished); the batch itself writes none."""
     return (await barrier(conn, batch_id, now))[1]
 
 
