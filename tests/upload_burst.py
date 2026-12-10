@@ -67,6 +67,13 @@ ROW_WAITS = (
     "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
     "AND wait_event_type='Lock' AND wait_event='transactionid'"
 )
+# The sessions holding a network's lock and the oldest one's transaction age: the hold, in any
+# version of the import (its transaction begins just before it takes the lock).
+HOLDS = (
+    "SELECT count(*),coalesce(max(extract(epoch FROM clock_timestamp()-a.xact_start)),0) "
+    "FROM pg_locks l JOIN pg_stat_activity a USING(pid) WHERE l.locktype='advisory' "
+    f"AND l.granted AND l.classid={NETWORK_LOCK}::oid AND l.objsubid=2"
+)
 HELD, SHARED = re.compile(r"network lock held ([\d.]+)s;"), re.compile(r" shared=([\d.]+)s ")
 FIRST_SHARED = 11 << 24 | 1  # public, as RandomIPs' exits
 
@@ -208,9 +215,12 @@ async def one_upload(session, url, token, body, delay, tally: Tally, began: floa
 
 
 async def sample_waiting(database, stop: asyncio.Event, found: list, rows: list) -> None:
+    """Every 0.5 s: the network lock's waiters (found), and (rows) the sessions waiting on
+    another transaction's rows with the holders of a network's lock and the oldest's age."""
     while not stop.is_set():
         found.append((await asyncio.to_thread(query, database, WAITING))[0][0])
-        rows.append((await asyncio.to_thread(query, database, ROW_WAITS))[0][0])
+        waits = (await asyncio.to_thread(query, database, ROW_WAITS))[0][0]
+        rows.append((waits, *(await asyncio.to_thread(query, database, HOLDS))[0]))
         try:
             await asyncio.wait_for(stop.wait(), 0.5)
         except TimeoutError:
@@ -287,8 +297,19 @@ async def burst(args, database, url, runs, bodies) -> dict:
     after = netstat()
     kernel = {k: after[k] - before.get(k, 0) for k in after}
     found = summary(tally, waiting, kernel, time.monotonic() - began)
-    mean = round(sum(rows) / len(rows), 1) if rows else 0
-    return found | {"row_waiters_max": max(rows, default=0), "row_waiters_mean": mean}
+    return found | held(rows)
+
+
+def held(rows: list) -> dict:
+    """The row waiters (most, mean), the network lock's holders (mean) and the oldest hold."""
+    n = max(len(rows), 1)
+    return {
+        "row_waiters_max": max((w for w, _, _ in rows), default=0),
+        "row_waiters_mean": round(sum(w for w, _, _ in rows) / n, 1),
+        "holders_mean": round(sum(h for _, h, _ in rows) / n, 1),
+        "hold_max_s": round(float(max((age for _, _, age in rows), default=0)), 1),
+        "hold_mean_s": round(float(sum(age for _, _, age in rows)) / n, 2),
+    }
 
 
 def start_server(args, work: Path, database: Path) -> tuple[subprocess.Popen, str]:
