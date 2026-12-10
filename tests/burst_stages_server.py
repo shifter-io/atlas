@@ -9,7 +9,8 @@ wall time (from the call, so the connection and the run directory's reading too)
 own time (storage_locks.Marks, from the connection on), each storage_batch.sync's wait for the
 server in order (sync0 is the first round trip: the reads after the change, the reads with the
 locks before), the rest of the import's own time (client: Python and the last round trip,
-which the scope totals and COMMIT end) and the marks' stages (server times between marks).
+which the scope totals and COMMIT end), the marks' stages (server times between marks) and their
+sum (server: IMPORT-LOCK-SCOPE-2's cost bar).
 Nothing here changes what is stored.
 """
 
@@ -27,6 +28,9 @@ from atlas.cli import main
 log = logging.getLogger("atlas.burst_stages")
 local = threading.local()
 real_sync, real_ingest, real_log_slow = storage_batch.sync, storage.ingest, None
+# The stages and steps that together hold every mark's interval once (storage_locks.Marks.seconds:
+# a step's statements count in its step): the import's server time, the sum of its marks.
+SERVER = ("start", "ingest_shared", "shared", "partition", "network", "run", "write", "commit")
 
 
 def sync(conn, pipeline) -> None:
@@ -51,6 +55,7 @@ def ingest(*args, **kwargs):
         line |= {f"sync{n}": seconds for n, seconds in enumerate(local.syncs)}
         line["client"] = local.own - sum(local.syncs)
         line |= {stage: seconds for stage, seconds in local.took.items() if stage != "other"}
+        line["server"] = sum(local.took.get(stage, 0.0) for stage in SERVER)
         log.info("STAGES %s", json.dumps({k: round(v, 4) for k, v in line.items()}))
 
 
