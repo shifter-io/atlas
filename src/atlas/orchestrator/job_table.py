@@ -54,6 +54,12 @@ def register_jobs(
 
     scheduler.add("overlap_limits", overlap_limits_job, at_utc_minute=50)  # 00:50 UTC
 
+    async def ip_retention_job() -> dict[str, Any]:
+        return await jobs.ip_retention(db, credentials_file)
+
+    # 01:30 UTC, after the archive (00:40) and overlap_limits; it works in the HH:30-HH:55 gaps.
+    scheduler.add("ip_retention", ip_retention_job, at_utc_minute=90)
+
     async def overlap_reference_job() -> dict[str, Any]:
         from ..overlap.auto import job
 

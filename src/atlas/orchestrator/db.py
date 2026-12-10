@@ -176,6 +176,12 @@ DEFAULTS: dict[str, Any] = {
     "archive.enabled": False,
     "archive.spaces_file": ".secrets/spaces.toml",
     "archive.work_dir": ".state/archive",
+    # The daily 30-day sweep of the per-IP tables (IP-RETENTION-3, archive/ip_retention.py): off
+    # until the staging rehearsal passed and the owner says so; its minutes of work a day, and the
+    # share of its time spent working (it pauses after each batch for the rest).
+    "ip_retention.enabled": False,
+    "ip_retention.budget_minutes": 60,
+    "ip_retention.duty": 0.5,
     # The raw files of each update, kept 30 days and uploaded hourly (None keeps none).
     "raw.spool_dir": None,
     # The daily DB-IP update (jobs.dbip_update): the release directory (None runs no update) and

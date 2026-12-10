@@ -208,17 +208,25 @@ Rejected outright:
 **Job.** A new orchestrator job, `ip_retention`, lives in a new module `archive/ip_retention.py`.
 Like `archive`, it is off until the setting `ip_retention.enabled` is turned on. The operator
 starts it by hand with `atlas db ip-retention --dry-run`, which prints the counts and
-deletes nothing. The first production run is a dry run that the operator reads.
+deletes nothing (as built, IP-RETENTION-3: `--apply` runs one gap by hand). The first production
+run is a dry run that the operator reads.
 
 **When.** It starts daily at 01:30 UTC, after `archive` (00:40) and `overlap_limits` (00:50).
 
 - It works only in each hour's gap, HH:30–HH:55. Builds start at least 6 minutes past the hour
   and take 15–24 minutes, and the pulse hour starts at :00 with its uploads around it.
-- It works only while no calculation holds its run lock, the same check `partitions_ahead` uses.
+- As built (architect, 10 Dec): builds now run back to back, so the sweep does not wait for the
+  calculation's run lock. Its batches never conflict with a build (snapshots; the deleted rows are
+  in no window), so it runs beside one, paced: after each batch it pauses as long again
+  (`ip_retention.duty` 0.5), and its summary counts the batches started beside a build.
 - It stops at a daily budget (60 minutes of work) and goes on in the next gap.
 - Each step is idempotent and can be restarted.
-- `job_failed:ip_retention` fires when the oldest `product_ips.last_seen` is older than
-  now − 33 days, the same idea as the archive's stall alert.
+- `job_failed:ip_retention` fires when the oldest `product_ips.last_seen` left is older than
+  now − 33 days, the same idea as the archive's stall alert. As built: not when the run stopped at
+  its budget (a first run catching up), but always past now − 38 days or after 3 runs in a row
+  stopped at the budget.
+- As built, the invariant check before the first delete reads only the observations older than
+  30 days (a held or a restored day): newer ones are imported with their `product_ips` row.
 
 **Steps and locks.** The table lock in every step is `ROW EXCLUSIVE`, which never conflicts with
 a build's `ACCESS SHARE`. The job uses the orchestrator's own login: `atlas_ingest` has no

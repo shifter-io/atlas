@@ -33,6 +33,11 @@ MAX_DAYS = 3
 # The job fails (job_failed:archive) while the oldest day holding rows is older than this:
 # normally that day is about RAW_DAYS + 1 old, so a stall shows within a few days.
 STALL_DAYS = 3
+# The moment of the oldest batch, or of the oldest run without a batch (IP-RETENTION's cutoff too).
+OLDEST = (
+    "least((SELECT min(scheduled_for) FROM test_batches),"
+    "(SELECT min(started_at) FROM test_runs WHERE batch_id IS NULL))"
+)
 
 
 def object_key(day: date) -> str:
@@ -49,10 +54,7 @@ def facts_digest(manifest: dict) -> str:
 def oldest_day(database) -> date | None:
     """The UTC day of the oldest batch, or of the oldest run without a batch."""
     with connect(database) as conn:
-        first = conn.execute(
-            "SELECT least((SELECT min(scheduled_for) FROM test_batches),"
-            "(SELECT min(started_at) FROM test_runs WHERE batch_id IS NULL))"
-        ).fetchone()[0]
+        first = conn.execute(f"SELECT {OLDEST}").fetchone()[0]
     return first.astimezone(UTC).date() if first else None
 
 

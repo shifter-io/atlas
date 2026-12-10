@@ -117,6 +117,7 @@ def _operator_groups(commands) -> dict:
     """Register the operator command groups; returns each group's dispatcher by command."""
     from . import dbip
     from .archive import cli as archive
+    from .archive import ip_retention_cli
     from .campaign import cli as campaign
     from .daily import cli as daily
     from .dbserver import cli as dbserver
@@ -132,6 +133,7 @@ def _operator_groups(commands) -> dict:
         "overlap": overlap,
     }
     groups["db-server"] = dbserver
+    groups["db"] = ip_retention_cli
     for group in groups.values():
         group.register(commands)
     return {name: group.dispatch for name, group in groups.items()}
