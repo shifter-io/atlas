@@ -30,7 +30,10 @@ reaches production before this rehearsal passes.**
 - So **any** difference in any comparison is a STOP (section 7), never "probably fine".
 
 The sweep's cutoff is the earliest of now − 31 days, the start of the oldest UTC day still
-holding raw rows, and the oldest observation bucket (plan, section 2). Staging's orchestrator,
+holding raw rows, and the oldest observation bucket (plan, section 2). Because the cutoff never passes
+the oldest raw day kept, a slow rehearsal cannot sweep an IP that a window at T reads: every IP
+observed in the retained raw days keeps its row. Still keep steps 2 to 6 within about a day of
+T, so the 30-day window at T stays nearly whole. Staging's orchestrator,
 and with it the daily archive job, stays off. Without step 2 below, the 35 loaded days would
 all keep their raw rows, the cutoff would stay at day 0 and the real sweep would delete
 nothing. So step 2 purges the raw days older than 30 days, as production's archive does.
@@ -132,6 +135,7 @@ Shell set-up, on the server, as the user staging runs as:
 export STAGING_DB=~/.config/atlas/staging/database.toml
 export ATLAS=~/atlas/staging/venv/bin/atlas      # the installed staging code (v24, later v25)
 export SRC=~/atlas/staging/src                    # its checkout: scripts/, configs/
+export PY=~/atlas/staging/venv/bin/python         # its interpreter: the helpers import atlas
 umask 077                                         # every folder and file below: owner only
 export OUT=~/atlas-rehearsal/$(date -u +%F); mkdir -p "$OUT"
 export NICE="nice -n 10 ionice -c2 -n7"
@@ -172,7 +176,7 @@ snapshot from the live colour's public listener (blue 9090, green 9091):
 
 ```sh
 snap() {  # snap <label> <API base>
-  python3 "$SRC/scripts/api/endpoint_snapshot.py" snapshot --base "$2" --out "$OUT/$1"
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" snapshot --base "$2" --out "$OUT/$1"
 }
 ```
 
@@ -200,7 +204,7 @@ spool never holds more than a day):
 NETWORKS=<a,b,c,d>
 for D in $(seq <first index> <days-1>); do   # 0 at the start; a resume starts at the failed day
   DAY=$(date -u -d "<first day> + $D day" +%F)
-  $NICE python3 "$SRC/scripts/retention_rehearsal.py" fetch --spaces-file <staging's spaces.toml> \
+  $NICE "$PY" "$SRC/scripts/retention_rehearsal.py" fetch --spaces-file <staging's spaces.toml> \
     --networks "$NETWORKS" --from "$DAY" --to "$DAY" --out "$OUT/spool" >> "$OUT/fetch.jsonl" \
     || { echo "fetch failed on $DAY"; break; }
   $NICE "$ATLAS" archive rebuild --spool "$OUT/spool" --from "$DAY" --to "$DAY" \
@@ -226,16 +230,18 @@ done
 As production's daily archive does, without Spaces:
 
 ```sh
-python3 "$SRC/scripts/retention_rehearsal.py" purge --database-file "$STAGING_DB" \
+$NICE "$PY" "$SRC/scripts/retention_rehearsal.py" purge --database-file "$STAGING_DB" \
   --work-dir "$OUT/purge" > "$OUT/purge-dry.json"          # the dry run: days and rows
-$NICE python3 "$SRC/scripts/retention_rehearsal.py" purge --database-file "$STAGING_DB" \
+$NICE "$PY" "$SRC/scripts/retention_rehearsal.py" purge --database-file "$STAGING_DB" \
   --work-dir "$OUT/purge" --apply > "$OUT/purge.json"
 ```
 
 The dry run prints each due day with its rows per table and deletes nothing. The apply exports
 each due day to `$OUT/purge` (local, removed after) and deletes it with the archive's own
 `purge_day`: the due rule, the manifest's row counts, one transaction under the ingest lock. It
-stops at the first day that is not due (`not_due`). Expect about 5 days purged, and the oldest
+stops at the first day that is not due (`not_due`). A day that fails ends the run with exit 1 and
+`failed`: the days before it are purged and listed, that day is not; read the error before
+running it again. Expect about 5 days purged, and the oldest
 raw day about 30 days before now.
 
 Then take **the counts before** (section 5, "Rows and sizes").
@@ -245,7 +251,7 @@ Then take **the counts before** (section 5, "Rows and sizes").
 ```sh
 build S1; <wait for /healthz>; snap S1 <API base>
 build S1b; <wait>; snap S1b <API base>
-python3 "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S1b"
+"$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S1b"
 ```
 
 S1b is a control: two builds of the same code at the same T must not differ. If they do, the
@@ -310,7 +316,7 @@ them here if they differ.
 ```sh
 build S3; <wait>; snap S3 <API base>
 for X in S2 S2b S3; do
-  python3 "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/$X"
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/$X"
 done
 ```
 
@@ -326,7 +332,7 @@ psql "<staging connection>" -X -v v24_checksum=<v24 schema checksum> -v apply=1 
   -f "$SRC/scripts/db/down-v25-to-v24.sql"
 bash "$SETUP" staging --ref $V24
 build S4; <wait>; snap S4 <API base>
-python3 "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S4"
+"$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S4"
 ```
 
 Run the down step from the v25 checkout, before the deploy of `$V24` (a full deploy of the

@@ -14,7 +14,9 @@ due day (archive.job.waiting), oldest first, is exported to a local file in DIR 
 removed after) and, with --apply, deleted by the archive's own purge_day (its due rule, the
 manifest's row counts, one transaction). The dry run (the default) prints the same days with
 their per-table rows and deletes nothing. It refuses every database but proxy_reviews_staging.
-Each prints one JSON summary; exit 2: refused, nothing changed.
+A day that fails (a refusal of purge_day, a lock timeout) ends the run with exit 1; the summary
+still lists the days purged before it, and that day stays in the database. Each prints one JSON
+summary; exit 2: refused, nothing changed.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ import json
 import sys
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+
+import psycopg
 
 from atlas.archive import ArchiveError, job, rawhours
 from atlas.archive.spaces import Spaces
@@ -70,18 +74,28 @@ def purge(database: Path, work: Path, apply: bool, now: datetime) -> dict:
     if name != STAGING:
         raise ArchiveError(f"purge runs only on {STAGING}, not {name!r}")
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
-    report, reason = {"applied": apply, "days": []}, None
-    day = job.oldest_day(database)
+    report = {"applied": apply, "days": []}
+    try:
+        return report | _due_days(database, work, apply, now, report["days"])
+    except (ArchiveError, psycopg.Error) as exc:  # the days before it stay purged and listed
+        return report | {"failed": f"{type(exc).__name__}: {exc}"}
+
+
+def _due_days(database: Path, work: Path, apply: bool, now: datetime, days: list) -> dict:
+    """Export (and with apply purge) each due day, oldest first, into `days`; where it stopped."""
+    day, reason = job.oldest_day(database), None
     while day is not None and not (reason := job.waiting(database, day, now)):
         path, manifest = job.export_day(database, day, work)
-        rows = {t["name"]: t["rows"] for t in manifest["tables"] if t["role"] == "fact"}
-        entry = {"day": day.isoformat(), "rows": rows}
-        if apply:
-            entry["purged"] = job.purge_day(database, day, manifest, now)
-        path.unlink(missing_ok=True)
-        report["days"].append(entry)
+        try:
+            rows = {t["name"]: t["rows"] for t in manifest["tables"] if t["role"] == "fact"}
+            entry = {"day": day.isoformat(), "rows": rows}
+            if apply:
+                entry["purged"] = job.purge_day(database, day, manifest, now)
+        finally:
+            path.unlink(missing_ok=True)
+        days.append(entry)
         day += timedelta(days=1)
-    return report | {"stopped_at": day and day.isoformat(), "not_due": reason}
+    return {"stopped_at": day and day.isoformat(), "not_due": reason}
 
 
 def main(argv=None) -> int:
@@ -109,7 +123,7 @@ def main(argv=None) -> int:
         print(json.dumps({"refused": str(exc)}), file=sys.stderr)
         return 2
     print(json.dumps(report, default=str))
-    return 0
+    return 1 if "failed" in report else 0
 
 
 if __name__ == "__main__":

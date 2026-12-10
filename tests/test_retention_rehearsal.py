@@ -137,3 +137,22 @@ def test_main_prints_the_summary_or_refuses(monkeypatch, tmp_path, capsys):
     fetch = ["fetch", "--spaces-file", "s.toml", "--networks", "nova,", "--from", "2026-11-14"]
     assert rehearsal.main([*fetch, "--to", "2026-11-14", "--out", str(tmp_path / "spool")]) == 0
     assert len(json.loads(capsys.readouterr().out)["missing"]["nova"]) == 24
+
+
+def test_purge_failure_keeps_the_days_already_purged(monkeypatch, tmp_path, capsys):
+    _database(monkeypatch, rehearsal.STAGING)
+    purged = _archive(monkeypatch, {date(2026, 11, 14), date(2026, 11, 15)})
+    done = rehearsal.job.purge_day
+
+    def purge_day(database, day, manifest, now):
+        if day == date(2026, 11, 15):
+            raise ArchiveError("2026-11-15 changed since it was archived")
+        return done(database, day, manifest, now)
+
+    monkeypatch.setattr(rehearsal.job, "purge_day", purge_day)
+    args = ["purge", "--database-file", "db.toml", "--work-dir", str(tmp_path), "--apply"]
+    assert rehearsal.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [d["day"] for d in report["days"]] == ["2026-11-14"] and len(purged) == 1
+    assert report["failed"] == "ArchiveError: 2026-11-15 changed since it was archived"
+    assert list(tmp_path.iterdir()) == []
