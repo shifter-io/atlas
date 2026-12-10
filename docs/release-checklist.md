@@ -78,7 +78,9 @@ commit) and the `ip_observations → ip_addresses` key, reading no row; its shor
 are why the orchestrator is stopped. A `--migrate-only` try that waits past 3 s for a lock changes
 nothing, and the next try comes 30 s later. An anti-wraparound autovacuum on `product_ips`,
 `ip_enrichment` or `ip_addresses` does not yield its lock: if every try times out, run again once
-it has finished (`pg_stat_progress_vacuum`). Its rollback is `scripts/db/down-v25-to-v24.sql`.
+it has finished (`pg_stat_progress_vacuum`). Its rollback is `scripts/db/down-v25-to-v24.sql`. It
+gives the recreated tables to the roles that use `ip_observations` (SELECT and INSERT to the
+upload login, SELECT to readers) and prints each grant: check that the upload login is among them.
 After it, the v24 import adds every IP to the recreated, empty pool and scope memberships again,
 so `db-status` shows the frozen `unique_ips` counts of pools and scopes jumping (they count each
 IP a second time). That is expected after the rollback, not data damage, and it is not

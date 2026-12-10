@@ -12,7 +12,10 @@
 --   3. refuses while a calculation (advisory 817452908, run_lock.KEY, or 817452902, rollups.LOCK)
 --      or anyone else (817452901, the ingest lock) holds its lock, and when it cannot lock the
 --      tables it changes within lock_timeout;
---   4. recreates pool_ips and scope_ips EMPTY, as v24 defines them (keys and foreign keys);
+--   4. recreates pool_ips and scope_ips EMPTY, as v24 defines them (keys and foreign keys), and
+--      gives them to the roles that use ip_observations, so the v24 upload login (any name) can
+--      write them again: SELECT and INSERT to each role holding INSERT on it (the ingest role,
+--      scripts/db/ingest-role.sql of v24), SELECT to each holding SELECT (readers); it prints them;
 --   5. adds the ip_observations → ip_addresses key back NOT VALID, so nothing is scanned:
 --      PostgreSQL 17 refuses NOT VALID on a partitioned table, so there it goes on each leaf
 --      partition (a plain table); on 18 or newer on the parent (server_version_num);
@@ -117,6 +120,21 @@ CREATE TABLE scope_ips (
  scope_id bigint REFERENCES scope_stats(scope_id), ip_id bigint REFERENCES ip_addresses(ip_id),
  PRIMARY KEY(scope_id,ip_id)
 );
+DO $$DECLARE r record;
+BEGIN
+ FOR r IN SELECT pg_get_userbyid(a.grantee) AS role,
+   bool_or(a.privilege_type = 'INSERT') AS adds
+  FROM pg_class c, aclexplode(c.relacl) a
+  WHERE c.oid = 'ip_observations'::regclass AND a.grantee <> 0 AND a.grantee <> c.relowner
+   AND a.privilege_type IN ('SELECT', 'INSERT')
+  GROUP BY 1 ORDER BY 1
+ LOOP
+  EXECUTE format('GRANT %s ON pool_ips, scope_ips TO %I',
+   CASE WHEN r.adds THEN 'SELECT, INSERT' ELSE 'SELECT' END, r.role);
+  RAISE NOTICE 'pool_ips and scope_ips: % to %',
+   CASE WHEN r.adds THEN 'SELECT, INSERT' ELSE 'SELECT' END, r.role;
+ END LOOP;
+END$$;
 -- 5: the key, NOT VALID: the parent on 18 or newer, else each leaf partition.
 \if :parent_key
 ALTER TABLE ip_observations ADD CONSTRAINT ip_observations_ip_id_fkey

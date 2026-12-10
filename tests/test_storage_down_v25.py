@@ -13,10 +13,13 @@ table lock (within lock_timeout), a held calculation or ingest lock are refused 
 changed; a v25 record with another checksum is accepted, and v24_checksum chooses the v24 record.
 """
 
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from ingest_cases import daily_test, dump
 from migration_cases import catalog
+from psycopg import sql
 from test_refused_runs_correction import psql
 from test_storage_migrate_v13 import rows
 from test_storage_migrate_v25 import COMMENTS, DROPPED, KEYS, OPTIONS, PER_IP, SINCE, frozen
@@ -37,6 +40,34 @@ PARENT_KEY_ROW = (
     "ip_observations_ip_id_fkey",
     "FOREIGN KEY (ip_id) REFERENCES ip_addresses(ip_id)",
 )
+
+
+# Per role: SELECT on pool_ips, INSERT on pool_ips, SELECT on scope_ips, INSERT on scope_ips.
+RIGHTS = (
+    "SELECT has_table_privilege(%(r)s,'pool_ips','SELECT'),"
+    "has_table_privilege(%(r)s,'pool_ips','INSERT'),"
+    "has_table_privilege(%(r)s,'scope_ips','SELECT'),has_table_privilege(%(r)s,'scope_ips','INSERT')"
+)
+
+
+@contextmanager
+def users(database):
+    """An upload login (INSERT on ip_observations, as v24's ingest-role.sql grants) and a reader
+    (SELECT), with names of their own (roles are the server's); dropped again at the end."""
+    tag = uuid.uuid4().hex[:8]
+    names = (f"down_ingest_{tag}", f"down_reader_{tag}")
+    with connect(database) as conn:
+        for name, right in zip(names, ("INSERT", "SELECT"), strict=True):
+            conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(name)))
+            grant = sql.SQL("GRANT {} ON ip_observations TO {}")
+            conn.execute(grant.format(sql.SQL(right), sql.Identifier(name)))
+    try:
+        yield names
+    finally:
+        with connect(database) as conn:
+            for name in names:
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
+                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
 
 
 def down(database, *flags):
@@ -86,8 +117,13 @@ def test_up_down_and_up_again(databases, tmp_path, monkeypatch):
     dry = down(database)
     assert dry.returncode == 0, dry.stderr
     assert "dry run: rolled back" in dry.stdout and state(database) == before
-    done = down(database, "apply=1")
-    assert done.returncode == 0, done.stderr
+    with users(database) as (ingest, reader):
+        done = down(database, "apply=1")
+        assert done.returncode == 0, done.stderr
+        # The v24 upload login writes the recreated tables again; a reader only reads them.
+        assert rows(database, RIGHTS % {"r": f"'{ingest}'"}) == [(True,) * 4]
+        assert rows(database, RIGHTS % {"r": f"'{reader}'"}) == [(True, False, True, False)]
+        assert f"SELECT, INSERT to {ingest}" in done.stderr
     assert "applied: the schema is v24" in done.stdout
     assert f"schema_versions holds: 25 {before[2][0][1]}" in done.stdout
     assert rows(database, VERSIONS) == [(24, V24_CHECKSUM)]
