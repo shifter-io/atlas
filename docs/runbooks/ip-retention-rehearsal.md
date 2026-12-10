@@ -370,10 +370,12 @@ build S4; <wait>; snap S4 <API base>
 
 Run the down step only with the orchestrator stopped (the check above; it also refuses while the
 ingest or planner lock is held), from the v25 checkout, before the deploy of `$V24` (a full
-deploy of the older commit stops first, naming the down step). Use the variable name the script's header
-gives; compute the checksum from `$V24` as that header says. S4 shows that the v24 code builds on
-the swept, rolled-back database and serves the same answers. Record the down step's output
-and duration.
+deploy of the older commit stops first, naming the down step). Use the variable name the
+script's header gives; compute the checksum from `$V24` as that header says. S4 shows that the
+v24 code builds on the swept, rolled-back database and serves the same answers. Record the down
+step's output and duration.
+Staging runs PostgreSQL 17, so the down step puts the key back on each partition; its path for
+18 or newer (the key on the parent) is a known untested limit.
 
 Staging then stays on v24 with the rehearsal's data. The next staging deploy of v25 migrates it
 up again, which also checks up → down → up on real data.
