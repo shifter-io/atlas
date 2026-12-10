@@ -204,9 +204,10 @@ def _rows(runs):
     return rows
 
 
-def _store_runs(conn, runs, fresh, existing):
+def _store_runs(conn, runs, fresh, existing, marks):
     """Queue the batch's statements after the first round trip, its runs' own rows first, then
-    each network's counts; the cursors to read after it."""
+    each network's counts, with the marks timing the step's STATEMENTS (storage_locks); the
+    cursors to read after it."""
     storage_batch.load(conn, _rows(runs))
     # A stored run without a batch joins the one it is imported with.
     unlinked = [r for r in runs if r.stored and r.stored.get("batch_id") is None]
@@ -219,10 +220,11 @@ def _store_runs(conn, runs, fresh, existing):
     storage_ingest.store_geo(conn, fresh)
     counted = [run for run in runs if run.counted]
     if counted:
-        _add_addresses(conn, [(r.idx, r.run_key) for r in counted if r.stored], runs[0].counters)
-    enriched = storage_ingest.enrich(conn) if any(run.added for run in runs) else None
+        stored = [(r.idx, r.run_key) for r in counted if r.stored]
+        _add_addresses(conn, stored, runs[0].counters, marks)
+    enriched = storage_ingest.enrich(conn, marks) if any(run.added for run in runs) else None
     summaries = conn.execute(storage_batch.SUMMARIES)
-    new_ips = _network(conn, runs[0].counters) if counted else None
+    new_ips = _network(conn, runs[0].counters, marks) if counted else None
     scopes = conn.execute(storage_batch.SCOPES)
     return summaries, scopes, new_ips, enriched
 
@@ -334,7 +336,7 @@ def _stored(runs, conn, partitions_file, marks):
             marks.mark(conn, "partition")
             stored, existing = _begin(conn, pipeline, runs, marks)
         fresh = storage_batch.existing(runs, stored)
-        summaries, scopes, new_ips, enriched = _store_runs(conn, runs, fresh, existing)
+        summaries, scopes, new_ips, enriched = _store_runs(conn, runs, fresh, existing, marks)
         marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
@@ -346,7 +348,7 @@ def _stored(runs, conn, partitions_file, marks):
             raise ValueError("Enrichment release conflicts with prior data")
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
-        marks.mark(conn, "write")
+        marks.mark(conn, "counters")
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
     return [
@@ -423,14 +425,16 @@ def ingest(
     return _connected(runs, credentials_file, partitions_file, settings)[0]
 
 
-def _add_addresses(conn, stored, counters):
+def _add_addresses(conn, stored, counters, marks):
     """Add the new addresses and, unless counters, the observations: the runs' own rows. stored
     holds the (idx, run_key) of the stored runs counted with their first enrichment (counters)."""
     # Every insert into a table other imports share goes in key order: no two wait on each other.
+    marks.mark(conn, "write")
     conn.execute(
         "INSERT INTO ip_addresses(ip) SELECT DISTINCT ip FROM incoming_ips ORDER BY ip "
         "ON CONFLICT(ip) DO NOTHING"
     )
+    marks.mark(conn, "ip_addresses")
     conn.execute(
         "CREATE TEMP TABLE incoming_observations ON COMMIT DROP AS SELECT i.idx,i.bucket,a.ip_id,"
         "i.count,i.first_seen,i.last_seen,r.run_key,r.provider,r.product_id,r.pool_id,r.scope_id "
@@ -442,16 +446,19 @@ def _add_addresses(conn, stored, counters):
     conn.execute("ANALYZE incoming_observations")
     if not counters:
         storage_ingest.add_observations(conn)
+    marks.mark(conn, "observations")
 
 
-def _network(conn, counters):
+def _network(conn, counters, marks):
     """The network's counts (under its lock): the IPs new to each pool, the product memberships
     and the IPs new to each scope; the cursor of (idx, IPs new to its scope). counters (pulse)
     adds only the product memberships: no pool or scope memberships, so no cursor. The IPs new
     to each provider (the lifetime provider_overlap) are no longer counted: that statement held
     the network's lock for tens of seconds on a big import (INGEST-OVERLAP-OFF-1)."""
+    marks.mark(conn, "write")
     if not counters:
         storage_ingest.add_pool_ips(conn)
+        marks.mark(conn, "memberships")
     conn.execute(
         "INSERT INTO product_ips SELECT product_id,ip_id,min(first_seen),max(last_seen),"
         "sum(count),count(DISTINCT idx) FROM incoming_observations GROUP BY product_id,ip_id "
@@ -461,7 +468,12 @@ def _network(conn, counters):
         "observation_count=product_ips.observation_count+excluded.observation_count,"
         "run_count=product_ips.run_count+excluded.run_count"
     )
-    return None if counters else storage_ingest.add_scope_ips(conn)
+    marks.mark(conn, "product_ips")
+    if counters:
+        return None
+    scope_ips = storage_ingest.add_scope_ips(conn)
+    marks.mark(conn, "memberships")
+    return scope_ips
 
 
 def _migration_start(versions, checksum, layer_stale):

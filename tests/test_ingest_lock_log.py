@@ -109,7 +109,8 @@ def test_the_timing_line_sums_a_begin_s_retry_and_appears_only_above_five_second
     (line,) = [r.getMessage() for r in caplog.records]
     assert line.startswith("slow import of batch 3,4 (net-a,net-b): 5.9s; waits ")
     assert "waits ingest_shared=1.0s network=3.0s run=0.5s partition=1.5s write=1.0s;" in line
-    assert line.endswith("network lock held 3.5s; commit 2.5s; 7 IP rows")
+    assert "network lock held 3.5s; commit 2.5s; 7 IP rows; write step " in line
+    assert line.endswith(" other=1.0s; over 2s: none")
 
 
 class Database:
@@ -140,6 +141,7 @@ class Database:
 
 HOLDER = {"pid": 7, "mode": "ExclusiveLock", "granted": True, "xact_age": 31, "state": "active"}
 HOLDER |= {"application_name": "atlas-ingest", "query": "SELECT pg_advisory_xact_lock(1)"}
+HOLDER |= {"wait_event_type": None, "wait_event": None, "blockers": []}  # INGEST-LOCK-LOG-3
 
 
 async def settled():
@@ -159,7 +161,7 @@ async def test_a_timeout_logs_its_stage_and_one_bounded_snapshot_per_ten_seconds
     assert "lock holders of batch 12 (network:net-a,net-b): 1 sessions" in lines
     assert lines[-1].startswith("lock holder of batch 12: pid=7 mode=ExclusiveLock granted=True")
     (timeout, _), (holders, params) = db.queries
-    assert timeout == "SET LOCAL statement_timeout='2s'" and holders.endswith(" LIMIT 10")
+    assert timeout == "SET LOCAL statement_timeout='2s'" and " LIMIT 10) h " in holders
     assert params == (storage.NETWORK_LOCK, 2, True, ["net-a", "net-b"])
 
 
@@ -251,16 +253,24 @@ def test_an_import_waiting_on_a_table_lock_names_the_write_stage_and_no_advisory
                 daily_test(tmp_path / "d1", 1, ips=60, repeats=20), database, lock_wait="1s"
             )
         assert (raised.value.ingest_stage, raised.value.ingest_lock) == ("write", None)
+        assert raised.value.ingest_statement == "ip_addresses"  # INGEST-LOCK-LOG-3
     finally:
         blocker.close()
 
 
 def test_the_marks_add_no_round_trip(database, tmp_path, monkeypatch):
-    """The same imports with and without the marks: the same round trips."""
+    """The same imports with and without the marks: the same round trips; the marked one with
+    every write statement's mark (INGEST-LOCK-LOG-3)."""
     tests = [daily_test(tmp_path / f"d{n}", n, ips=60, repeats=20) for n in range(3)]
     storage.ingest(tests[0], database)
     values = read_credentials(database, "postgres")
-    found = []
+    found, stages, real = [], [], storage_locks.Marks.mark
+
+    def mark(self, conn, stage):
+        stages.append(stage)
+        real(self, conn, stage)
+
+    monkeypatch.setattr(storage_locks.Marks, "mark", mark)
     with Proxy(values["host"], values["port"]) as proxy:
         credentials = proxied(values, proxy, tmp_path)
         for directory, marked in ((tests[1], True), (tests[2], False)):
@@ -270,6 +280,7 @@ def test_the_marks_add_no_round_trip(database, tmp_path, monkeypatch):
             storage.ingest(directory, credentials)
             found.append(proxy.round_trips())
     assert found[0] == found[1] <= 5
+    assert set(storage_locks.STATEMENTS) <= set(stages)
 
 
 def failing_logging(monkeypatch, caplog):
