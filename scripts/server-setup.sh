@@ -447,9 +447,7 @@ EOF
 }
 
 # differs is the stop for any schema difference under --release ($1 the database's, $2 the code's).
-differs() {
-	echo "--release $RELEASE: database $1 against $2 ($COMMIT); a release never migrates; nothing was changed"
-}
+differs() { echo "--release $RELEASE: database $1 against $2 ($COMMIT); a release never migrates; nothing was changed"; }
 
 # schema_stop stops with $1; under --dry-run it prints it as the plan's stop instead.
 schema_stop() {
@@ -573,9 +571,7 @@ blob_sum() {
 
 # same stops unless the database's rows of one layer ($1; $2, one per line) are exactly one row,
 # the commit's ($3).
-same() {
-	[ "$2" = "$3" ] || die "--release $RELEASE: the database's $1 layer records [${2//$'\n'/; }], $COMMIT's is [$3]; a release never migrates; nothing was changed"
-}
+same() { [ "$2" = "$3" ] || die "--release $RELEASE: the database's $1 layer records [${2//$'\n'/; }], $COMMIT's is [$3]; a release never migrates; nothing was changed"; }
 
 # release_compare (--migrate-only --release) never runs db-migrate, builds no venv and needs no
 # quiet(): the commit on release/<name> with <name>'s schema (resolve_ref), then the database's
@@ -587,10 +583,7 @@ release_compare() {
 	resolve_ref
 	COMMIT=$TARGET
 	private_file "$PRIV/database.toml"
-	if $DRY; then
-		plan "compare the database's schema and calculated layer (version, checksum), read-only with $UV_PROJECT_ENVIRONMENT, with $COMMIT's, read from git; never db-migrate"
-		return 0
-	fi
+	if $DRY; then plan "compare the database's schema and calculated layer (version, checksum), read-only with $UV_PROJECT_ENVIRONMENT, with $COMMIT's, read from git; never db-migrate"; return 0; fi
 	[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || die "--release $RELEASE: no installed venv to read the database's schema with; nothing was changed"
 	want=${RELEASE#v}
 	reader=$(checker db-schema.py) || exit 1
