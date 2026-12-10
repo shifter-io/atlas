@@ -133,7 +133,7 @@ def test_main_prints_the_summary_or_refuses(monkeypatch, tmp_path, capsys):
     assert rehearsal.main(args) == 0
     assert json.loads(capsys.readouterr().out)["not_due"] == "not old enough"
     _bucket(monkeypatch, {})
-    monkeypatch.setattr(rehearsal.Spaces, "from_file", lambda _path: None)
+    monkeypatch.setattr(rehearsal.Spaces, "from_file", lambda _path, attempts: None)
     fetch = ["fetch", "--spaces-file", "s.toml", "--networks", "nova,", "--from", "2026-11-14"]
     assert rehearsal.main([*fetch, "--to", "2026-11-14", "--out", str(tmp_path / "spool")]) == 0
     assert len(json.loads(capsys.readouterr().out)["missing"]["nova"]) == 24

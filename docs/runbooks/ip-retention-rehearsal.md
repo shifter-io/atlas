@@ -132,11 +132,21 @@ Shell set-up, on the server, as the user staging runs as:
 export STAGING_DB=~/.config/atlas/staging/database.toml
 export ATLAS=~/atlas/staging/venv/bin/atlas      # the installed staging code (v24, later v25)
 export SRC=~/atlas/staging/src                    # its checkout: scripts/, configs/
-export OUT=~/atlas-rehearsal/$(date -u +%F); mkdir -p -m 700 "$OUT"
+umask 077                                         # every folder and file below: owner only
+export OUT=~/atlas-rehearsal/$(date -u +%F); mkdir -p "$OUT"
 export NICE="nice -n 10 ionice -c2 -n7"
 export V24=<production's release commit, schema v24>
 export V25=<the main commit with #1564, #1565 and #1566>
+export SETUP=<the operator's usual deploy checkout, at $V25>/scripts/server-setup.sh
 ```
+
+Run `server-setup.sh` from the operator's usual deploy checkout (`docs/release-checklist.md`),
+never from `$SRC`: the deploy moves that checkout while the script runs.
+
+Three names come from cards merged after this runbook was written: `atlas db ip-retention` and
+its flags (#1565), `scripts/api/endpoint_snapshot.py` with `scripts/api/volatile-fields.txt`
+(#1566), and `scripts/db/down-v25-to-v24.sql` with its checksum variable (#1564). Check each
+against its `--help` or header before the rehearsal, and correct this page if they differ.
 
 The builds (S1 … S4) all use one command, so they differ only by the code and the data. Each is
 a full recount at the fixed time T (no stored list is reused, so S3 really reads `product_ips`
@@ -154,7 +164,9 @@ build() {  # build <label>: one full build at T, published; its JSON and duratio
 ```
 
 After each build, wait until staging's API serves it: the live colour's admin `/healthz`
-(blue `localhost:9190`, green `localhost:9191`) shows a new `fingerprint` and `status` ok. A
+(blue `localhost:9190`, green `localhost:9191`) shows `status` ok and a `fingerprint` whose
+`build_id` is the `snapshot_id` in `$OUT/<label>.build.json` (every build gets a new id, even
+at the same T). A
 deploy switches the colour, so read which one is live after each `server-setup.sh`. Then take the
 snapshot from the live colour's public listener (blue 9090, green 9091):
 
@@ -171,7 +183,7 @@ snap() {  # snap <label> <API base>
 2. The orchestrator and the staging timers are off (rule 1). `$STAGING_DB` names
    `proxy_reviews_staging`.
 3. Staging's database is **empty, on v24**: staging deployed at `$V24`
-   (`bash scripts/server-setup.sh staging --ref $V24`), its database recreated empty by the
+   (`bash "$SETUP" staging --ref $V24`), its database recreated empty by the
    database owner, then `$ATLAS db-init --database-file "$STAGING_DB"` and the deploy run again
    (its catalog step seeds the targets). `SELECT count(*) FROM test_runs` prints 0.
 4. **Disk and time estimate.** Fetch and rebuild day 1 alone (step 1 for one day). Ratio =
@@ -186,12 +198,15 @@ spool never holds more than a day):
 
 ```sh
 NETWORKS=<a,b,c,d>
-for D in $(seq 0 <days-1>); do
+for D in $(seq <first index> <days-1>); do   # 0 at the start; a resume starts at the failed day
   DAY=$(date -u -d "<first day> + $D day" +%F)
   $NICE python3 "$SRC/scripts/retention_rehearsal.py" fetch --spaces-file <staging's spaces.toml> \
-    --networks "$NETWORKS" --from "$DAY" --to "$DAY" --out "$OUT/spool" >> "$OUT/fetch.jsonl"
+    --networks "$NETWORKS" --from "$DAY" --to "$DAY" --out "$OUT/spool" >> "$OUT/fetch.jsonl" \
+    || { echo "fetch failed on $DAY"; break; }
   $NICE "$ATLAS" archive rebuild --spool "$OUT/spool" --from "$DAY" --to "$DAY" \
-    --database-file "$STAGING_DB" --mmdb <the release file for $DAY> >> "$OUT/rebuild.jsonl"
+    --database-file "$STAGING_DB" --mmdb <the release file for $DAY> > "$OUT/rebuild-$DAY.json" \
+    || { echo "rebuild failed on $DAY: its spool is kept"; break; }
+  cat "$OUT/rebuild-$DAY.json" >> "$OUT/rebuild.jsonl"
   rm -rf "$OUT/spool/${DAY//-//}"
 done
 ```
@@ -201,8 +216,9 @@ done
   a missing day is a STOP for the dataset (choose another network).
 - `rebuild` reports `runs`, `imported`, `unlinked` and `not_enriched`. Record them per day.
   `not_enriched` above a handful is a STOP: the release file is wrong for that day.
-- A stopped loop can resume: fetch skips what `fetched.txt` lists and the rebuild skips runs
-  already stored.
+- A failed day stops the loop and keeps its spool. Resume from that day: fetch skips what
+  `fetched.txt` lists (the spool still holds it) and the rebuild skips runs already stored.
+  Read each day's `not_enriched` before going on.
 - Set `T` from the last loaded hour: `export T=<YYYY-MM-DDTHH:00:00Z>`.
 
 ### Step 2. Purge the raw days older than 30 days
@@ -242,8 +258,8 @@ that read N/A or are empty, beside the known limits of section 3.
 
 ```sh
 systemctl --user is-active atlas-staging-orchestrator.service atlas-staging-calculate.scope
-bash scripts/server-setup.sh staging --ref $V25 --migrate-only
-bash scripts/server-setup.sh staging --ref $V25
+bash "$SETUP" staging --ref $V25 --migrate-only
+bash "$SETUP" staging --ref $V25
 snap S2 <API base>                               # v25 code serving the current build (S1b)
 build S2b; <wait>; snap S2b <API base>           # v25 at T, before the sweep
 ```
@@ -279,7 +295,8 @@ them here if they differ.
    ```
 
    (The orchestrator's INGEST-LOCK-LOG-3 sampler cannot run: the orchestrator is off.)
-3. **The real sweep**, by hand, in an HH:30–HH:55 gap (its own gap rule refuses otherwise):
+3. **The real sweep**, by hand, in an HH:30–HH:55 gap between builds (the sweep's own gap
+   rule, #1565, refuses outside it):
    `/usr/bin/time -f "%e s" -o "$OUT/sweep.time" $ATLAS db ip-retention --apply
    --database-file "$STAGING_DB" > "$OUT/sweep.json"`. It may stop at its budget or at the gap's
    end: run it again in the next gap until it reports nothing left. Record each run's summary
@@ -307,7 +324,7 @@ psql "<staging connection>" -X -v v24_checksum=<v24 schema checksum> \
   -f "$SRC/scripts/db/down-v25-to-v24.sql"                       # dry run: read its output
 psql "<staging connection>" -X -v v24_checksum=<v24 schema checksum> -v apply=1 \
   -f "$SRC/scripts/db/down-v25-to-v24.sql"
-bash scripts/server-setup.sh staging --ref $V24
+bash "$SETUP" staging --ref $V24
 build S4; <wait>; snap S4 <API base>
 python3 "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S4"
 ```

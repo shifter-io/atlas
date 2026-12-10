@@ -100,7 +100,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.action == "fetch":
-            spaces = Spaces.from_file(args.spaces_file)
+            spaces = Spaces.from_file(args.spaces_file, attempts=3)
             names = [n for n in args.networks.split(",") if n]
             report = fetch(spaces, names, args.first, args.last, args.out)
         else:
