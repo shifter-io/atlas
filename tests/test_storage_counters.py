@@ -59,7 +59,7 @@ async def test_a_run_is_counted_with_its_first_enrichment_and_only_then(database
     directory = await measurement(tmp_path / "a")
     done = ingest(directory, database, counters=True)  # no DB-IP anywhere: stored, not counted
     assert done["imported"] and done["counted_ip_rows"] == 0
-    assert counted(database) == (dict(zip(TABLES, (0, 0, 0, 0, 0), strict=True)), [])
+    assert counted(database) == (dict(zip(TABLES, (0, 0, 0), strict=True)), [])
     enrichment(directory)  # a retried upload or the backfill brings its enrichment
     done = ingest(directory, database, counters=True)
     assert not done["imported"] and done["counted_ip_rows"] == 1
@@ -67,7 +67,7 @@ async def test_a_run_is_counted_with_its_first_enrichment_and_only_then(database
     enrichment(directory, release="c" * 64)  # a second release adds labels, not a second count
     assert ingest(directory, database, counters=True)["enrichment_releases_added"] == 1
     tables, products = counted(database)
-    assert tables == dict(zip(TABLES, (0, 0, 0, 1, 2), strict=True))
+    assert tables == dict(zip(TABLES, (0, 1, 2), strict=True))
     assert [p[:3] for p in products] == [("residential", 3, 1)]
 
 

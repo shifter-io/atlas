@@ -148,7 +148,8 @@ def test_up_down_and_up_again(databases, tmp_path, monkeypatch):
         ]
         assert catalog(database) == expected
         v24_code(patch)  # the v24 import counts every IP as new to its pool and scope again
-        storage.ingest(daily_test(tmp_path / "back", 0, ips=60, repeats=20), database)
+        back = daily_test(tmp_path / "back", 7, ips=60, repeats=20, provider="net-c")
+        storage.ingest(back, database)
         ((pools, scopes),) = rows(database, MEMBERS)
         assert pools > 0 and scopes > 0
     up = migrate(database)
