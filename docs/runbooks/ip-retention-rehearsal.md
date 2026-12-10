@@ -190,7 +190,8 @@ snap() {  # snap <label> <API base>; PLAN=1 snap ... prints the plan first
   fi
   cmp "$OUT/routes-S1.json" "$OUT/routes-$1.json" || { echo "STOP: routes differ from S1"; return 1; }
   [ -z "$PLAN" ] || "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --plan
-  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --out "$OUT/$1"
+  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --out "$OUT/$1" \
+    || { echo "STOP: $1 has a non-2xx or an unasked route (run snap $1 again to resume)"; return 1; }
   "$PY" -c 'import json, sys; from datetime import datetime as d; a = json.load(open(sys.argv[1]))["asOf"]
 sys.exit(a is None or d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1/snapshot.json" "$T" \
     || { echo "STOP: $1 is not at T"; return 1; }

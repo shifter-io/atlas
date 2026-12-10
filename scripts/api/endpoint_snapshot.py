@@ -130,6 +130,16 @@ def api_as_of(client: Client) -> str | None:
     return as_of if isinstance(as_of, str) else None
 
 
+def _start_as_of(client: Client, out: Path) -> str | None:
+    """The as-of at the start, kept in the manifest until the end; None when a resume finds
+    an earlier run's other as-of (its answers came from another build)."""
+    as_of, manifest = api_as_of(client), out / sd.MANIFEST
+    if manifest.exists():
+        return as_of if _manifest_as_of(out) == as_of else None
+    sd.write_private(manifest, json.dumps({"asOf": as_of, "planned": {}}))
+    return as_of
+
+
 def load_routes(path: Path | None) -> dict:
     if path is None:
         cmd = ["go", "run", "./cmd/siteapi", "routes", "--json"]
@@ -143,12 +153,10 @@ def snapshot(args: argparse.Namespace) -> int:
     listing = load_routes(args.routes)
     routes, volatile, unvaried = listing["routes"], sd.load_volatile(args.volatile), set()
     snap = Snapshot(Client(args), None if args.plan else args.out, volatile)
+    as_of = None if args.plan else _start_as_of(snap.client, args.out)
     src = sp.discover(snap, {r["pattern"]: r for r in routes}, listing["kinds"], args.max_values)
     if args.plan:
         return print_plan(routes, src, unvaried, args.rate)
-    as_of = api_as_of(snap.client)
-    if (args.out / sd.MANIFEST).exists() and _manifest_as_of(args.out) != as_of:
-        as_of = None  # a resume whose earlier answers came from another build
     for route in sorted(routes, key=sp.needs_places):
         if sp.needs_places(route):
             reqs = sp.plan_places(route, src, listing["ranges"], args.max_values)

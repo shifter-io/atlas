@@ -25,7 +25,8 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
   is cut short counts as one), waiting `Retry-After` or 1, 2, 4 ... seconds. Run it again with
   the same `--out` to resume: only requests whose saved answer is missing or not 2xx are asked
   again. It prints a summary (`requests`, `resumed`, `non2xx`, `bytes`, `variants`, `notAsked`,
-  `unvaried`, `asOf`) and exits 1 when any answer is not 2xx or a route got no request (a source the API under test lists nothing for).
+  `unvaried`, `asOf`) and exits 1 when any answer is not 2xx or a route got no request (a
+  source the API under test lists nothing for).
 - **`--plan`** prints the requests each route will get and the time at `--rate`, then stops.
   Extra pages and the place answers are found while asking, so they come on top of the count.
 - **`--max-values N`** keeps the first N values of each index list (networks, countries,
@@ -43,9 +44,10 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
   which needs a Go toolchain: only on a development checkout. On a server always pass the
   deployed binary's list, so the routes are exactly those of the API under test.
 - **The as-of.** `**.asOf` is volatile, so a snapshot of a build at another time would compare
-  equal. So `snapshot` asks `/v1/meta` before and after the run and records its
-  `snapshot.asOf` as `asOf` in `snapshot.json`: null when there is none, when the two differ (a
-  build landed during the run) or when a resume finds an earlier run's as-of. `compare` prints
+  equal. So `snapshot` asks `/v1/meta` first and last and records its `snapshot.asOf` as
+  `asOf` in `snapshot.json` (written at the start too, so a stopped run keeps it): null when
+  there is none, when the two differ (a build landed during the run) or when a resume finds
+  another as-of in the folder. `compare` prints
   both and fails unless they are the same; `--allow-asof-change` (printed) compares two builds
   at different times on purpose.
 
