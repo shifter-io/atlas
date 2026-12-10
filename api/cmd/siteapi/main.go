@@ -50,6 +50,7 @@ commands:
   explain      time every API statement with EXPLAIN ANALYZE (read-only role)
   bench        time every page's requests against a running siteapi
   cdn-purge    purge the CDN's copies of the data answers once (after a deploy's switch)
+  routes       print every GET route with its parameters as JSON (scripts/api/endpoint_snapshot.py)
 
 run "siteapi <command> -h" for flags`)
 }
@@ -114,6 +115,8 @@ func main() {
 		err = runBench(args)
 	case "cdn-purge":
 		err = cdnPurge(args)
+	case "routes":
+		err = routesCmd(args)
 	case "-h", "--help", "help":
 		usage()
 		return

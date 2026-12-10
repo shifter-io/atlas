@@ -1,0 +1,19 @@
+# Volatile fields of the API answers (ENDPOINT-COMPARE-1, scripts/api/endpoint_snapshot.py).
+# endpoint_snapshot.py removes them before it saves an answer and again before it compares two.
+#
+# One line per field: <route> <path>  # <reason>
+#   <route>  a route pattern as `siteapi routes --json` prints it (/v1/networks/{slug}), or * for all
+#   <path>   keys joined by "."; [] is any list item, * any key, ** any depth (**.generatedAt)
+# A line without a reason is refused. Only a field that changes between two builds of the same
+# data belongs here; any other difference is a finding. Adding a line needs review (the PR that
+# adds it says why the field moves without a data change).
+
+*            **.generatedAt   # the build's wall-clock time: every rebuild sets it
+*            **.builtAt       # the build's or the binary's time: every rebuild or release sets it
+*            **.asOf          # the calculation's as-of time: a live API moves it every run (the rehearsal fixes it with --as-of)
+*            **.snapshotId    # the published calculation's id: a recalculation of the same data gets a new one
+*            **.runId         # the calculation run's id: a recalculation of the same data gets a new one
+/v1/meta     snapshot.id      # the published calculation's id, as snapshotId
+/v1/version  revision         # the dataset file's SHA-256: the file holds generatedAt, so every rebuild changes it
+/healthz     revision         # the binary's git revision: a release changes it
+/healthz     version          # the server's build counter: every rebuild and restart counts on
