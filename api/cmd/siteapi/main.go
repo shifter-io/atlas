@@ -116,7 +116,7 @@ func main() {
 	case "cdn-purge":
 		err = cdnPurge(args)
 	case "routes":
-		err = routesCmd(args)
+		err = writeRoutes(os.Stdout, args)
 	case "-h", "--help", "help":
 		usage()
 		return

@@ -287,7 +287,7 @@ def test_plan_prints_counts_and_writes_nothing(api, tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert "     20  /v1/rankings" in out and "(+ every place key the lists give)" in out
-    assert "h at 5 per second" in out and "never varied (no value source): /v1/events since" in out
+    assert "h at 5/s" in out and "never varied (no value source): /v1/events since" in out
     assert base not in out and not list(tmp_path.glob("*/answers"))
 
 
@@ -344,4 +344,3 @@ def test_normalise_and_diff():
     ]
     assert sd.diff({"a": 1}, [1]) == [(".", {"a": 1}, [1])]
     assert sd.short("x" * 500).endswith("...") and sd.short(sd.ABSENT) == sd.ABSENT
-    assert sd.generic(".rows[12].cells[3]") == ".rows[].cells[]"

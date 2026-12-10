@@ -1,5 +1,5 @@
-"""Planning the requests of endpoint_snapshot.py (ENDPOINT-COMPARE-1): the values each route is
-asked with, read from the API under test's own index answers, and every variant of a route."""
+"""The requests of endpoint_snapshot.py (ENDPOINT-COMPARE-1): each route's values, read from the
+API under test's own index answers, and every variant of a route."""
 
 from __future__ import annotations
 
@@ -10,25 +10,17 @@ from typing import Any
 
 import snapshot_diff as sd
 
-# Kept as they are in a path segment, as Go's url.PathEscape keeps them (the API's canonical form).
-PATH_SAFE = "$&+:=@"
+PATH_SAFE = "$&+:=@"  # kept in a path segment, as Go's url.PathEscape (the canonical form)
 # Path values that name content (a hash): the request id keeps the placeholder, so two
 # snapshots of different data still pair the same request.
 OPAQUE_SOURCES = {"dataset-file", "methodology"}
-INDEX_ROUTES = [
-    "/v1/networks",
-    "/v1/countries",
-    "/v1/targets",
-    "/v1/coverage",
-    "/v1/meta",
-    "/v1/dataset",
-]
+INDEX_ROUTES = ["/v1/networks", "/v1/countries", "/v1/targets", "/v1/coverage", "/v1/meta"]
 
 
 @dataclass
 class Request:
-    id: str  # the request, stable across data: path and sorted query
-    route: str  # the route pattern
+    id: str  # stable across data: the path (opaque values as their placeholder) and sorted query
+    route: str
     url: str  # path and query as sent
     path_values: dict[str, str]
     query: dict[str, str]
@@ -46,22 +38,15 @@ def make_request(route: dict, path_values: dict[str, str], query: dict[str, str]
     return Request(ident + tail, route["pattern"], path + tail, path_values, query)
 
 
-def _body(rec: dict) -> dict:
+def body_of(rec: dict) -> dict:
     return rec["body"] if sd.ok_status(rec["status"]) and isinstance(rec["body"], dict) else {}
 
 
-def _name(url_path: str | None) -> list[str]:
-    return [url_path.rsplit("/", 1)[-1]] if url_path else []
-
-
-def discover(
-    snap: Any, by_pattern: dict[str, dict], kinds: list[str], cap: int | None
-) -> dict[str, Any]:
+def discover(snap: Any, routes: dict[str, dict], kinds: list[str], cap: int | None) -> dict:
     """The values the API under test lists in its own index answers, by source name."""
-    recs = {
-        p: snap.fetch(make_request(by_pattern[p], {}, {})) for p in INDEX_ROUTES if p in by_pattern
+    body = {
+        p: body_of(snap.fetch(make_request(routes[p], {}, {}))) for p in INDEX_ROUTES if p in routes
     }
-    body = {p: _body(r) for p, r in recs.items()}
     nets = [
         (n["slug"], n.get("kinds") or [n.get("kind", "")])
         for n in body.get("/v1/networks", {}).get("networks", [])
@@ -69,89 +54,72 @@ def discover(
     nets = nets[:cap]
     countries = [c["countryCode"] for c in body.get("/v1/countries", {}).get("countries", [])][:cap]
     method = (body.get("/v1/meta", {}).get("snapshot") or {}).get("methodologyUrl")
-    dataset = recs.get("/v1/dataset")
+    ds = (
+        snap.fetch(make_request(routes["/v1/dataset"], {}, {})) if "/v1/dataset" in routes else None
+    )
     return {
         "networks": [slug for slug, _ in nets],
         "network-kinds": dict(nets),
+        "search": [s for s, _ in nets],
         "countries": countries,
-        "targets": [t["id"] for t in body.get("/v1/targets", {}).get("targets", [])][:cap],
-        "coverage": [p["id"] for p in body.get("/v1/coverage", {}).get("providers", [])][:cap],
-        "methodology": _name(method),
-        "dataset-file": _name(dataset["final"])
-        if dataset and sd.ok_status(dataset["status"])
-        else [],
-        "search": [slug for slug, _ in nets],
         "query": [countries[0].lower()] if countries else ["as"],
         "kinds": kinds,
+        "targets": [t["id"] for t in body.get("/v1/targets", {}).get("targets", [])][:cap],
+        "coverage": [p["id"] for p in body.get("/v1/coverage", {}).get("providers", [])][:cap],
+        "methodology": [method.rsplit("/", 1)[-1]] if method else [],
+        "dataset-file": [ds["final"].rsplit("/", 1)[-1]]
+        if ds and sd.ok_status(ds["status"])
+        else [],
         "places": {},  # (dimension, range) -> keys, filled from the place lists asked
     }
 
 
-def path_combos(route: dict, src: dict) -> list[dict[str, str]]:
-    """Every combination of route's path values; a {slug} network is each network and all."""
-    lists = []
-    for p in route["path"]:
-        vals = p.get("values") or src.get(p.get("source"), [])
-        if p.get("source") == "networks":
-            vals = [*vals, "all"]
-        lists.append([(p["name"], v) for v in vals])
-    return [dict(c) for c in itertools.product(*lists)]
-
-
 def param_values(p: dict, path_values: dict[str, str], src: dict) -> list[str] | None:
-    """The values to ask query parameter p with; None for one that is never varied."""
+    """The values to ask parameter p with (a {slug} network: each network and all); None for a
+    parameter that is never varied."""
     if p.get("values"):
         return p["values"]
-    source = p.get("source")
-    if p["name"] == "kind" and source == "kinds" and "slug" in path_values:
-        # A network answers its own kinds; "all" only its default.
-        return src["network-kinds"].get(path_values["slug"], [])
-    vals = src.get(source)
-    return vals if isinstance(vals, list) else None
+    if p["name"] == "kind" and p.get("source") == "kinds" and "slug" in path_values:
+        return src["network-kinds"].get(path_values["slug"], [])  # its own kinds; all: none
+    vals = src.get(p.get("source"))
+    return [*vals, "all"] if p.get("source") == "networks" and path_values is None else vals
 
 
 def plan_route(route: dict, src: dict, unvaried: set[str]) -> list[Request]:
     """route's requests: every path combination, each with every range x kind (none given
-    included), and with every other parameter alone at each of its values. Pages follow."""
+    included) and with every other parameter alone at each of its values. Pages come later."""
     out = []
-    for pv in path_combos(route, src):
+    paths = [[(p["name"], v) for v in param_values(p, None, src) or []] for p in route["path"]]
+    for pv in map(dict, itertools.product(*paths)):
         axes, others = [], []
         for p in (q for q in route["query"] if q["name"] != "page"):
             vals = param_values(p, pv, src)
-            if vals is None:
+            if not isinstance(vals, list):
                 unvaried.add(f"{route['pattern']} {p['name']}")
-                continue
-            (axes if p["name"] in ("range", "kind") else others).append((p["name"], vals))
+            else:
+                (axes if p["name"] in ("range", "kind") else others).append((p["name"], vals))
         for combo in itertools.product(*[[None, *v] for _, v in axes]):
-            out.append(
-                make_request(
-                    route,
-                    pv,
-                    {n: v for (n, _), v in zip(axes, combo, strict=True) if v is not None},
-                )
-            )
-        for name, vals in others:
-            out.extend(make_request(route, pv, {name: v}) for v in vals)
+            query = {n: v for (n, _), v in zip(axes, combo, strict=True) if v is not None}
+            out.append(make_request(route, pv, query))
+        out.extend(make_request(route, pv, {n: v}) for n, vals in others for v in vals)
     return out
 
 
 def plan_places(route: dict, src: dict, ranges: list[str], cap: int | None) -> list[Request]:
     """The place answers of every place key the lists gave, in each range it was seen in."""
-    out = []
     dims = next(p.get("values", []) for p in route["path"] if p["name"] == "dimension")
-    for dim, rng in itertools.product(dims, [None, *ranges]):
-        keys = sorted(src["places"].get((dim, rng or "30d"), set()))[:cap]
-        out.extend(
-            make_request(route, {"dimension": dim, "key": k}, {"range": rng} if rng else {})
-            for k in keys
-        )
-    return out
+    return [
+        make_request(route, {"dimension": dim, "key": k}, {"range": rng} if rng else {})
+        for dim, rng in itertools.product(dims, [None, *ranges])
+        for k in sorted(src["places"].get((dim, rng or "30d"), set()))[:cap]
+    ]
 
 
-def _collect_places(body: dict, src: dict) -> None:
+def collect_places(body: dict, src: dict) -> dict:
     if body.get("dimension") in ("city", "region") and isinstance(body.get("rows"), list):
         keys = src["places"].setdefault((body["dimension"], body.get("range", "30d")), set())
         keys.update(r["key"] for r in body["rows"] if isinstance(r, dict) and "key" in r)
+    return body
 
 
 def fetch_all(
@@ -160,17 +128,12 @@ def fetch_all(
     """Asks reqs and, for a paged answer asked without page=, its other pages."""
     paged = any(p["name"] == "page" for p in route["query"])
     for req in reqs:
-        body = _body(snap.fetch(req))
-        _collect_places(body, src)
-        pages = body.get("pages") if paged and "page" not in req.query else None
-        last = min(pages, max_pages or pages) if isinstance(pages, int) else 1
+        pages = collect_places(body_of(snap.fetch(req)), src).get("pages")
+        more = paged and "page" not in req.query and isinstance(pages, int)
+        last = min(pages, max_pages or pages) if more else 1
         for n in range(2, last + 1):
-            _collect_places(
-                _body(
-                    snap.fetch(make_request(route, req.path_values, {**req.query, "page": str(n)}))
-                ),
-                src,
-            )
+            page = make_request(route, req.path_values, {**req.query, "page": str(n)})
+            collect_places(body_of(snap.fetch(page)), src)
 
 
 def needs_places(route: dict) -> bool:
