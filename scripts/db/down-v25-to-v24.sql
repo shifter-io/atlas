@@ -10,8 +10,9 @@
 --   2. refuses unless schema_versions holds exactly one record, version 25, and pool_ips,
 --      scope_ips and every ip_observations → ip_addresses key are absent; it prints the record;
 --   3. refuses while a calculation (advisory 817452908, run_lock.KEY, or 817452902, rollups.LOCK)
---      or anyone else (817452901, the ingest lock) holds its lock, and when it cannot lock the
---      tables it changes within lock_timeout;
+--      or anyone else (817452901, the ingest lock, or 817452907, batches.PLAN_LOCK, which the up
+--      step takes too) holds its lock, and when it cannot lock the tables it changes within
+--      lock_timeout;
 --   4. recreates pool_ips and scope_ips EMPTY, as v24 defines them (keys and foreign keys), and
 --      gives them to the roles that use ip_observations, so the v24 upload login (any name) can
 --      write them again: SELECT and INSERT to each role holding INSERT on it (the ingest role,
@@ -101,6 +102,10 @@ DO $$BEGIN
  IF NOT pg_try_advisory_xact_lock(817452901) THEN
   RAISE EXCEPTION 'refused: the ingest lock (advisory 817452901) is held: is the orchestrator '
    'still running? nothing was changed';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(817452907) THEN
+  RAISE EXCEPTION 'refused: the planner lock (advisory 817452907, batches.PLAN_LOCK) is held: is '
+   'the orchestrator still running? nothing was changed';
  END IF;
 END$$;
 DO $$BEGIN

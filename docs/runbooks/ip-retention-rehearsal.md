@@ -297,7 +297,7 @@ that read N/A or are empty, beside the known limits of section 3.
 
 ```sh
 systemctl --user is-active atlas-staging-orchestrator.service atlas-staging-calculate.scope
-bash "$SETUP" staging --ref $V25 --migrate-only
+bash "$SETUP" staging --ref $V25 --migrate-only   # always this, never a bare `atlas db-migrate`
 bash "$SETUP" staging --ref $V25
 snap S2 <API base>                               # v25 code serving the current build (S1b)
 build S2b; <wait>; snap S2b <API base>           # v25 at T, before the sweep
@@ -368,8 +368,9 @@ build S4; <wait>; snap S4 <API base>
 "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S4"
 ```
 
-Run the down step from the v25 checkout, before the deploy of `$V24` (a full deploy of the
-older commit stops first, naming the down step). Use the variable name the script's header
+Run the down step only with the orchestrator stopped (the check above; it also refuses while the
+ingest or planner lock is held), from the v25 checkout, before the deploy of `$V24` (a full
+deploy of the older commit stops first, naming the down step). Use the variable name the script's header
 gives; compute the checksum from `$V24` as that header says. S4 shows that the v24 code builds on
 the swept, rolled-back database and serves the same answers. Record the down step's output
 and duration.

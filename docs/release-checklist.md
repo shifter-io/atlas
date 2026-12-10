@@ -56,6 +56,8 @@ Staging first, the whole sequence; then production, the same:
    records the commit's version and checksum, removes the temporary venv and prints the next
    step. It never touches the live venv, the checkout, the units, the API or the droplet wheel.
    `--dry-run` prints the plan.
+   A migration runs always via `server-setup.sh --migrate-only`, never a bare `atlas db-migrate`:
+   that one sets no `lock_timeout` and can wait for ever on a lock, with others queued behind it.
 4. `bash scripts/server-setup.sh <env> --ref <commit>`: the full deploy, as for any release.
 5. Start the orchestrator (`systemctl --user start atlas[-staging]-orchestrator.service`) and
    check that it runs and the next calculation passes.
@@ -85,6 +87,9 @@ After it, the v24 import adds every IP to the recreated, empty pool and scope me
 so `db-status` shows the frozen `unique_ips` counts of pools and scopes jumping (they count each
 IP a second time). That is expected after the rollback, not data damage, and it is not
 corrected.
+The down step runs only with the orchestrator stopped. It puts the key back on each partition on
+PostgreSQL 17 and on the parent on 18 or newer; CI, staging and production run 17, so the 18
+path is a known untested limit.
 
 ## Before asking for a production deploy
 
