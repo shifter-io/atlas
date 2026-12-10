@@ -326,13 +326,18 @@ def _release(conn):
     conn.execute(f"SELECT pg_advisory_unlock_shared({INGEST_LOCK})")
 
 
+def _take(conn, marks):
+    """Queue taking the ingest lock shared for the session."""
+    marks.mark(conn, "start")  # each mark closes its stage (storage_locks)
+    conn.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
+    marks.mark(conn, "ingest_shared")
+
+
 def _begin(conn, pipeline, runs, marks):
     """Take the ingest lock shared for the session, then read under it alone, in one round trip,
     the batch's stored runs (STORED rows) and the names of the partitions found: what the shared
     step (_share) stages."""
-    marks.mark(conn, "start")  # each mark closes its stage (storage_locks)
-    conn.execute(f"SELECT pg_advisory_lock_shared({INGEST_LOCK})")
-    marks.mark(conn, "ingest_shared")
+    _take(conn, marks)
     version = conn.execute("SELECT max(version) FROM schema_versions")
     stored = conn.execute(storage_batch.STORED, ([run.run_id for run in runs],))
     # The names partition() looks for: the month's partition, then the day's.
@@ -349,18 +354,22 @@ def _begin(conn, pipeline, runs, marks):
 
 def _locked(conn, pipeline, runs, marks):
     """Open the import's transaction under its networks' locks and its runs', in one order, and
-    read the stored runs again under them, in the shared step's round trip; every read after the
-    locks (READ COMMITTED) sees every import of the networks committed before. JIT is off for it:
-    compiling took as long as the enrichment insert itself, while the network's lock is held
-    (CALC-PERF-1)."""
+    read the stored runs again under them, in the shared step's round trip, with the schema's
+    version (a new day's partitions let the ingest lock go); every read after the locks (READ
+    COMMITTED) sees every import of the networks committed before. JIT is off for it: compiling
+    took as long as the enrichment insert itself, while the network's lock is held (CALC-PERF-1).
+    """
     conn.execute("BEGIN")
     conn.execute("SET LOCAL jit=off")
     conn.execute(NETWORK_LOCKS, (sorted({run.provider for run in runs}),))
     marks.mark(conn, "network")
     conn.execute(RUN_LOCKS, ([run.run_id for run in runs],))
     marks.mark(conn, "run")
+    version = conn.execute("SELECT max(version) FROM schema_versions")
     stored = conn.execute(storage_batch.STORED, ([run.run_id for run in runs],))
     storage_batch.sync(conn, pipeline)
+    if version.fetchone()[0] != SCHEMA_VERSION:
+        raise ValueError("Database schema requires db-migrate or a rebuild before import")
     return stored.fetchall()
 
 
@@ -371,10 +380,11 @@ def _create_partitions(conn, pipeline, missing, owner_file=None):
     meanwhile (it would deadlock), and two imports needing one day would wait for each other's
     shared lock. With owner_file, over a connection of that file's login, the partitions' owner,
     for an import whose own login may only add rows (SEC-INGEST-ROLE-1); the shared lock goes
-    first, so the exclusive lock never waits for it. The next _begin takes it again."""
+    first, so the exclusive lock never waits for it. _take takes it again, and the read under the
+    locks (_locked) finds any run stored and any migration meanwhile."""
     _release(conn)
     if owner_file is None:
-        _exclusively(conn, missing)  # sent with the next begin
+        _exclusively(conn, missing)  # sent with the shared step
         return
     storage_batch.sync(conn, pipeline)
     with connect(owner_file) as owner:
@@ -413,8 +423,8 @@ def _stored(runs, conn, partitions_file, marks):
     """Store read runs in one transaction under the locks and four round trips on conn: the shared
     lock with the reads under it; the shared step (_share) with the locks and the reads under
     them; every statement of the batch; the scope totals with COMMIT. A batch that needs a new
-    day's partitions creates them first and reads again (one more round trip; with
-    partitions_file, over a connection of that file's login)."""
+    day's partitions creates them first, in the shared step's round trip (with partitions_file,
+    over a connection of that file's login, after one more round trip)."""
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
     with conn.pipeline() as pipeline:
         stored, existing = _begin(conn, pipeline, runs, marks)
@@ -422,7 +432,8 @@ def _stored(runs, conn, partitions_file, marks):
         if missing:
             _create_partitions(conn, pipeline, missing, partitions_file)
             marks.mark(conn, "partition")
-            stored, existing = _begin(conn, pipeline, runs, marks)
+            _take(conn, marks)
+            existing |= {name for _, name, _, _ in missing}
         fresh = storage_batch.existing(runs, stored)
         checks = _share(conn, runs, marks)
         again = _locked(conn, pipeline, runs, marks)

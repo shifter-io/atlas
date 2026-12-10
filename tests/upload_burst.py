@@ -84,9 +84,9 @@ HOLDS = (
 # Per sample: the sessions waiting on another transaction's rows in INSERT INTO ip_enrichment
 # while holding a network's lock, and those waiting on rows without holding one (the shared step).
 SPLIT_WAITS = (
-    "SELECT count(*) FILTER (WHERE a.query LIKE 'INSERT INTO ip_enrichment%' AND h.pid IS NOT "
-    "NULL),count(*) FILTER (WHERE h.pid IS NULL) FROM pg_stat_activity a LEFT JOIN (SELECT "
-    "DISTINCT pid FROM pg_locks WHERE locktype='advisory' AND granted "
+    "SELECT count(*) FILTER (WHERE starts_with(a.query,'INSERT INTO ip_enrichment') AND "
+    "h.pid IS NOT NULL),count(*) FILTER (WHERE h.pid IS NULL) FROM pg_stat_activity a "
+    "LEFT JOIN (SELECT DISTINCT pid FROM pg_locks WHERE locktype='advisory' AND granted "
     f"AND classid={NETWORK_LOCK}::oid AND objsubid=2) h USING(pid) WHERE "
     "a.datname=current_database() AND a.wait_event_type='Lock' AND a.wait_event='transactionid'"
 )

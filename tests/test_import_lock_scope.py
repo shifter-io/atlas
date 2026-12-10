@@ -38,7 +38,9 @@ NETWORK_WAITS = (
     f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND {HERE} AND NOT granted "
     f"AND classid={storage.NETWORK_LOCK} AND objsubid=2"
 )
-STAGED = "SELECT count(*) FROM pg_class WHERE relpersistence='t' AND relname LIKE 'incoming%'"
+STAGED = (
+    "SELECT count(*) FROM pg_class WHERE relpersistence='t' AND starts_with(relname,'incoming')"
+)
 RUN_ROWS = ("test_runs", "ip_observations", "product_ips", "run_enrichments", "run_buckets")
 
 
@@ -262,9 +264,9 @@ def test_a_failed_import_closes_its_session_and_leaves_only_shared_rows(
 @pytest.mark.parametrize("owner", [False, True])
 def test_an_import_creating_partitions_ends_holding_no_lock(owner, database, tmp_path, monkeypatch):
     """A new day's partitions (over the import's connection or the owner's login): the import
-    lets its shared lock go for the creation, takes it again, reads again and only then adds its
-    shared rows (a sweep may have come between), and ends holding none, marked in the new
-    order (IMPORT-LOCK-SCOPE-2)."""
+    lets its shared lock go for the creation, takes it again and only then adds its shared rows
+    (a sweep may have come between), and ends holding none, marked in the new order
+    (IMPORT-LOCK-SCOPE-2: no second read; the one under the locks finds what changed)."""
     stages = recorded(monkeypatch)
     runs = storage._read_all([small(tmp_path / "a", 0)], None, True)
     with connect(database) as conn:

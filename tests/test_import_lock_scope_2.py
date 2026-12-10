@@ -37,7 +37,7 @@ pytest_plugins = ["test_storage"]
 
 CHECKING = (
     "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND "
-    "wait_event_type='Lock' AND query LIKE 'CREATE TEMP TABLE incoming_checks%'"
+    "wait_event_type='Lock' AND starts_with(query,'CREATE TEMP TABLE incoming_checks')"
 )
 
 
