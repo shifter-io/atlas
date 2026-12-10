@@ -1,0 +1,27 @@
+# Volatile paths of the data fingerprint (API-DATA-FINGERPRINT-1, scripts/api/data_fingerprint.py).
+# data_fingerprint.py removes them from each row's jsonb before it hashes the row.
+#
+# One line per path: <schema.table> <column>[.<key>|.[]|.*]...  # <reason>
+#   <column>  a column of the table; a text column holding JSON (api_head) is read as jsonb
+#   .<key>    an object key, .[] each array item, .* each object value; the last step is a key
+# A line without a reason is refused, and so is a table the API does not read or a column the
+# table lacks. A path belongs here only when it is (1) an id or a time that every build of the
+# same data gets anew, or (2) read by no API query, with the proof in its reason. Any other
+# difference is a finding. Adding a line needs review: the pull request says why it moves.
+
+public.current_calculation   build_id          # (1) the served build's id: every build gets a new one
+public.calculation_builds    build_id          # (1) every build gets a new id (identity)
+public.calculation_builds    created_at        # (1) the build's wall-clock time (load.go reads it as build_created_at, itself a per-build time)
+public.calculation_builds    input_hash        # (2) the build's inputs digest (holds the implementation id): `grep -rn input_hash api/` finds only the testdb fixture, no query
+public.calculated_snapshots  build_id          # (1) the build's id, as calculation_builds
+public.calculated_snapshots  content_hash      # (1) the digest of the head, which holds snapshot_id and generated_at: new in every build
+public.calculated_snapshots  payload.snapshot_id      # (1) the build's id in its head
+public.calculated_snapshots  payload.generated_at     # (1) the build's wall-clock time in its head
+public.calculated_snapshots  payload.networks.[].windows.*.lists.id  # (1) the network list's id: netlists.py writes each build's lists anew
+public.calculated_snapshots  api_head.snapshot_id     # (1) as payload.snapshot_id, in the head the API reads
+public.calculated_snapshots  api_head.generated_at    # (1) as payload.generated_at
+public.calculated_snapshots  api_head.networks.[].windows.*.lists.id  # (1) as payload's list ids
+public.calculated_lists      list_id           # (1) new in every build (netlists.py); its rows carry the list's key instead
+public.calculated_lists      created_build     # (1) the id of the build that wrote the list
+public.calculated_lists      created_at        # (1) the list's wall-clock write time
+public.calculated_list_rows  list_id           # (1) as calculated_lists.list_id; replaced by the list's (product_id, cohort, window_hours)

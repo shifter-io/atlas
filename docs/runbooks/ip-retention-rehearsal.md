@@ -2,8 +2,20 @@
 
 This runbook rehearses on staging what production will get from the IP retention cards:
 schema v25 (IP-RETENTION-2) and the first real sweep (IP-RETENTION-3). Staging runs it on more
-than 31 days of real data. It compares every API endpoint before and after (ENDPOINT-COMPARE-1)
-and rehearses the rollback. The owner's condition (10 Dec): "tested properly on STAGING … test
+than 31 days of real data. It compares every API endpoint before and after, in two layers taken
+together (API-DATA-FINGERPRINT-1), and rehearses the rollback:
+
+- **HTTP** (ENDPOINT-COMPARE-1, `scripts/api/endpoint_snapshot.py --max-pages 3`): every route
+  and every value of its parameters, field by field, with the first 3 pages of each paged list
+  and its paging metadata. Every page of every list would be 80-150 k requests, 12-20 h at the
+  rate the shared host allows, for each of S1 … S4.
+- **Data** (`scripts/api/data_fingerprint.py`): a count and an order-independent hash of every
+  row the API can read: the tables of `src/atlas/dbserver/api_tables.txt` and schema `site`,
+  the API's login reading nothing else (`db-server check`, `TestAPIRoleIsRefused`), and of the
+  build tables the served build, its 30-day rank history and its network lists. The API's code
+  is the same in S1 … S4 (`api/` has no Go change between `$V24` and v25), so at the same T
+  equal readable rows mean equal answers on every deeper page too.
+ The owner's condition (10 Dec): "tested properly on STAGING … test
 every single endpoint before and after and compare results". **Nothing of v25 or the sweep
 reaches production before this rehearsal passes.**
 
@@ -18,7 +30,8 @@ reaches production before this rehearsal passes.**
 
 ## 1. What must hold, and why
 
-**Expected difference: NONE**, apart from the fields in `scripts/api/volatile-fields.txt`.
+**Expected difference: NONE**, apart from the fields in `scripts/api/volatile-fields.txt`
+and the paths in `scripts/api/fingerprint-volatile.txt`.
 
 - The sweep deletes only `product_ips` rows whose `last_seen` is before the cutoff, then the
   `ip_enrichment` and `ip_addresses` rows nothing refers to any more. Such an IP was last seen
@@ -145,6 +158,7 @@ export V24=9af7da99   # schema v24, the first commit with `siteapi routes`, the 
 export V25=<the main commit with #1564, #1565 and #1566>
 export SETUP=<the operator's usual deploy checkout, at $V25>/scripts/server-setup.sh
 export API_DIR=~/atlas/staging/api   # server-setup.sh's API folder: blue, green, serving
+export API_DB=<the staging API's own database file; without one, a read-only login's>
 ```
 
 `$V24` is not production's release: that one (ff828fee) has no `siteapi routes` command, which
@@ -191,12 +205,27 @@ snap() {  # snap <label> <API base>; PLAN=1 snap ... prints the plan first
     echo "$1: routes from $ROUTES_BUILT" >> "$OUT/routes-source.txt"
   fi
   cmp "$OUT/routes-S1.json" "$OUT/routes-$1.json" || { echo "STOP: routes differ from S1"; return 1; }
-  [ -z "$PLAN" ] || "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --plan
-  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --out "$OUT/$1" \
+  [ -z "$PLAN" ] || "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --max-pages 3 --plan
+  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --max-pages 3 --out "$OUT/$1" \
     || { echo "STOP: $1 has a non-2xx or an unasked route (run snap $1 again to resume)"; return 1; }
   "$PY" -c 'import json, sys; from datetime import datetime as d; a = json.load(open(sys.argv[1]))["asOf"]
 sys.exit(a is None or d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1/snapshot.json" "$T" \
     || { echo "STOP: $1 is not at T"; return 1; }
+}
+
+fp() {  # fp <label>: the data fingerprint of the build the API serves, after its snap
+  $NICE "$PY" "$SRC/scripts/api/data_fingerprint.py" fingerprint --database-file "$API_DB" \
+    --expect-dbname proxy_reviews_staging --out "$OUT/$1.fingerprint.json" \
+    || { echo "STOP: $1's fingerprint failed (run fp $1 again to resume)"; return 1; }
+  "$PY" -c 'import json, sys; from datetime import datetime as d; a = json.load(open(sys.argv[1]))["build"]["asOf"]
+sys.exit(d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1.fingerprint.json" "$T" \
+    || { echo "STOP: $1's fingerprint is not at T"; return 1; }
+}
+
+both() {  # both <A> <B>: both layers compared; each must exit 0
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/$1" "$OUT/$2"
+  "$PY" "$SRC/scripts/api/data_fingerprint.py" compare \
+    "$OUT/$1.fingerprint.json" "$OUT/$2.fingerprint.json"
 }
 ```
 
@@ -209,6 +238,16 @@ sys.exit(a is None or d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT
   be the same for S1 … S4 (`cmp`): v25 changes no route.
 - **The plan** (`PLAN=1 snap …`, optional, for S1 at least): the request count per route and the
   time at the rate, before the snapshot starts.
+- **The same options in every Sx:** `--max-pages 3` and nothing else (never `--max-values`), so
+  every snapshot asks the same requests.
+- **The fingerprint** (`fp`) is taken after `snap`, of the build the API serves then, with the
+  staging API's own login (`$API_DB`): what that login cannot read is not part of any answer.
+  It is read only (a read-only session, `--expect-dbname`), waits in HH:53–HH:15 between
+  tables (rule 5), prints each table's rows and seconds, and resumes: run `fp <label>` again
+  with the same file. It refuses a served build that is not a v4 build. A build published while
+  it runs makes it exit 1 and start again from nothing. Record each table's seconds: the first
+  run is the measure of its cost. A table that reaches the 30-minute statement timeout is a
+  finding for the architect; never raise the timeout.
 - **The as-of.** `**.asOf` is a volatile field, so no comparison would show a build at the
   wrong time. The snapshot records `/v1/meta`'s `snapshot.asOf`, asked before and after the
   run, in its `snapshot.json` (null when the two differ or a resume mixes builds). `snap` stops
@@ -284,9 +323,9 @@ Then take **the counts before** (section 5, "Rows and sizes").
 ### Step 3. S1 on v24, and S1b (determinism)
 
 ```sh
-build S1; <wait for /healthz>; snap S1 <API base>
-build S1b; <wait>; snap S1b <API base>
-"$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S1b"
+build S1; <wait for /healthz>; snap S1 <API base>; fp S1
+build S1b; <wait>; snap S1b <API base>; fp S1b
+both S1 S1b
 ```
 
 S1b is a control: two builds of the same code at the same T must not differ. If they do, the
@@ -301,8 +340,8 @@ that read N/A or are empty, beside the known limits of section 3.
 systemctl --user is-active atlas-staging-orchestrator.service atlas-staging-calculate.scope
 bash "$SETUP" staging --ref $V25 --migrate-only   # always this, never a bare `atlas db-migrate`
 bash "$SETUP" staging --ref $V25
-snap S2 <API base>                               # v25 code serving the current build (S1b)
-build S2b; <wait>; snap S2b <API base>           # v25 at T, before the sweep
+snap S2 <API base>; fp S2                        # v25 code serving the current build (S1b)
+build S2b; <wait>; snap S2b <API base>; fp S2b   # v25 at T, before the sweep
 ```
 
 Record the migration's output and duration. `pool_ips` and `scope_ips` are gone and the
@@ -357,13 +396,12 @@ them here if they differ.
 ### Step 6. S3, and the comparisons
 
 ```sh
-build S3; <wait>; snap S3 <API base>
-for X in S2 S2b S3; do
-  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/$X"
-done
+build S3; <wait>; snap S3 <API base>; fp S3
+for X in S2 S2b S3; do both S1 "$X"; done
 ```
 
-Each comparison must exit 0 (no difference, no non-2xx in either snapshot). Keep each report.
+Each comparison must exit 0, in both layers (no difference, no non-2xx in either snapshot, no
+table whose count or hash differs). Keep each report.
 
 ### Step 7. The rollback: v24 again, and S4
 
@@ -374,8 +412,8 @@ psql "<staging connection>" -X -v v24_checksum=<v24 schema checksum> \
 psql "<staging connection>" -X -v v24_checksum=<v24 schema checksum> -v apply=1 \
   -f "$SRC/scripts/db/down-v25-to-v24.sql"
 bash "$SETUP" staging --ref $V24
-build S4; <wait>; snap S4 <API base>
-"$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/S1" "$OUT/S4"
+build S4; <wait>; snap S4 <API base>; fp S4
+both S1 S4
 ```
 
 Run the down step only with the orchestrator stopped (the check above; it also refuses while the
@@ -409,9 +447,18 @@ Everything goes to `$OUT/results.md`, from these files:
 | Build durations S1, S1b, S2b, S3, S4 | `*.build-time` |
 | Rows and sizes before and after the sweep | the queries below |
 | Proof queries, second dry run | step 5.4 |
-| Each comparison's summary line and report | `compare` |
+| Each comparison's summary line and report, both layers | `both` |
+| Each fingerprint's tables, rows and seconds, and its `scope` (builds, lists) | `*.fingerprint.json` |
+| The coverage statement (below) | this page |
 | The answers that are N/A or empty in S1 (the coverage list) | step 3 |
 | Production's build durations on the load days against the 7 days before | the build-trend lines |
+
+**The coverage statement**, copied into the results file: "Every endpoint" means every route
+and every value of its parameters, answered and compared field by field over HTTP (the first 3
+pages of each paged list, with its paging metadata), plus every row the API can read, compared
+by count and hash (the tables of `api_tables.txt` and schema `site`; of the build tables the
+served build, its 30-day rank history and its network lists). The API reads nothing else and its
+code is the same in every snapshot, so the deeper pages are covered by construction.
 
 **Rows and sizes**, before (after step 2) and after (after step 5). Rows are what matter: a
 delete frees space for reuse, it does not return it to the disk.
@@ -437,9 +484,10 @@ architect rules PASS or STOP and writes the owner's summary in plain words.
 
 **PASS** needs all of these:
 
-1. S1 = S1b, S1 = S2, S1 = S2b, S1 = S3 and S1 = S4: every `compare` exits 0, apart from the
-   volatile fields, with no `--allow-asof-change`; every snapshot's as-of is T and every one used
-   the same routes file.
+1. S1 = S1b, S1 = S2, S1 = S2b, S1 = S3 and S1 = S4 in both layers: every `compare` exits 0,
+   apart from the volatile fields and paths, with no `--allow-asof-change`; every snapshot's and
+   every fingerprint's as-of is T, and every snapshot used the same routes file and
+   `--max-pages 3`.
 2. No non-2xx answer in any snapshot.
 3. The sweep deleted rows from `product_ips` (and from `ip_enrichment` by E1 when the dataset
    has two releases), all with `last_seen` before the cutoff, and raised no invariant alert.
