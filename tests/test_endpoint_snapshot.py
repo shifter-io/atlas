@@ -77,6 +77,8 @@ class FakeAPI:
 
     def __init__(self):
         self.generated = "2026-12-10T00:00:00Z"
+        self.as_of = "2026-12-09T23:00:00Z"
+        self.cut_first: dict[str, int] = {}  # a 503 whose body is cut short
         self.overrides: dict[str, tuple[int, object]] = {}
         self.fail_first: dict[str, int] = {}
         self.asked: list[str] = []
@@ -86,6 +88,8 @@ class FakeAPI:
             return self.overrides[target]
         path, q = urlsplit(target).path, dict(parse_qsl(urlsplit(target).query))
         g = {"generatedAt": self.generated}
+        if path == es.META:
+            return 200, {**g, "snapshot": {"id": "s1", "asOf": self.as_of}}
         if path == "/v1/networks":
             return 200, {
                 **g,
@@ -122,6 +126,14 @@ def serve(api: FakeAPI):
                 self.send_response(503)
                 self.send_header("Retry-After", "0")
                 self.end_headers()
+                return
+            if api.cut_first.get(self.path, 0) > 0:
+                api.cut_first[self.path] -= 1
+                self.send_response(503)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b'{"error"')
+                self.close_connection = True
                 return
             status, body = api.answer(self.path)
             data = json.dumps(body).encode()
@@ -205,7 +217,8 @@ def test_every_variant_is_asked_and_saved_privately(api, tmp_path, capsys):
         and summary["notAsked"] == []
         and summary["unvaried"] == ["/v1/events since"]
     )
-    assert summary["requests"] == len(planned) == len(fake.asked)
+    assert summary["requests"] == len(planned) == len(fake.asked) - 2  # + /v1/meta twice
+    assert fake.asked[0] == fake.asked[-1] == es.META and summary["asOf"] == fake.as_of
     assert stat.S_IMODE(out.stat().st_mode) == 0o700
     files = list((out / "answers").iterdir())
     assert len(files) == len(planned)
@@ -277,7 +290,31 @@ def test_retries_and_resume(api, tmp_path):
     del fake.overrides["/healthz"]
     fake.asked.clear()
     assert snap(base, routes, out) == 0
-    assert fake.asked == ["/healthz"]
+    assert fake.asked == [es.META, "/healthz", es.META]
+
+
+def test_a_cut_error_body_is_retried(api, tmp_path):
+    fake, base, routes = api
+    fake.cut_first["/v1/countries"] = 1
+    assert snap(base, routes, tmp_path / "out", "--retries", "1") == 0
+    assert fake.asked.count("/v1/countries") == 2
+
+
+def test_compare_refuses_another_as_of(api, tmp_path, capsys):
+    fake, base, routes = api
+    before, after, moved = tmp_path / "before", tmp_path / "after", tmp_path / "moved"
+    assert snap(base, routes, before) == 0 and snap(base, routes, after) == 0
+    assert es.main(["compare", str(before), str(after)]) == 0
+    assert "as-of: before 2026-12-09T23:00:00Z, after 2026-12-09T23:00:00Z: same" in (
+        capsys.readouterr().out
+    )
+    fake.as_of = "2026-12-10T23:00:00Z"  # stripped as volatile: no answer differs
+    assert snap(base, routes, moved) == 0 and manifest(moved)["asOf"] == fake.as_of
+    assert es.main(["compare", str(before), str(moved)]) == 1
+    assert "DIFFERS or unknown" in capsys.readouterr().out
+    assert es.main(["compare", str(before), str(moved), "--allow-asof-change"]) == 0
+    # A resume into a folder an earlier build filled cannot claim one as-of.
+    assert snap(base, routes, before) == 0 and manifest(before)["asOf"] is None
 
 
 def test_plan_prints_counts_and_writes_nothing(api, tmp_path, capsys):
@@ -307,6 +344,12 @@ def test_out_inside_the_repository_is_refused(api):
     with pytest.raises(SystemExit) as e:
         snap(base, routes, ROOT / "snapshots")
     assert e.value.code == 2
+
+
+def test_a_report_inside_the_repository_is_refused(tmp_path):
+    with pytest.raises(SystemExit) as e:
+        es.main(["compare", str(tmp_path), str(tmp_path), "--report", str(ROOT / "r.json")])
+    assert e.value.code == 2 and not (ROOT / "r.json").exists()
 
 
 def test_the_volatile_list_needs_a_reason_per_line(tmp_path, api, capsys):

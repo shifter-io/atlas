@@ -3,6 +3,7 @@
 
   endpoint_snapshot.py snapshot --base URL --out DIR [--routes FILE] [--plan] [--rate 5] ...
   endpoint_snapshot.py compare BEFORE_DIR AFTER_DIR [--report FILE] [--allow-status 404]
+                                [--allow-asof-change]
 
 Read-only GETs, paced and retried; answers saved normalised to a private folder outside the
 repository; nothing printed holds the base URL or a body. Exit 0 when every answer is 2xx (and,
@@ -30,6 +31,7 @@ import snapshot_plan as sp  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 VOLATILE = Path(__file__).resolve().parent / "volatile-fields.txt"
 RETRY_STATUS = {0, 429, 500, 502, 503, 504}  # 0: no answer (connection error, timeout)
+META = "/v1/meta"  # its snapshot.asOf: the published build's as-of, kept in the manifest
 
 
 class Client:
@@ -48,7 +50,11 @@ class Client:
                 return resp.status, resp.read(), resp.geturl(), None
         except urllib.error.HTTPError as e:
             wait = e.headers.get("Retry-After", "") if e.headers else ""
-            return e.code, e.read(), url, float(wait) if wait.isdigit() else None
+            try:
+                body = e.read()
+            except (OSError, http.client.HTTPException):  # a cut 4xx/5xx body: no answer
+                return 0, b"", url, None
+            return e.code, body, url, float(wait) if wait.isdigit() else None
         except (OSError, http.client.HTTPException):  # URLError, timeout, reset, cut body
             return 0, b"", url, None
 
@@ -114,6 +120,16 @@ class Snapshot:
         return rec
 
 
+def api_as_of(client: Client) -> str | None:
+    """The published build's as-of (/v1/meta snapshot.asOf); None without an answer."""
+    status, raw, _ = client.get(META)
+    try:
+        as_of = json.loads(raw)["snapshot"]["asOf"] if sd.ok_status(status) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return as_of if isinstance(as_of, str) else None
+
+
 def load_routes(path: Path | None) -> dict:
     if path is None:
         cmd = ["go", "run", "./cmd/siteapi", "routes", "--json"]
@@ -130,6 +146,9 @@ def snapshot(args: argparse.Namespace) -> int:
     src = sp.discover(snap, {r["pattern"]: r for r in routes}, listing["kinds"], args.max_values)
     if args.plan:
         return print_plan(routes, src, unvaried, args.rate)
+    as_of = api_as_of(snap.client)
+    if (args.out / sd.MANIFEST).exists() and _manifest_as_of(args.out) != as_of:
+        as_of = None  # a resume whose earlier answers came from another build
     for route in sorted(routes, key=sp.needs_places):
         if sp.needs_places(route):
             reqs = sp.plan_places(route, src, listing["ranges"], args.max_values)
@@ -137,7 +156,10 @@ def snapshot(args: argparse.Namespace) -> int:
             reqs = sp.plan_route(route, src, unvaried)
         sp.fetch_all(snap, route, reqs, src, args.max_pages)
     asked = set(snap.planned.values())
-    summary = {**snap.counts, "routes": len(routes), "variants": len(snap.planned)}
+    if as_of is None or api_as_of(snap.client) != as_of:  # none, or a new build landed
+        print("as-of unknown or changed during the run: compare will refuse it", file=sys.stderr)
+        as_of = None
+    summary = {**snap.counts, "routes": len(routes), "variants": len(snap.planned), "asOf": as_of}
     summary |= {
         "unvaried": sorted(unvaried),
         "notAsked": [r["pattern"] for r in routes if r["pattern"] not in asked],
@@ -179,17 +201,29 @@ def compare(args: argparse.Namespace) -> int:
     )
     if allowed:
         print("statuses taken as answers (--allow-status): " + ", ".join(map(str, sorted(allowed))))
+    as_of = {"before": _manifest_as_of(args.before), "after": _manifest_as_of(args.after)}
+    same_t = as_of["before"] is not None and as_of["before"] == as_of["after"]
+    print(
+        f"as-of: before {as_of['before']}, after {as_of['after']}: "
+        + ("same" if same_t else "DIFFERS or unknown")
+        + (" (--allow-asof-change)" if args.allow_asof_change and not same_t else "")
+    )
     report = args.report or args.after / "compare-report.json"
-    sd.write_private(report, json.dumps({**result, "routes": lines}, indent=1, sort_keys=True))
+    body = {**result, "routes": lines, "asOf": as_of}
+    sd.write_private(report, json.dumps(body, indent=1, sort_keys=True))
     print("report written" + ("" if args.report else f": {report.name} in the after folder"))
-    return 1 if bad else 0
+    return 1 if bad or not (same_t or args.allow_asof_change) else 0
+
+
+def _manifest_as_of(folder: Path) -> str | None:
+    return json.loads((folder / sd.MANIFEST).read_text(encoding="utf-8")).get("asOf")
 
 
 def _private_out(value: str) -> Path:
     out = Path(value).expanduser().resolve()
     if out == ROOT or ROOT in out.parents:
         raise argparse.ArgumentTypeError(
-            "--out must be outside the repository (snapshots are private)"
+            "must be outside the repository (snapshots and reports are private)"
         )
     return out
 
@@ -211,13 +245,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     c = sub.add_parser("compare", help="compare two snapshot folders field by field")
     c.add_argument("before", type=Path)
     c.add_argument("after", type=Path)
-    c.add_argument("--report", type=Path, help="report file (default compare-report.json in AFTER)")
+    c.add_argument(
+        "--report", type=_private_out, help="report file outside the repository (default in AFTER)"
+    )
     c.add_argument(
         "--allow-status",
         type=int,
         action="append",
         default=[],
         help="a non-2xx status both snapshots got, taken as an answer (printed)",
+    )
+    c.add_argument(
+        "--allow-asof-change",
+        action="store_true",
+        help="compare snapshots of builds at different as-of times (printed)",
     )
     for p in (s, c):
         p.add_argument("--volatile", type=Path, default=VOLATILE, help="the volatile-field list")
