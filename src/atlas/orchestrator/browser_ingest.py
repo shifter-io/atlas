@@ -374,10 +374,10 @@ async def _changed(request: web.Request, key: str, sha256: str) -> None:
 async def _reopen(db: Database, batch_id: int, node: dict) -> None:
     """A late upload: the run the reaper failed (or queued again since) goes back to uploading,
     and its batch, closed or reopened, back to running, so finish_run links the run and the
-    barrier closes the batch again with its status recomputed."""
+    barrier closes the batch again with its status recomputed. The run first, the batch row
+    last (batches.py, BATCH-LOCK-1): the conditional update re-reads it after a barrier."""
     now = datetime.now(UTC)
     async with db.transaction() as conn:
-        await conn.execute("SELECT 1 FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,))
         reopened = await (
             await conn.execute(
                 "UPDATE batch_runs SET status='uploading',last_progress_at=%s "
