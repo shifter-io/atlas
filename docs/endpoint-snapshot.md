@@ -21,11 +21,12 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
 ```
 
 - **`snapshot`** asks with GETs only, `--rate` per second (default 5), each request retried
-  `--retries` times (default 4) on 429, 5xx and connection errors, waiting `Retry-After` or
-  1, 2, 4 ... seconds. Run it again with the same `--out` to resume: only requests whose saved
-  answer is missing or not 2xx are asked again. It prints a summary (`requests`, `resumed`,
-  `non2xx`, `bytes`, `variants`, `notAsked`, `unvaried`) and exits 1 when any answer is not
-  2xx or a route got no request (a source the API under test lists nothing for).
+  `--retries` times (default 4) on 429, 5xx and connection errors (an error answer whose body
+  is cut short counts as one), waiting `Retry-After` or 1, 2, 4 ... seconds. Run it again with
+  the same `--out` to resume: only requests whose saved answer is missing or not 2xx are asked
+  again. It prints a summary (`requests`, `resumed`, `non2xx`, `bytes`, `variants`, `notAsked`,
+  `unvaried`, `asOf`) and exits 1 when any answer is not 2xx or a route got no request (a
+  source the API under test lists nothing for).
 - **`--plan`** prints the requests each route will get and the time at `--rate`, then stops.
   Extra pages and the place answers are found while asking, so they come on top of the count.
 - **`--max-values N`** keeps the first N values of each index list (networks, countries,
@@ -34,13 +35,21 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
 - **`compare`** prints one line per route (`ok` or `DIFF`, variants compared, differing
   variants, the five most frequent differing fields as paths such as `.rows[].ipsSum`) and a
   total, writes every difference (path, before, after, values cut at 200 characters) to
-  `compare-report.json` in the after folder (or `--report`), and exits 1 on any difference,
-  any request in one snapshot only, and any answer that is not 2xx in either. `--allow-status
+  `compare-report.json` in the after folder (or `--report`, refused inside the repository like
+  `--out`), and exits 1 on any difference, any request in one snapshot only, any answer that is
+  not 2xx in either, and two snapshots whose as-of differ or is unknown (below). `--allow-status
   404` takes a 404 that both snapshots got as an answer (a variant the data has nothing for);
   it is printed with the total and is a reviewed choice, never a default.
-- **`--routes`**: without it the tool runs `go run ./cmd/siteapi routes --json` in `api/`.
-  For a rehearsal or a release, use the deployed binary's list, so the routes are exactly
-  those of the API under test.
+- **`--routes`**: without it the tool runs `go run ./cmd/siteapi routes --json` in `api/`,
+  which needs a Go toolchain: only on a development checkout. On a server always pass the
+  deployed binary's list, so the routes are exactly those of the API under test.
+- **The as-of.** `**.asOf` is volatile, so a snapshot of a build at another time would compare
+  equal. So `snapshot` asks `/v1/meta` first and last and records its `snapshot.asOf` as
+  `asOf` in `snapshot.json` (written at the start too, so a stopped run keeps it): null when
+  there is none, when the two differ (a build landed during the run) or when a resume finds
+  another as-of in the folder. `compare` prints
+  both and fails unless they are the same; `--allow-asof-change` (printed) compares two builds
+  at different times on purpose.
 
 The API under test must not change between the two snapshots except by the change being
 tested: on staging, stop ingest and the campaign for the whole rehearsal and build at a fixed
