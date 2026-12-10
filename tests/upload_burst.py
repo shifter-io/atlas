@@ -396,7 +396,7 @@ async def main_async(args) -> None:
         print("\n".join(started + lines[-5:]), file=sys.stderr)
         print(json.dumps(slow_imports(lines)), flush=True)
         if args.stages:
-            print(json.dumps(stages(lines), indent=1), flush=True)
+            print("STAGES " + json.dumps(stages(lines)), flush=True)
     if args.probe:
         print(json.dumps(probed(lines, result), indent=1), flush=True)
 

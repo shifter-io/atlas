@@ -69,7 +69,7 @@ PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # seed, migration, rebuild, partition creation or IP-RETENTION's sweep, which holds it
 # exclusively, waits for them and they for it. An import holds it for its session, from before
 # its first read to after its COMMIT (IMPORT-LOCK-SCOPE-1): its first transaction commits the
-# shared rows (addresses, releases, labels, per-IP enrichment) before its second takes the
+# shared rows (addresses, releases, enrichment labels and rows) before its second takes the
 # network's lock, and no sweep may delete an address it found between the two. Imports of one
 # network go one at a time: each takes its networks' locks before any write to the network's
 # rows (so its network's counts, _network, see every earlier import of it). No import takes the
@@ -209,36 +209,35 @@ def _rows(runs):
 
 
 def _state(runs):
-    """What _stage's rows follow, per run: stored or not, its key, the reports it adds, counted."""
-    return [(bool(r.stored), r.run_key, [a[0] for a in r.added], r.counted) for r in runs]
+    """What _share's rows follow, per run: stored or not, the reports it adds, counted."""
+    return [(bool(r.stored), [a[0] for a in r.added], r.counted) for r in runs]
 
 
-def _stage(conn, runs, fresh, marks, step):
-    """Queue the batch's temp tables (storage_batch) and the rows it adds to the tables every
-    network shares, each in key order with ON CONFLICT DO NOTHING: its addresses, releases,
-    labels and, unless the checks fail, per-IP enrichment; the checks' cursor, or None. Step
-    "shared" commits them in a transaction of their own, before the network's lock
-    (IMPORT-LOCK-SCOPE-1): another network's import then never waits on them; "write" adds them
-    under the locks (a run stored meanwhile), as every import did before. A failure after the
-    first leaves only those rows, which nothing reads without a run's row. Its COMMIT waits for
-    no WAL flush (synchronous_commit off): the import's own COMMIT flushes the WAL before it, and
-    shared rows lost in a crash before that are rows nothing refers to."""
+def _share(conn, runs, marks, step):
+    """Queue the rows the batch adds to the tables every network shares, from parameter arrays,
+    each in key order with ON CONFLICT DO NOTHING: its addresses, releases, labels and, unless the
+    checks fail, per-IP enrichment; the checks' cursor, or None. Step "shared" commits them in a
+    transaction of their own, before the network's lock (IMPORT-LOCK-SCOPE-1): another network's
+    import never waits on them; "write" adds them under the locks (a run stored meanwhile), as
+    every import did before. A failure after the first leaves only those rows, which nothing
+    reads without a run's row. Its COMMIT waits for no WAL flush (synchronous_commit off): the
+    import's own COMMIT, later in the WAL, flushes it too, and a crash before that loses only
+    rows nothing refers to."""
     if step == "shared":
         conn.execute("BEGIN")
         conn.execute("SET LOCAL jit=off")
         conn.execute("SET LOCAL synchronous_commit=off")
-    storage_batch.load(conn, _rows(runs))
-    # Every insert into a table other imports share goes in key order: no two wait in a cycle.
-    storage_ingest.stage_geo(conn, fresh)
-    if any(run.counted for run in runs):
+    ips = {row[1] for run in runs if run.counted for row in run.ips}
+    if ips:
         marks.mark(conn, step)
         conn.execute(
-            "INSERT INTO ip_addresses(ip) SELECT DISTINCT ip FROM incoming_ips ORDER BY ip "
-            "ON CONFLICT(ip) DO NOTHING"
+            "INSERT INTO ip_addresses(ip) SELECT ip FROM unnest(%s::text[]::inet[]) ip ORDER BY ip "
+            "ON CONFLICT(ip) DO NOTHING",
+            (sorted(ips),),
         )
         marks.mark(conn, "ip_addresses")
     added = any(run.added for run in runs)
-    checks = storage_ingest.add_releases(conn, marks, step) if added else None
+    checks = storage_ingest.share_enrichment(conn, runs, marks, step) if added else None
     if step == "shared":
         conn.execute("COMMIT")
         marks.mark(conn, "shared")
@@ -248,6 +247,7 @@ def _stage(conn, runs, fresh, marks, step):
 def _store_runs(conn, runs, fresh, existing, marks):
     """Queue the batch's locked statements, its runs' own rows first, then each network's counts,
     with the marks timing the step's STATEMENTS (storage_locks); the cursors to read after it."""
+    storage_batch.load(conn, _rows(runs))
     # A stored run without a batch joins the one it is imported with.
     unlinked = [r for r in runs if r.stored and r.stored.get("batch_id") is None]
     links = [(r.run_key, r.batch_id) for r in unlinked if r.batch_id is not None]
@@ -400,20 +400,20 @@ def _partitioned(conn, pipeline, runs, marks, partitions_file):
 
 def _stored(runs, conn, partitions_file, marks):
     """Store read runs in four round trips on conn under the ingest lock (_read_stored): the
-    reads; the shared rows committed (_stage) with the locks taken and the stored runs read
+    reads; the shared rows committed (_share) with the locks taken and the stored runs read
     again; every locked statement of the batch; the scope totals with COMMIT. A batch that needs
     a new day's partitions creates them with the shared rows (_partitioned; with partitions_file
     two more round trips)."""
     conn.autocommit = True  # BEGIN below: psycopg's own would take a round trip in pipeline mode
     with conn.pipeline() as pipeline:
         stored, existing = _partitioned(conn, pipeline, runs, marks, partitions_file)
-        fresh = storage_batch.existing(runs, stored)
+        storage_batch.existing(runs, stored)  # what the shared step adds
         staged = _state(runs)
-        checks = _stage(conn, runs, fresh, marks, "shared")
+        checks = _share(conn, runs, marks, "shared")
         # The entire history/enrichment/cache update commits together.
         fresh = storage_batch.existing(runs, _lock_networks(conn, pipeline, runs, marks))
         if _state(runs) != staged:  # another import stored a run meanwhile
-            checks = _stage(conn, runs, fresh, marks, "write")
+            checks = _share(conn, runs, marks, "write")
         summaries, scopes, new_ips = _store_runs(conn, runs, fresh, existing, marks)
         marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
@@ -427,7 +427,6 @@ def _stored(runs, conn, partitions_file, marks):
             raise ValueError("Enrichment release conflicts with prior data")
         new_ips = dict(new_ips.fetchall()) if new_ips else {}
         storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
-        storage_batch.drop(conn)  # in this transaction: no commit of its own
         marks.mark(conn, "counters")
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
@@ -508,7 +507,7 @@ def ingest(
 
 def _add_observations(conn, stored, counters, marks):
     """Stage the observations with their ids and, unless counters, add them: the runs' own rows,
-    their addresses added before (_stage). stored holds the (idx, run_key) of the stored runs
+    their addresses added before (_share). stored holds the (idx, run_key) of the stored runs
     counted with their first enrichment (counters)."""
     marks.mark(conn, "write")
     conn.execute(

@@ -15,11 +15,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from ingest_cases import daily_test, dump, pulse
+from ingest_cases import START, daily_test, dump, pulse
 from test_ingest_many import mix, rewrite
 
 from atlas import storage, storage_locks
-from atlas.storage import IngestBatchError, connect, ingest, ingest_many
+from atlas.storage import IngestBatchError, connect, ingest, ingest_many, seed
 
 pytest_plugins = ["test_storage"]
 
@@ -35,7 +35,10 @@ NETWORK_WAITS = (
     f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND {HERE} AND NOT granted "
     f"AND classid={storage.NETWORK_LOCK} AND objsubid=2"
 )
-STAGED = "SELECT count(*) FROM pg_class WHERE relname LIKE 'incoming%' AND relpersistence='t'"
+STAGED = (
+    "SELECT count(*) FROM pg_class WHERE relpersistence='t' "
+    "AND (relname LIKE 'incoming%' OR relname LIKE 'shared%')"
+)
 SHARED_ROWS = ("ip_addresses", "ip_enrichment")
 RUN_ROWS = ("test_runs", "ip_observations", "product_ips", "run_enrichments", "run_buckets")
 
@@ -100,22 +103,40 @@ class Paused:
         monkeypatch.setattr(storage, "_scope_totals", paused)
 
 
+def shared_batch(database):
+    """A pulse batch both networks' runs belong to, as at an hour start."""
+    seed(database)
+    with connect(database) as conn:
+        return conn.execute(
+            "INSERT INTO test_batches(kind,country_code,region_id,target_id,scheduled_for,"
+            "start_at) SELECT 'pulse','DE',region_id,'generic_http',%s,%s FROM countries "
+            "WHERE country_code='DE' RETURNING batch_id",
+            (START, START),
+        ).fetchone()[0]
+
+
 def test_imports_of_two_networks_sharing_ips_never_wait_on_each_other(
     database, tmp_path, monkeypatch
 ):
-    """net-a's import stops after its writes, its network's lock held and COMMIT not sent; net-b's
-    import of 18 of the same 60 IPs, with the same release's enrichment, commits meanwhile within
-    a 2 s lock wait. Before, net-b waited in INSERT INTO ip_addresses on net-a's uncommitted rows
-    (the hour-start Lock/transactionid waits) and timed out."""
+    """net-a's import of a batch stops after its writes, its network's lock held and COMMIT not
+    sent; net-b's import into the same batch of 18 of the same 60 IPs, with the same release's
+    enrichment, commits meanwhile within a 2 s lock wait. Before, net-b waited in INSERT INTO
+    ip_addresses on net-a's uncommitted rows (the hour-start Lock/transactionid waits) and timed
+    out. The batch row stays free for a run's end (BATCH-LOCK-1's FOR NO KEY UPDATE): the import
+    holds only the foreign key's KEY SHARE on it."""
+    batch = shared_batch(database)
     ingest(small(tmp_path / "first", 9, "net-c"), database)  # the day's partitions, the target
     paused = Paused(monkeypatch, "net-a")
     a, b = small(tmp_path / "a", 0, "net-a"), small(tmp_path / "b", 1, "net-b")
     with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(ingest, a, database)
+        first = pool.submit(ingest, a, database, batch_id=batch)
         try:
             assert paused.reached.wait(30)
+            with connect(database) as finisher:  # a run's end of the same batch
+                row = "SELECT 1 FROM test_batches WHERE batch_id=%s FOR NO KEY UPDATE NOWAIT"
+                assert finisher.execute(row, (batch,)).fetchone() == (1,)
             began = time.monotonic()
-            assert ingest(b, database, lock_wait="2s")["imported"]
+            assert ingest(b, database, batch_id=batch, lock_wait="2s")["imported"]
             took = time.monotonic() - began
         finally:
             paused.go.set()
@@ -123,6 +144,7 @@ def test_imports_of_two_networks_sharing_ips_never_wait_on_each_other(
     assert took < 10
     both = "SELECT count(*) FROM (SELECT ip_id FROM product_ips GROUP BY ip_id HAVING count(*)=2) s"
     assert one(database, both) == 18
+    assert one(database, "SELECT count(*) FROM test_runs WHERE batch_id=%s", batch) == 2
 
 
 def test_no_exclusive_taker_of_the_ingest_lock_runs_between_the_two_transactions(
@@ -245,12 +267,12 @@ def batches(tmp_path):
 def today_s_order(monkeypatch):
     """The order before IMPORT-LOCK-SCOPE-1: no shared step, every statement under the locks
     (the batch always staged again there)."""
-    real = storage._stage
+    real = storage._share
 
-    def stage(conn, runs, fresh, marks, step):
-        return None if step == "shared" else real(conn, runs, fresh, marks, step)
+    def share(conn, runs, marks, step):
+        return None if step == "shared" else real(conn, runs, marks, step)
 
-    monkeypatch.setattr(storage, "_stage", stage)
+    monkeypatch.setattr(storage, "_share", share)
     monkeypatch.setattr(storage, "_state", lambda runs: object())  # never equal
 
 
@@ -281,16 +303,16 @@ def test_a_run_stored_meanwhile_is_staged_again_under_the_locks(
     expected, database = (databases(template=database_template) for _ in range(2))
     ingest(d0, expected)
     ingest_many([d0, d1], expected)
-    stages, real, late = recorded(monkeypatch), storage._stage, []
+    stages, real, late = recorded(monkeypatch), storage._share, []
 
-    def stage(conn, runs, fresh, marks, step):
+    def share(conn, runs, marks, step):
         if not late:  # the batch's shared step, after its reads: d0 is imported first
             late.append(None)
             late[0] = ingest(d0, database)
             stages.clear()
-        return real(conn, runs, fresh, marks, step)
+        return real(conn, runs, marks, step)
 
-    monkeypatch.setattr(storage, "_stage", stage)
+    monkeypatch.setattr(storage, "_share", share)
     results = ingest_many([d0, d1], database)
     assert [r["imported"] for r in results] == [False, True] and late[0]["imported"]
     checks = ["enrichment_check", "names", "ip_enrichment"]
