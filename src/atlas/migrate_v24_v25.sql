@@ -8,9 +8,10 @@
 --     left on a partition (scripts/db/down-v25-to-v24.sql), so this step is idempotent: every
 --     observed IP keeps its product_ips row and so its address (the plan's invariant).
 --   - autovacuum runs at 1% of product_ips, ip_enrichment and ip_addresses.
--- No row is read or rewritten. Locks: ACCESS EXCLUSIVE on the two tables, ip_observations and
--- each of its partitions, SHARE ROW EXCLUSIVE on the tables they reference, SHARE UPDATE EXCLUSIVE
--- on the three tables; db-migrate runs with the orchestrator stopped (server-setup.sh
+-- No row is read or rewritten. Locks, each held to the commit: ACCESS EXCLUSIVE on the two tables,
+-- ip_observations and each of its partitions, and on the tables their dropped keys reference
+-- (ip_addresses, pool_stats, scope_stats: their key triggers go), SHARE UPDATE EXCLUSIVE on the
+-- three tables; db-migrate runs with the orchestrator stopped (server-setup.sh
 -- --migrate-only: lock_timeout 3s, up to 3 tries, a timeout changes nothing).
 DROP TABLE IF EXISTS pool_ips, scope_ips;
 DO $$DECLARE fk record;

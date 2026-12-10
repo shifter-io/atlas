@@ -91,7 +91,8 @@ def test_v24_database_drops_the_memberships_and_freezes_the_counters(
     ((pools, scopes),) = rows(database, MEMBERS)
     assert pools > 0 and scopes > 0
     ((pool_counts, scope_counts),) = counters = rows(database, COUNTERS)
-    assert max(pool_counts) > 0 and max(scope_counts) > 0  # the v24 imports counted
+    # The v24 imports counted (load_v23's scopes include one not pool-eligible: None).
+    assert max(pool_counts) > 0 and max(n for n in scope_counts if n is not None) > 0
     assert {(name, ok) for name, _, ok in rows(database, KEYS)} >= {
         ("ip_observations", True),
         (leaf, False),
