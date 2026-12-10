@@ -4,7 +4,7 @@ What happens to one product's run as it starts and ends: census_started (`_start
 also starts the batch), census_finished (`run_finished`), the census outage it opens
 (`census_down`) or closes (`census_recovered`), and the rerun of a census the provider
 spoiled (`census_retry`). Planning and the barrier are in batches.py, which re-exports these
-names; the lock order is the same (test_batches row first, then its batch_runs rows).
+names; the lock order is the same (its batch_runs rows first, the test_batches row last).
 """
 
 from __future__ import annotations
@@ -22,6 +22,12 @@ from .sqlrows import _row, _rows
 # A census planned after its start_at (a deferred slot, a restart, a rerun) starts this long
 # after now.
 LATE_START = timedelta(seconds=5)
+# A batch starts with its first run: a conditional update, which re-reads the row after waiting
+# for its lock, so started_at is set once; a running batch's row is skipped without a lock.
+START_BATCH = (
+    "UPDATE test_batches SET status='running',started_at=%s WHERE batch_id=%s "
+    "AND status='scheduled'"
+)
 
 
 async def _run_event(conn: psycopg.AsyncConnection, batch_id: int, product_id: int) -> dict:
@@ -327,22 +333,15 @@ async def _open_retry(
 
 
 async def _start(conn: psycopg.AsyncConnection, batch_id: int, product_id: int, now: datetime):
-    """First sign of life from a run: the run starts (census_started for its product), and
-    the batch with its first run. The node reports no start time before its results, so the
-    run starts at its first progress report (`now`)."""
-    batch = await _row(
-        conn, "SELECT status FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,)
-    )
+    """First sign of life from a run: the run starts (census_started for its product). The node
+    reports no start time before its results, so the run starts at its first progress report
+    (`now`). Its batch starts with its first run (START_BATCH), at the end of the caller's
+    transaction: the batch row is locked last."""
     await conn.execute(
         "UPDATE batch_runs SET started_at=coalesce(started_at,%s) "
         "WHERE batch_id=%s AND product_id=%s",
         (now, batch_id, product_id),
     )
-    if batch["status"] == "scheduled":
-        await conn.execute(
-            "UPDATE test_batches SET status='running',started_at=%s WHERE batch_id=%s",
-            (now, batch_id),
-        )
     run = await _run_event(conn, batch_id, product_id)
     if run["kind"] == "census":
         await emit(

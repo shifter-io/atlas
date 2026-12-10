@@ -69,6 +69,7 @@ async def lost(conn: psycopg.AsyncConnection, since: datetime, now: datetime) ->
 
 
 async def reopen(conn: psycopg.AsyncConnection, batch_id: int, start: datetime) -> None:
-    """Run the batch again from `start`: scheduled, its run queued for its node."""
-    await conn.execute(REOPEN_BATCH, (start, batch_id))
+    """Run the batch again from `start`: scheduled, its run queued for its node. The run first,
+    the batch row last (batches.py), as a late upload's reopen (browser_ingest) does."""
     await conn.execute(REOPEN_RUN, (batch_id,))
+    await conn.execute(REOPEN_BATCH, (start, batch_id))

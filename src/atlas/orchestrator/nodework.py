@@ -1,5 +1,6 @@
 """Node-facing batch transitions: what a node's calls (api.py, browser_ingest.py) and the reaper
-jobs (jobs.py) drive. Planning and the barrier are in batches.py; the lock order is the same.
+jobs (jobs.py) drive. Planning and the barrier are in batches.py; the lock order is the same:
+the runs first, the shared batch row last (BATCH-LOCK-1).
 How a run ends (finish_run, fail_run, refuse_run) is in nodework_finish.py.
 """
 
@@ -12,7 +13,8 @@ from typing import Any
 import psycopg
 
 from ..browser.contracts import BROWSER_KIND
-from .batches import OPEN_BATCHES, _start, close_batch, run_finished
+from .batch_events import START_BATCH
+from .batches import OPEN_BATCHES, _start, barrier, run_finished
 from .browser_hosts import REASONS, abandoned, reap_cutoffs
 from .db import Database, setting
 from .events import raise_alert
@@ -160,7 +162,8 @@ async def progress(
         run = await _run(conn, node, batch_id)
         if run is None:
             return None
-        if run["started_at"] is None and run["status"] == "running":
+        started = run["started_at"] is None and run["status"] == "running"
+        if started:
             await _start(conn, batch_id, run["product_id"], now)
         # last_progress_at moves only with the counters: a hung run posting the same ones is
         # silent (the reaper's stale rule), however often its node posts them.
@@ -179,6 +182,8 @@ async def progress(
             keys = {"now": now, "batch": batch_id, "product_id": run["product_id"]}
             await conn.execute(FINISHING_SQL, values | keys)
             return {"stop": False}
+        if started:  # the batch starts with it: its row last (batches.py)
+            await conn.execute(START_BATCH, (now, batch_id))
     stop = updated is None or run["batch_status"] in ("killed", "skipped", "failed")
     return {"stop": stop}
 
@@ -250,15 +255,8 @@ async def _reap_batch(
     cutoffs: dict[str, datetime],
     failed: Counter[str],
 ) -> bool:
-    """Fail one batch's late and silent runs under its lock; whether the batch closed."""
+    """Fail one open batch's late and silent runs, then its barrier; whether this closed it."""
     async with db.transaction() as conn:
-        batch = await _row(
-            conn,
-            "SELECT status FROM test_batches WHERE batch_id=%s FOR UPDATE",
-            (batch_id,),
-        )
-        if batch["status"] not in OPEN_BATCHES:
-            return False
         reaped = await _rows(
             conn,
             "UPDATE batch_runs br SET status='failed',finished_at=%(now)s,"
@@ -266,15 +264,16 @@ async def _reap_batch(
             "error=CASE WHEN br.started_at IS NULL THEN 'not_started' WHEN b.kind='browser' "
             "AND br.status='running' AND b.start_at<%(deadline)s THEN 'deadline' ELSE 'stale' END "
             "FROM test_batches b WHERE b.batch_id=br.batch_id AND br.batch_id=%(batch)s "
-            f"AND {REAPABLE} "
+            f"AND b.status=ANY(%(open)s) AND {REAPABLE} "
             "RETURNING br.product_id,br.node_id,br.error,b.kind,b.target_id,"
             "(SELECT host FROM nodes WHERE node_id=br.node_id)",
-            {"now": now, "batch": batch_id, **cutoffs},
+            {"now": now, "batch": batch_id, "open": list(OPEN_BATCHES), **cutoffs},
         )
         for run in reaped:
             failed[run["error"]] += 1
             await _reaped_run(conn, batch_id, run, now)
-        return await close_batch(conn, batch_id, now) not in OPEN_BATCHES
+        was, status = await barrier(conn, batch_id, now)
+        return was in OPEN_BATCHES and status not in OPEN_BATCHES
 
 
 async def _reaped_run(

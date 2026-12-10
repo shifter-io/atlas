@@ -12,10 +12,17 @@ product without a node in the batch's region gets a 'failed' run with stop_reaso
 'no_node' (plus an alert, and a 'no_node' tape event when that alert opens). Those shared
 planning parts, and the aligned slots, are in planparts.py.
 
-Lock order, everywhere: test_batches row (FOR UPDATE) first, then its batch_runs rows. The
-barrier (`close_batch`) runs under the batch lock: a batch is 'done' once every run is terminal
-and at least one finished, 'failed' when none did. What nodes call (assignments, progress,
-uploads, failures) and the reaper are in nodework.py.
+Lock order, everywhere (BATCH-LOCK-1): a transaction writes its batch_runs rows (and its events
+and alerts) first and locks the test_batches row LAST, FOR NO KEY UPDATE, right before COMMIT:
+the barrier (`close_batch`) or a conditional UPDATE of the batch row is its last statement. A
+pulse batch is shared by every network of its region, so its row is held only for that last
+round trip, not across a transaction's awaits; and NO KEY UPDATE never waits for the FK checks'
+KEY SHARE on it (a node's upload ingest inserting test_runs.batch_id, an event, an outage),
+which FOR UPDATE did. The barrier decides in a statement of its own after the lock is granted
+(READ COMMITTED takes each statement's snapshot at its start), so the last of several
+concurrent finishers sees every run: a batch is 'done' once every run is terminal and at least
+one finished, 'failed' when none did, closed exactly once. What nodes call (assignments,
+progress, uploads, failures) and the reaper are in nodework.py.
 
 The settings `scheduler.census_enabled` / `scheduler.pulse_enabled` switch the planners off: a
 planner that is off plans nothing and its job records 'skipped'. So does `pulse.on_demand`: its
@@ -67,6 +74,18 @@ log = logging.getLogger(__name__)
 
 TERMINAL_RUNS = ("done", "failed", "skipped", "killed")
 OPEN_BATCHES = ("scheduled", "running")
+LOCK_BATCH = "SELECT 1 FROM test_batches WHERE batch_id=%s FOR NO KEY UPDATE"
+# The barrier's decision, sent after LOCK_BATCH: a statement of its own, so its snapshot holds
+# every run committed before the lock was granted. `was` is the status before (the outer SELECT
+# reads the statement's snapshot), `closed` the status it closed with, NULL while runs are open.
+BARRIER_SQL = (
+    f"WITH runs AS (SELECT bool_and(status IN {TERMINAL_RUNS}) AS ended,bool_or(status='done') "
+    "AS done FROM batch_runs WHERE batch_id=%(batch)s), closed AS (UPDATE test_batches b SET "
+    "finished_at=%(now)s,status=CASE WHEN runs.done THEN 'done' ELSE 'failed' END FROM runs "
+    f"WHERE b.batch_id=%(batch)s AND b.status IN {OPEN_BATCHES} AND coalesce(runs.ended,true) "
+    "RETURNING b.status) SELECT b.status AS was,(SELECT status FROM closed) AS closed "
+    "FROM test_batches b WHERE b.batch_id=%(batch)s"
+)
 # Census slots are matched in [now - census.lead_seconds - CENSUS_GRACE, now + CENSUS_HORIZON):
 # from a minute before the slot until two minutes past its start_at. A slot whose previous
 # census is still open is deferred until start_at, so the window keeps at least two ticks at or
@@ -357,23 +376,21 @@ async def pulse_plan(db: Database, now: datetime | None = None) -> dict[str, Any
 
 
 async def close_batch(conn: psycopg.AsyncConnection, batch_id: int, now: datetime) -> str:
-    """The barrier: close the batch once every run is terminal. Call inside a transaction.
+    """The barrier: close the batch once every run is terminal; its status. Call inside a
+    transaction, as its last statement (the lock order above). Tape events are per product
+    (census_started / census_finished, see run_finished); the batch itself writes none."""
+    return (await barrier(conn, batch_id, now))[1]
 
-    Tape events are per product (census_started / census_finished, see run_finished); the
-    batch itself writes none (pulse batches are detect.py's).
-    """
-    batch = await _row(
-        conn, "SELECT status FROM test_batches WHERE batch_id=%s FOR UPDATE", (batch_id,)
-    )
-    if batch is None or batch["status"] not in OPEN_BATCHES:
-        return batch["status"] if batch else "missing"
-    runs = await _rows(conn, "SELECT status FROM batch_runs WHERE batch_id=%s", (batch_id,))
-    if any(run["status"] not in TERMINAL_RUNS for run in runs):
-        return batch["status"]
-    status = "done" if any(run["status"] == "done" for run in runs) else "failed"
-    await conn.execute(
-        "UPDATE test_batches SET status=%s,finished_at=%s WHERE batch_id=%s",
-        (status, now, batch_id),
-    )
-    mark_closed(conn, batch_id)
-    return status
+
+async def barrier(conn: psycopg.AsyncConnection, batch_id: int, now: datetime) -> tuple[str, str]:
+    """close_batch's status before and after: the batch row's lock, then the decision, in one
+    round trip ('missing' twice for an unknown batch)."""
+    async with conn.pipeline():
+        await conn.execute(LOCK_BATCH, (batch_id,))
+        cursor = await conn.execute(BARRIER_SQL, {"batch": batch_id, "now": now})
+    row = await cursor.fetchone()
+    if row is None:
+        return "missing", "missing"
+    if row["closed"] is not None:
+        mark_closed(conn, batch_id)
+    return row["was"], row["closed"] or row["was"]
