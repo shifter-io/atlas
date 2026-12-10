@@ -270,6 +270,7 @@ def test_job_table_registers_every_job_with_its_schedule():
         "detect": minute,
         "retention": {"at_utc_minute": 3 * 60 + 17},
         "archive": {"at_utc_minute": 40},
+        "ip_retention": {"at_utc_minute": 90},
         "raw_upload": {"every_s": 300},
         "reports": {"every_s": 30},
         "dbip_update": {"at_utc_minute": 5 * 60 + 23},

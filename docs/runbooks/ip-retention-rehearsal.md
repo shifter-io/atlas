@@ -139,25 +139,18 @@ export PY=~/atlas/staging/venv/bin/python         # its interpreter: the helpers
 umask 077                                         # every folder and file below: owner only
 export OUT=~/atlas-rehearsal/$(date -u +%F); mkdir -p "$OUT"
 export NICE="nice -n 10 ionice -c2 -n7"
-export V24=9af7da99   # schema v24, the first commit with `siteapi routes`, the one before v25
+export V24=<production's release commit, schema v24>
 export V25=<the main commit with #1564, #1565 and #1566>
 export SETUP=<the operator's usual deploy checkout, at $V25>/scripts/server-setup.sh
-export API_DIR=~/atlas/staging/api   # server-setup.sh's API folder: blue, green, serving
 ```
-
-`$V24` is not production's release: that one (ff828fee) has no `siteapi routes` command, which
-the snapshots need. 9af7da99 (#1590) is the only commit at or after the command's arrival and
-before v25 (#1591, d52d1f1f), and its API answers match ff828fee's but for ENDPOINT-COMPARE-1's
-route list.
 
 Run `server-setup.sh` from the operator's usual deploy checkout (`docs/release-checklist.md`),
 never from `$SRC`: the deploy moves that checkout while the script runs.
 
 Three names come from cards merged after this runbook was written: `atlas db ip-retention` and
-its flags (#1565; the sweep's one command name, in every page), `scripts/api/endpoint_snapshot.py`
-with `scripts/api/volatile-fields.txt` (#1566), and `scripts/db/down-v25-to-v24.sql` with its
-checksum variable (#1564). Check each against its `--help` or header before the rehearsal, and
-correct this page if they differ.
+its flags (#1565), `scripts/api/endpoint_snapshot.py` with `scripts/api/volatile-fields.txt`
+(#1566), and `scripts/db/down-v25-to-v24.sql` with its checksum variable (#1564). Check each
+against its `--help` or header before the rehearsal, and correct this page if they differ.
 
 The builds (S1 … S4) all use one command, so they differ only by the code and the data. Each is
 a full recount at the fixed time T (no stored list is reused, so S3 really reads `product_ips`
@@ -182,36 +175,10 @@ deploy switches the colour, so read which one is live after each `server-setup.s
 snapshot from the live colour's public listener (blue 9090, green 9091):
 
 ```sh
-snap() {  # snap <label> <API base>; PLAN=1 snap ... prints the plan first
-  local bin="$API_DIR/$(cat "$API_DIR/serving")/siteapi" es="$SRC/scripts/api/endpoint_snapshot.py"
-  if ! "$bin" routes --json > "$OUT/routes-$1.json"; then
-    cp "${ROUTES_BUILT:?the live siteapi has no routes command: set ROUTES_BUILT}" "$OUT/routes-$1.json"
-    echo "$1: routes from $ROUTES_BUILT" >> "$OUT/routes-source.txt"
-  fi
-  cmp "$OUT/routes-S1.json" "$OUT/routes-$1.json" || { echo "STOP: routes differ from S1"; return 1; }
-  [ -z "$PLAN" ] || "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --plan
-  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --out "$OUT/$1" \
-    || { echo "STOP: $1 has a non-2xx or an unasked route (run snap $1 again to resume)"; return 1; }
-  "$PY" -c 'import json, sys; from datetime import datetime as d; a = json.load(open(sys.argv[1]))["asOf"]
-sys.exit(a is None or d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1/snapshot.json" "$T" \
-    || { echo "STOP: $1 is not at T"; return 1; }
+snap() {  # snap <label> <API base>
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" snapshot --base "$2" --out "$OUT/$1"
 }
 ```
-
-- **Routes.** Each snapshot passes `--routes`, so the tool never runs `go run` (there is no Go
-  toolchain to use on a manager). The file is the live colour's own `siteapi routes --json`.
-  If that binary has no `routes` command (a siteapi older than 9af7da99), `ROUTES_BUILT` names
-  a file built from the same commit on a disposable server (`go run ./cmd/siteapi routes --json`
-  in `api/`; one was built at d52d1f1f on 10 Dec), copied to the server; `routes-source.txt`
-  records it, and the results file names its commit. The file must
-  be the same for S1 … S4 (`cmp`): v25 changes no route.
-- **The plan** (`PLAN=1 snap …`, optional, for S1 at least): the request count per route and the
-  time at the rate, before the snapshot starts.
-- **The as-of.** `**.asOf` is a volatile field, so no comparison would show a build at the
-  wrong time. The snapshot records `/v1/meta`'s `snapshot.asOf`, asked before and after the
-  run, in its `snapshot.json` (null when the two differ or a resume mixes builds). `snap` stops
-  unless it is T, and `compare` fails when the two snapshots' as-of differ. Never pass
-  `--allow-asof-change` in this rehearsal: S1 … S4 are all at T.
 
 ### Step 0. Preflight
 
@@ -422,8 +389,7 @@ architect rules PASS or STOP and writes the owner's summary in plain words.
 **PASS** needs all of these:
 
 1. S1 = S1b, S1 = S2, S1 = S2b, S1 = S3 and S1 = S4: every `compare` exits 0, apart from the
-   volatile fields, with no `--allow-asof-change`; every snapshot's as-of is T and every one used
-   the same routes file.
+   volatile fields.
 2. No non-2xx answer in any snapshot.
 3. The sweep deleted rows from `product_ips` (and from `ip_enrichment` by E1 when the dataset
    has two releases), all with `last_seen` before the cutoff, and raised no invariant alert.

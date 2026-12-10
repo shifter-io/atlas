@@ -44,6 +44,10 @@ retention                 daily: test_events older than retention.events_days (w
                           archive.enabled: the archive deletes them with their run)
 archive                   daily at 00:40 UTC, when `archive.enabled`: atlas.archive.job
                           archives the due days to Spaces and deletes their raw rows
+ip_retention              daily from 01:30 UTC, when `ip_retention.enabled` (off by default): the
+                          30-day sweep of product_ips, ip_enrichment and ip_addresses in the
+                          HH:30-HH:55 gaps, paced and budgeted (archive/ip_retention.py,
+                          IP-RETENTION-3); job_failed:ip_retention on a broken invariant or a stall
 raw_upload                every 5 minutes, when `archive.enabled` and `raw.spool_dir`: each
                           ended hour's raw files to Spaces, one zstd tar per network
                           (atlas.archive.rawhours), hours older than 30 days removed; big
@@ -419,6 +423,18 @@ async def archive(db: Database, credentials_file: str) -> dict[str, Any]:
         work_dir = Path(await setting(conn, "archive.work_dir"))
     spaces = await asyncio.to_thread(Spaces.from_file, spaces_file)
     return await asyncio.to_thread(run_due, credentials_file, spaces, work_dir, datetime.now(UTC))
+
+
+async def ip_retention(db: Database, credentials_file: str) -> dict[str, Any]:
+    from ..archive.ip_retention import Pace
+    from ..archive.ip_retention_run import run_day
+
+    async with db.connection() as conn:
+        if not await setting(conn, "ip_retention.enabled"):
+            return {"skipped": "ip_retention.enabled is off"}
+        minutes = float(await setting(conn, "ip_retention.budget_minutes"))
+        duty = float(await setting(conn, "ip_retention.duty"))
+    return await run_day(credentials_file, Pace(timedelta(minutes=minutes), duty))
 
 
 async def raw_upload(db: Database) -> dict[str, Any]:
