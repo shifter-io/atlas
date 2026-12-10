@@ -93,6 +93,29 @@ per leaf partition; 18 and newer: the parent). Staging runs 17.12 (read 9 Dec); 
 version is recorded in the rehearsal inventory. The parent path (18+) is untested in CI: if
 either database is on 18, the rehearsal's S4 rollback step is its real test.
 
+## A release from a release branch
+
+While main holds a schema production must not get yet, a production fix is ported, main first, to
+a branch `release/vN` cut at production's commit (`release/v24` until schema v25 ships). Its
+release commit (the merge commit, tagged `vN-rK`) is not on main, so `server-setup.sh` refuses it
+unless it is told the branch: `--release vN`, only together with `--ref <the exact commit>`
+(RELEASE-V24-1). With it the script fetches `release/vN` every time and refuses a commit not on
+that branch (a commit only on main too) and one whose `SCHEMA_VERSION` is not N; the full run,
+`--migrate-only` and `--api-only` all check it. Without it nothing changes: a commit off main is
+refused. A release never migrates:
+
+1. `bash scripts/server-setup.sh <env> --ref <commit> --release vN --migrate-only` comes first.
+   It compares the database's storage schema and calculated layer, read-only with the live venv,
+   with the commit's (version and checksum, read from git: no code of the commit runs, no
+   temporary venv). Each table must hold exactly the commit's one row: then it prints `nothing to
+   migrate (schema N)` and exits 0. Anything else stops it, naming the layer and both values,
+   with nothing changed; it never runs `db-migrate`, and needs no stopped orchestrator.
+2. `bash scripts/server-setup.sh <env> --ref <commit> --release vN`: the full deploy. Any schema
+   difference stops it (`database 25 against 24`), never with the migrate-first order.
+3. The operator checks that the tag dereferences to the commit passed (`git rev-parse
+   vN-rK^{commit}`). The rollback is a plain run at production's previous commit (no schema
+   change either way). The down steps stay those on main.
+
 ## Before asking for a production deploy
 
 1. Deploy the release to staging (a release with a migration: the whole sequence of "A release
