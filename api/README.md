@@ -59,6 +59,7 @@ cd api && go build -o /tmp/siteapi ./cmd/siteapi && cd ..   # always build from 
 /tmp/siteapi bench --base-url http://127.0.0.1:8090 --out /tmp/bench             # time every page's requests
 /tmp/siteapi bench --base-url http://127.0.0.1:8090 --out /tmp/bench --gaps ../docs/api-web-map-gaps.json  # and check every map gap
 /tmp/siteapi cdn-purge --cdn-purge-url <url> --cdn-key-file <file>           # purge the CDN's data answers once (exit 0 or 1)
+/tmp/siteapi routes --json > routes.json      # every GET route, its parameters and their values (docs/endpoint-snapshot.md)
 ```
 
 Never run a prebuilt or older binary (`api/bin/` is ignored by git and nothing

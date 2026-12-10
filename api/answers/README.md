@@ -16,6 +16,11 @@ the same files. The registry is `api/internal/build/answers_registry.go`.
 
 No other file changes: the server installs the route, renders the bodies and checks the
 samples by itself.
+The endpoint snapshot (`siteapi routes`, `docs/endpoint-snapshot.md`) lists the answer from its
+`Key` too: the parameters it takes and, from its `invalid_parameter` `allowed` list, their
+values. A parameter name no route used before goes into `server.ParamNames`
+(`api/internal/server/routelist.go`); `TestEveryRouteIsListed` fails on a sample that uses one
+the list does not hold.
 
 ## `build.PageAnswer`
 

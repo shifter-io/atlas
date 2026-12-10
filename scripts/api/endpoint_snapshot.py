@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Snapshot every API endpoint and variant, and compare two snapshots (ENDPOINT-COMPARE-1).
+
+  endpoint_snapshot.py snapshot --base URL --out DIR [--routes FILE] [--plan] [--rate 5] ...
+  endpoint_snapshot.py compare BEFORE_DIR AFTER_DIR [--report FILE] [--allow-status 404]
+
+Read-only GETs, paced and retried; answers saved normalised to a private folder outside the
+repository; nothing printed holds the base URL or a body. Exit 0 when every answer is 2xx (and,
+compare, nothing differs), 1 otherwise, 2 on bad use. docs/endpoint-snapshot.md has the rest.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import snapshot_diff as sd  # noqa: E402
+import snapshot_plan as sp  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+VOLATILE = Path(__file__).resolve().parent / "volatile-fields.txt"
+RETRY_STATUS = {0, 429, 500, 502, 503, 504}  # 0: no answer (connection error, timeout)
+
+
+class Client:
+    """Paced GETs against one base URL, with retries; the URL is never printed."""
+
+    def __init__(self, args: argparse.Namespace):
+        self.base, self.args, self.next = args.base.rstrip("/"), args, 0.0
+        self.gap = 1 / args.rate if args.rate > 0 else 0
+
+    def _once(self, url: str) -> tuple[int, bytes, str, float | None]:
+        time.sleep(max(0.0, self.next - time.monotonic()))
+        self.next = time.monotonic() + self.gap
+        req = urllib.request.Request(self.base + url, headers={"User-Agent": "endpoint-snapshot"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.args.timeout) as resp:
+                return resp.status, resp.read(), resp.geturl(), None
+        except urllib.error.HTTPError as e:
+            wait = e.headers.get("Retry-After", "") if e.headers else ""
+            return e.code, e.read(), url, float(wait) if wait.isdigit() else None
+        except (OSError, http.client.HTTPException):  # URLError, timeout, reset, cut body
+            return 0, b"", url, None
+
+    def get(self, url: str) -> tuple[int, bytes, str]:
+        """(status, body, final URL) after the retries; status 0 is no answer."""
+        for attempt in range(self.args.retries + 1):
+            status, body, final, wait = self._once(url)
+            if status not in RETRY_STATUS or attempt == self.args.retries:
+                break
+            time.sleep(min(30.0, self.args.backoff * 2**attempt if wait is None else wait))
+        return status, body, final
+
+
+class Snapshot:
+    """Asks every request once, saving each answer to out (None: --plan, nothing saved)."""
+
+    def __init__(self, client: Client, out: Path | None, volatile: list[sd.Volatile]):
+        self.client, self.out, self.volatile = client, out, volatile
+        self.done: dict[str, dict] = {}
+        self.planned: dict[str, str] = {}  # request id -> route
+        self.counts = {"requests": 0, "resumed": 0, "non2xx": 0, "bytes": 0}
+        if out:
+            (out / "answers").mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(out, 0o700)
+            os.chmod(out / "answers", 0o700)
+
+    def fetch(self, req: sp.Request) -> dict:
+        """req's record (status, body, final path). A request asked before in this run gives
+        its status only; a saved 2xx answer (resume) is not asked again."""
+        if req.id in self.done:
+            return self.done[req.id]
+        self.planned[req.id] = req.route
+        rec = sd.read_answer(self.out, req.id) if self.out else None
+        if rec and sd.ok_status(rec["status"]):
+            self.counts["resumed"] += 1
+        else:
+            rec = self._ask(req)
+        self.done[req.id] = {"status": rec["status"], "body": None, "final": rec["final"]}
+        if not sd.ok_status(rec["status"]):
+            self.counts["non2xx"] += 1
+            print(f"non-2xx {rec['status']}: {req.id}", file=sys.stderr)
+        return rec
+
+    def _ask(self, req: sp.Request) -> dict:
+        status, raw, final = self.client.get(req.url)
+        self.counts["requests"] += 1
+        self.counts["bytes"] += len(raw)
+        body = sd.normalise(raw, req.route, self.volatile) if raw else None
+        rec = {
+            "id": req.id,
+            "route": req.route,
+            "url": req.url,
+            "status": status,
+            "bytes": len(raw),
+        }
+        rec |= {"final": urllib.parse.urlsplit(final).path, "body": body}
+        if self.out:
+            sd.write_private(sd.answer_path(self.out, req.id), json.dumps(rec, sort_keys=True))
+        if self.counts["requests"] % 500 == 0:
+            print(
+                f"asked {self.counts['requests']}, non-2xx {self.counts['non2xx']}", file=sys.stderr
+            )
+        return rec
+
+
+def load_routes(path: Path | None) -> dict:
+    if path is None:
+        cmd = ["go", "run", "./cmd/siteapi", "routes", "--json"]
+        return json.loads(
+            subprocess.run(cmd, cwd=ROOT / "api", check=True, capture_output=True).stdout
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def snapshot(args: argparse.Namespace) -> int:
+    listing = load_routes(args.routes)
+    routes, volatile, unvaried = listing["routes"], sd.load_volatile(args.volatile), set()
+    snap = Snapshot(Client(args), None if args.plan else args.out, volatile)
+    src = sp.discover(snap, {r["pattern"]: r for r in routes}, listing["kinds"], args.max_values)
+    if args.plan:
+        return print_plan(routes, src, unvaried, args.rate)
+    for route in sorted(routes, key=sp.needs_places):
+        if sp.needs_places(route):
+            reqs = sp.plan_places(route, src, listing["ranges"], args.max_values)
+        else:
+            reqs = sp.plan_route(route, src, unvaried)
+        sp.fetch_all(snap, route, reqs, src, args.max_pages)
+    asked = set(snap.planned.values())
+    summary = {**snap.counts, "routes": len(routes), "variants": len(snap.planned)}
+    summary |= {
+        "unvaried": sorted(unvaried),
+        "notAsked": [r["pattern"] for r in routes if r["pattern"] not in asked],
+    }
+    sd.write_private(
+        args.out / sd.MANIFEST, json.dumps({**summary, "planned": snap.planned}, indent=1)
+    )
+    print(json.dumps(summary, sort_keys=True))
+    return 1 if snap.counts["non2xx"] or summary["notAsked"] else 0
+
+
+def print_plan(routes: list[dict], src: dict, unvaried: set[str], rate: float) -> int:
+    total = 0
+    for route in routes:
+        places = sp.needs_places(route)
+        n = 0 if places else len(sp.plan_route(route, src, unvaried))
+        total += n
+        print(
+            f"{n:7d}  {route['pattern']}"
+            + ("  (+ every place key the lists give)" if places else "")
+        )
+    hours = total / rate / 3600 if rate > 0 else 0
+    print(f"{total} requests before extra pages and place answers; {hours:.1f} h at {rate:g}/s")
+    if unvaried:
+        print("never varied (no value source): " + ", ".join(sorted(unvaried)))
+    return 0
+
+
+def compare(args: argparse.Namespace) -> int:
+    allowed = frozenset(args.allow_status)
+    result = sd.compare(args.before, args.after, sd.load_volatile(args.volatile), allowed)
+    routes, bad = result["routes"], len(result["entries"])
+    lines = {route: routes[route].line(route) for route in sorted(routes)}
+    print("\n".join(lines.values()))
+    differing = sum(r.differing for r in routes.values())
+    print(
+        f"{len(routes)} routes, {result['requests']} variants compared: {differing} differ, "
+        f"{bad - differing} missing or non-2xx"
+    )
+    if allowed:
+        print("statuses taken as answers (--allow-status): " + ", ".join(map(str, sorted(allowed))))
+    report = args.report or args.after / "compare-report.json"
+    sd.write_private(report, json.dumps({**result, "routes": lines}, indent=1, sort_keys=True))
+    print("report written" + ("" if args.report else f": {report.name} in the after folder"))
+    return 1 if bad else 0
+
+
+def _private_out(value: str) -> Path:
+    out = Path(value).expanduser().resolve()
+    if out == ROOT or ROOT in out.parents:
+        raise argparse.ArgumentTypeError(
+            "--out must be outside the repository (snapshots are private)"
+        )
+    return out
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("snapshot", help="ask every endpoint and variant and save the answers")
+    s.add_argument("--base", required=True, help="the API's base URL (never printed)")
+    s.add_argument("--out", type=_private_out, help="private folder outside the repository")
+    s.add_argument("--routes", type=Path, help="siteapi routes --json output")
+    s.add_argument("--plan", action="store_true", help="print the request count and stop")
+    s.add_argument("--rate", type=float, default=5.0, help="requests per second (0: no limit)")
+    s.add_argument("--max-pages", type=int, help="pages asked of each paged answer (default all)")
+    s.add_argument("--max-values", type=int, help="values kept of each index list (default all)")
+    s.add_argument("--retries", type=int, default=4)
+    s.add_argument("--backoff", type=float, default=1.0, help="first retry wait, doubled after")
+    s.add_argument("--timeout", type=float, default=60.0)
+    c = sub.add_parser("compare", help="compare two snapshot folders field by field")
+    c.add_argument("before", type=Path)
+    c.add_argument("after", type=Path)
+    c.add_argument("--report", type=Path, help="report file (default compare-report.json in AFTER)")
+    c.add_argument(
+        "--allow-status",
+        type=int,
+        action="append",
+        default=[],
+        help="a non-2xx status both snapshots got, taken as an answer (printed)",
+    )
+    for p in (s, c):
+        p.add_argument("--volatile", type=Path, default=VOLATILE, help="the volatile-field list")
+    args = ap.parse_args(argv)
+    if args.cmd == "snapshot" and not args.plan and not args.out:
+        ap.error("snapshot needs --out (or --plan)")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        return snapshot(args) if args.cmd == "snapshot" else compare(args)
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as e:
+        text = str(e).replace(getattr(args, "base", None) or "\0", "<base>")
+        print(f"endpoint_snapshot: {type(e).__name__}: {text}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
