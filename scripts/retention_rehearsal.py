@@ -33,25 +33,33 @@ STAGING = "proxy_reviews_staging"  # scripts/scale/target.STAGING
 DONE = "fetched.txt"
 
 
+def _record(out: Path, name: str) -> None:
+    with (out / DONE).open("a") as log:
+        log.write(name + "\n")
+
+
+def _fetch_hour(spaces, hour: datetime, networks: list[str], out: Path, report: dict) -> None:
+    done = set((out / DONE).read_text().split()) if (out / DONE).exists() else set()
+    keys = rawhours.listing(spaces, hour)
+    present = {rawhours.PART.fullmatch(k.rsplit("/", 1)[1])["network"] for k in keys}
+    for network in networks:
+        name = f"{hour:%Y-%m-%dT%H}/{network}"
+        if name in done:
+            report["skipped"] += 1
+        elif network not in present:
+            report["missing"].setdefault(network, []).append(f"{hour:%Y-%m-%dT%H}")
+        else:
+            rawhours.fetch(spaces, hour, network, out)
+            _record(out, name)
+            report["fetched"] += 1
+
+
 def fetch(spaces, networks: list[str], first: date, last: date, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
-    done = set((out / DONE).read_text().split()) if (out / DONE).exists() else set()
     report = {"fetched": 0, "skipped": 0, "missing": {}}
     hour = datetime.combine(first, time(), UTC)
     while hour.date() <= last:
-        keys = rawhours.listing(spaces, hour)
-        present = {rawhours.PART.fullmatch(k.rsplit("/", 1)[1])["network"] for k in keys}
-        for network in networks:
-            name = f"{hour:%Y-%m-%dT%H}/{network}"
-            if name in done:
-                report["skipped"] += 1
-            elif network not in present:
-                report["missing"].setdefault(network, []).append(f"{hour:%Y-%m-%dT%H}")
-            else:
-                rawhours.fetch(spaces, hour, network, out)
-                with (out / DONE).open("a") as log:
-                    log.write(name + "\n")
-                report["fetched"] += 1
+        _fetch_hour(spaces, hour, networks, out, report)
         hour += timedelta(hours=1)
     return report
 
