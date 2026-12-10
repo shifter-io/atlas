@@ -30,15 +30,17 @@ SETTING = "results.lock_sampler"
 UNTIL_MINUTE, EVERY_S, HELD_S = 10, 5, 5
 ROWS, SECONDS = lock_holders.ROWS, lock_holders.SECONDS
 # The transaction's start stands for the lock's: an import takes its networks' locks first.
+# pg_locks is read once (n); pg_blocking_pids() runs only on the ROWS sessions kept.
 SAMPLE = (
+    "WITH n AS MATERIALIZED (SELECT pid,objid FROM pg_locks WHERE locktype='advisory' AND granted "
+    "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
+    f"AND classid={NETWORK_LOCK} AND objsubid=2) "
     "SELECT a.pid,round(extract(epoch FROM now()-a.xact_start)) xact_age,a.state,"
     "a.wait_event_type,a.wait_event,pg_blocking_pids(a.pid) blockers,(SELECT string_agg(p.id,"
-    "',' ORDER BY p.id) FROM providers p JOIN pg_locks n ON n.objid=(hashtext(p.id)::bigint "
-    f"& 4294967295)::oid WHERE n.pid=a.pid AND n.locktype='advisory' AND n.classid={NETWORK_LOCK}"
-    " AND n.objsubid=2) networks FROM (SELECT * FROM pg_stat_activity WHERE xact_start<"
-    "now()-make_interval(secs=>%s) AND pid IN (SELECT pid FROM pg_locks WHERE locktype='advisory' "
-    "AND granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
-    f"AND classid={NETWORK_LOCK} AND objsubid=2) ORDER BY xact_start LIMIT {ROWS}) a"
+    "',' ORDER BY p.id) FROM n JOIN providers p ON n.objid=(hashtext(p.id)::bigint & 4294967295)"
+    "::oid WHERE n.pid=a.pid) networks FROM (SELECT * FROM pg_stat_activity WHERE xact_start<"
+    "now()-make_interval(secs=>%s) AND pid IN (SELECT pid FROM n) ORDER BY xact_start "
+    f"LIMIT {ROWS}) a ORDER BY a.xact_start"
 )
 
 
@@ -51,9 +53,8 @@ async def job(db: Database) -> dict[str, Any]:
     if now().minute >= UNTIL_MINUTE:
         return {"skipped": "outside HH:00-HH:10"}
     try:
-        async with db.connection() as conn:
-            enabled = await setting(conn, SETTING)
-    except (psycopg.Error, OSError) as exc:
+        enabled = await asyncio.wait_for(_enabled(db), SECONDS)
+    except (psycopg.Error, OSError, TimeoutError) as exc:
         log.info("lock sampler: setting unread: %r", exc)
         return {"skipped": "setting unread"}
     if not enabled:
@@ -63,6 +64,11 @@ async def job(db: Database) -> dict[str, Any]:
         await sample(db, counts)
         await asyncio.sleep(EVERY_S - (now() - moment).total_seconds() % EVERY_S)
     return counts
+
+
+async def _enabled(db: Database) -> Any:
+    async with db.connection() as conn:
+        return await setting(conn, SETTING)
 
 
 async def sample(db: Database, counts: dict[str, int]) -> None:

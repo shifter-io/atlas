@@ -2,7 +2,8 @@
 snapshot's waits and blockers, and the hour-start lock sampler.
 
 The first tests use fakes; the last ones a throwaway PostgreSQL (test_storage's fixtures): a
-session blocked by another's uncommitted insert, and the marks adding no round trip.
+session blocked by another's uncommitted insert. test_ingest_lock_log's round-trip test checks
+that the statement marks add no round trip.
 """
 
 from __future__ import annotations
@@ -17,13 +18,11 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
-from ingest_cases import Proxy, daily_test, proxied
 from test_ingest_lock_log import RUNS, attached, marks, settled
 
-from atlas import storage, storage_locks
+from atlas import storage
 from atlas.orchestrator import lock_holders, lock_sampler
 from atlas.orchestrator.db import DEFAULTS
-from atlas.providers.credentials import read_credentials
 from atlas.storage import connect
 
 pytest_plugins = ["test_storage", "orchestrator_cases"]
@@ -122,7 +121,7 @@ async def test_the_snapshot_shows_each_holder_s_wait_and_its_blockers(caplog):
     )
     (timeout, _), (holders, _), (blockers, params) = db.queries
     assert timeout == "SET LOCAL statement_timeout='2s'"
-    assert "pg_blocking_pids(h.pid)" in holders and holders.endswith(" LIMIT 10) h")
+    assert "pg_blocking_pids(h.pid)" in holders and " LIMIT 10) h ORDER BY" in holders
     assert blockers.endswith(" LIMIT 10") and params == ([8],)
 
 
@@ -175,20 +174,22 @@ def sampled(on=True, rows=(), blockers=()):
 async def test_the_sampler_runs_every_five_seconds_from_hh00_to_hh10(monkeypatch, caplog):
     caplog.set_level(logging.INFO, "atlas.orchestrator.lock_sampler")
     clock = Clock(monkeypatch, HOUR, took=1.5)
-    db = sampled(rows=[HELD], blockers=[BLOCKER])
+    rows = [HELD, HELD | {"pid": 9, "networks": "net-b", "blockers": [7]}]
+    db = sampled(rows=rows, blockers=[BLOCKER])
     assert await lock_sampler.job(db) == {"samples": 120, "lines": 120, "failed": 0}
     assert set(clock.sleeps) == {3.5} and clock.at == HOUR + timedelta(minutes=10)
     line = caplog.messages[0]
-    assert line.startswith("lock sampler: 1 sessions held a network lock over 5s: pid=7 ")
+    assert line.startswith("lock sampler: 2 sessions held a network lock over 5s: pid=7 ")
+    assert "; pid=9 networks=net-b " in line
     assert "networks=net-a xact_age=12s state=active wait=Lock/transactionid" in line
     assert line.endswith(
         "; blocker pid=8 app=atlas-ingest xact_age=40s state=idle in transaction "
         "wait=Client/ClientRead query='SELECT clock_timestamp()'"
     )
     sample = [params for query, params in db.queries if query == lock_sampler.SAMPLE]
-    assert sample[0] == (5,) and lock_sampler.SAMPLE.endswith(" LIMIT 10) a")
+    assert sample[0] == (5,) and " LIMIT 10) a ORDER BY" in lock_sampler.SAMPLE
     blockers = [params for query, params in db.queries if query == lock_holders.BLOCKERS]
-    assert blockers[0] == ([8],)  # the blockers holding no network lock (not pid 7)
+    assert blockers[0] == ([8],)  # only the blockers not sampled themselves (not pid 7)
 
 
 async def test_the_sampler_logs_no_line_for_an_empty_sample(monkeypatch, caplog):
@@ -286,30 +287,3 @@ async def test_a_holder_waiting_on_an_uncommitted_insert_shows_lock_and_its_bloc
         assert f"; blocker pid={blocker} " in line and "state=idle in transaction" in line
     finally:
         release()
-
-
-def test_the_statement_marks_add_no_round_trip(database, tmp_path, monkeypatch):
-    """The same imports with and without the marks: the same round trips (syncs), the marked
-    one with every write statement's mark."""
-    tests = [daily_test(tmp_path / f"d{n}", n, ips=60, repeats=20) for n in range(3)]
-    storage.ingest(tests[0], database)
-    values = read_credentials(database, "postgres")
-    found, stages = [], []
-    real = storage_locks.Marks.mark
-
-    def mark(self, conn, stage):
-        stages.append(stage)
-        real(self, conn, stage)
-
-    monkeypatch.setattr(storage_locks.Marks, "mark", mark)
-    with Proxy(values["host"], values["port"]) as proxy:
-        credentials = proxied(values, proxy, tmp_path)
-        for directory, marked in ((tests[1], True), (tests[2], False)):
-            if not marked:
-                monkeypatch.setattr(storage_locks.Marks, "mark", lambda self, conn, stage: None)
-            proxy.reset()
-            storage.ingest(directory, credentials)
-            found.append((proxy.round_trips(), proxy.statements()))
-    assert found[0][0] == found[1][0] <= 5
-    assert found[0][1] - found[1][1] == len(stages)
-    assert set(storage_locks.STATEMENTS) <= set(stages)

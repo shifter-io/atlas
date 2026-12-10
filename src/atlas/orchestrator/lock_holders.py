@@ -34,7 +34,7 @@ HOLDERS = (
     "(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.classid=%s::oid "
     "AND l.objsubid=%s AND l.objid IN (SELECT (CASE WHEN %s THEN hashtext(k)::bigint "
     "ELSE k::bigint END & 4294967295)::oid FROM unnest(%s::text[]) k) "
-    f"ORDER BY l.granted DESC,a.xact_start LIMIT {ROWS}) h"
+    f"ORDER BY l.granted DESC,a.xact_start LIMIT {ROWS}) h ORDER BY h.granted DESC,h.xact_age DESC"
 )
 # The sessions of the blocking pids (ROWS at most), oldest transaction first.
 BLOCKERS = (
