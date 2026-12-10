@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VOLATILE = Path(__file__).resolve().parent / "volatile-fields.txt"
 RETRY_STATUS = {0, 429, 500, 502, 503, 504}  # 0: no answer (connection error, timeout)
 META = "/v1/meta"  # its snapshot.asOf: the published build's as-of, kept in the manifest
+ALLOWED_EXAMPLES = 5  # request ids kept per route for the allowed non-2xx answers
 
 
 class Client:
@@ -71,8 +72,15 @@ class Client:
 class Snapshot:
     """Asks every request once, saving each answer to out (None: --plan, nothing saved)."""
 
-    def __init__(self, client: Client, out: Path | None, volatile: list[sd.Volatile]):
-        self.client, self.out, self.volatile = client, out, volatile
+    def __init__(
+        self,
+        client: Client,
+        out: Path | None,
+        volatile: list[sd.Volatile],
+        allowed: frozenset[int] = frozenset(),
+    ):
+        self.client, self.out, self.volatile, self.allowed = client, out, volatile, allowed
+        self.allowed_seen: dict[str, dict] = {}  # route -> {"count", "examples"}: allowed non-2xx
         self.done: dict[str, dict] = {}
         self.planned: dict[str, str] = {}  # request id -> route
         self.counts = {"requests": 0, "resumed": 0, "non2xx": 0, "bytes": 0}
@@ -88,12 +96,16 @@ class Snapshot:
             return self.done[req.id]
         self.planned[req.id] = req.route
         rec = sd.read_answer(self.out, req.id) if self.out else None
-        if rec and sd.ok_status(rec["status"]):
+        if rec and sd.ok_status(rec["status"], self.allowed):
             self.counts["resumed"] += 1
         else:
             rec = self._ask(req)
         self.done[req.id] = {"status": rec["status"], "body": None, "final": rec["final"]}
-        if not sd.ok_status(rec["status"]):
+        if rec["status"] in self.allowed:  # only 4xx codes get in (_client_error)
+            seen = self.allowed_seen.setdefault(req.route, {"count": 0, "examples": []})
+            seen["count"] += 1
+            seen["examples"] += [req.id] if len(seen["examples"]) < ALLOWED_EXAMPLES else []
+        elif not sd.ok_status(rec["status"]):
             self.counts["non2xx"] += 1
             print(f"non-2xx {rec['status']}: {req.id}", file=sys.stderr)
         return rec
@@ -152,7 +164,8 @@ def load_routes(path: Path | None) -> dict:
 def snapshot(args: argparse.Namespace) -> int:
     listing = load_routes(args.routes)
     routes, volatile, unvaried = listing["routes"], sd.load_volatile(args.volatile), set()
-    snap = Snapshot(Client(args), None if args.plan else args.out, volatile)
+    allowed = frozenset(args.allow_status)
+    snap = Snapshot(Client(args), None if args.plan else args.out, volatile, allowed)
     as_of = None if args.plan else _start_as_of(snap.client, args.out)
     src = sp.discover(snap, {r["pattern"]: r for r in routes}, listing["kinds"], args.max_values)
     if args.plan:
@@ -169,6 +182,8 @@ def snapshot(args: argparse.Namespace) -> int:
         as_of = None
     summary = {**snap.counts, "routes": len(routes), "variants": len(snap.planned), "asOf": as_of}
     summary |= {
+        "allowedStatuses": sorted(allowed),
+        "allowedNon2xx": snap.allowed_seen,
         "unvaried": sorted(unvaried),
         "notAsked": [r["pattern"] for r in routes if r["pattern"] not in asked],
     }
@@ -236,6 +251,13 @@ def _private_out(value: str) -> Path:
     return out
 
 
+def _client_error(value: str) -> int:
+    code = int(value)
+    if not 400 <= code < 500:
+        raise argparse.ArgumentTypeError("only a 4xx status can be an answer, never a 5xx or 0")
+    return code
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -250,6 +272,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     s.add_argument("--retries", type=int, default=4)
     s.add_argument("--backoff", type=float, default=1.0, help="first retry wait, doubled after")
     s.add_argument("--timeout", type=float, default=60.0)
+    s.add_argument(
+        "--allow-status",
+        type=_client_error,
+        action="append",
+        default=[],
+        help="a 4xx status taken as an answer, as in compare (repeatable; never a 5xx)",
+    )
     c = sub.add_parser("compare", help="compare two snapshot folders field by field")
     c.add_argument("before", type=Path)
     c.add_argument("after", type=Path)

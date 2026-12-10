@@ -293,6 +293,68 @@ def test_retries_and_resume(api, tmp_path):
     assert fake.asked == [es.META, "/healthz", es.META]
 
 
+def test_allow_status_takes_a_404_as_an_answer_and_lists_it(api, tmp_path, capsys):
+    fake, base, routes = api
+    assert snap(base, routes, tmp_path / "first") == 0
+    planned = manifest(tmp_path / "first")["planned"]
+    one = "/v1/networks/n1?kind=residential"
+    fake.overrides[one] = (404, {"error": {"code": "not_found"}})
+    assert snap(base, routes, tmp_path / "plain") == 1  # without the flag a 404 is non-2xx
+    assert manifest(tmp_path / "plain")["non2xx"] == 1
+    capsys.readouterr()
+    out = tmp_path / "out"
+    assert snap(base, routes, out, "--allow-status", "404") == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["non2xx"] == 0 and summary["allowedStatuses"] == [404]
+    assert summary["allowedNon2xx"] == {"/v1/networks/{slug}": {"count": 1, "examples": [one]}}
+    assert manifest(out)["allowedNon2xx"] == summary["allowedNon2xx"]
+    assert sd.read_answer(out, one)["status"] == 404
+    # Many 404s on one route: the count is whole, the examples stop at 5.
+    for rid in planned:
+        if rid.startswith("/v1/rankings"):
+            fake.overrides[rid] = (404, {})
+    many = tmp_path / "many"
+    assert snap(base, routes, many, "--allow-status", "404") == 0
+    seen = manifest(many)["allowedNon2xx"]["/v1/rankings"]
+    assert seen["count"] == 20 and len(seen["examples"]) == 5
+    # A resume does not ask a saved 404 again, and still lists it.
+    fake.asked.clear()
+    assert snap(base, routes, many, "--allow-status", "404") == 0
+    assert fake.asked == [es.META, es.META]
+    assert manifest(many)["allowedNon2xx"]["/v1/rankings"]["count"] == 20
+
+
+def test_allow_status_never_covers_a_5xx_or_an_unasked_route(api, tmp_path):
+    fake, base, routes = api
+    fake.overrides["/healthz"] = (500, {})
+    out = tmp_path / "five"
+    assert snap(base, routes, out, "--allow-status", "404", "--retries", "0") == 1
+    assert manifest(out)["non2xx"] == 1 and manifest(out)["allowedNon2xx"] == {}
+    del fake.overrides["/healthz"]
+    fake.overrides["/v1/countries"] = (200, {"countries": []})  # no code: no city request
+    out = tmp_path / "unasked"
+    assert snap(base, routes, out, "--allow-status", "404") == 1
+    assert "/v1/countries/{cc}/cities" in manifest(out)["notAsked"]
+    for code in ("500", "503", "0", "301", "200"):
+        with pytest.raises(SystemExit) as e:
+            snap(base, routes, tmp_path / "bad", "--allow-status", code)
+        assert e.value.code == 2
+
+
+def test_compare_with_a_404_in_both_and_a_404_that_appears(api, tmp_path):
+    fake, base, routes = api
+    one = "/v1/networks/n1?kind=residential"
+    before, same, gone = tmp_path / "before", tmp_path / "same", tmp_path / "gone"
+    fake.overrides[one] = (404, {"error": {"code": "not_found"}})
+    for out in (before, same):
+        assert snap(base, routes, out, "--allow-status", "404") == 0
+    assert es.main(["compare", str(before), str(same)]) == 1
+    assert es.main(["compare", str(before), str(same), "--allow-status", "404"]) == 0
+    del fake.overrides[one]  # the 404 disappears: a status change, still a difference
+    assert snap(base, routes, gone, "--allow-status", "404") == 0
+    assert es.main(["compare", str(before), str(gone), "--allow-status", "404"]) == 1
+
+
 def test_a_cut_error_body_is_retried(api, tmp_path):
     fake, base, routes = api
     fake.cut_first["/v1/countries"] = 1

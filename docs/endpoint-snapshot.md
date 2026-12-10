@@ -27,6 +27,11 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
   again. It prints a summary (`requests`, `resumed`, `non2xx`, `bytes`, `variants`, `notAsked`,
   `unvaried`, `asOf`) and exits 1 when any answer is not 2xx or a route got no request (a
   source the API under test lists nothing for).
+  `--allow-status 404` (repeatable, 4xx codes only: a 5xx, 0 or 3xx is a usage error, exit 2)
+  takes that status as an answer, as in `compare`: it is no longer `non2xx`, and a saved one
+  is not asked again on a resume. The summary and `snapshot.json` then carry `allowedStatuses`
+  and `allowedNon2xx`: per route the count of such answers and its first 5 request ids. A 5xx,
+  no answer or an unasked route still exits 1.
 - **`--plan`** prints the requests each route will get and the time at `--rate`, then stops.
   Extra pages and the place answers are found while asking, so they come on top of the count.
 - **`--max-values N`** keeps the first N values of each index list (networks, countries,
@@ -41,7 +46,8 @@ python3 scripts/api/endpoint_snapshot.py compare <private dir>/before <private d
   `--out`), and exits 1 on any difference, any request in one snapshot only, any answer that is
   not 2xx in either, and two snapshots whose as-of differ or is unknown (below). `--allow-status
   404` takes a 404 that both snapshots got as an answer (a variant the data has nothing for);
-  it is printed with the total and is a reviewed choice, never a default.
+  a 404 on one side only is still a difference (status change). It is printed with the
+  total and is a reviewed choice, never a default.
 - **`--routes`**: without it the tool runs `go run ./cmd/siteapi routes --json` in `api/`,
   which needs a Go toolchain: only on a development checkout. On a server always pass the
   deployed binary's list, so the routes are exactly those of the API under test.

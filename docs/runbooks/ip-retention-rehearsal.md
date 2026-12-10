@@ -206,8 +206,9 @@ snap() {  # snap <label> <API base>; PLAN=1 snap ... prints the plan first
   fi
   cmp "$OUT/routes-S1.json" "$OUT/routes-$1.json" || { echo "STOP: routes differ from S1"; return 1; }
   [ -z "$PLAN" ] || "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --max-pages 3 --plan
-  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --max-pages 3 --out "$OUT/$1" \
-    || { echo "STOP: $1 has a non-2xx or an unasked route (run snap $1 again to resume)"; return 1; }
+  "$PY" "$es" snapshot --base "$2" --routes "$OUT/routes-$1.json" --max-pages 3 \
+    --allow-status 404 --out "$OUT/$1" \
+    || { echo "STOP: $1 has a 5xx, no answer or an unasked route (run snap $1 again to resume)"; return 1; }
   "$PY" -c 'import json, sys; from datetime import datetime as d; a = json.load(open(sys.argv[1]))["asOf"]
 sys.exit(a is None or d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1/snapshot.json" "$T" \
     || { echo "STOP: $1 is not at T"; return 1; }
@@ -224,7 +225,8 @@ sys.exit(d.fromisoformat(a) != d.fromisoformat(sys.argv[2]))' "$OUT/$1.fingerpri
 
 both() {  # both <A> <B>: both layers compared, always both; fails unless each exits 0
   local http=0 data=0
-  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/$1" "$OUT/$2" || http=$?
+  "$PY" "$SRC/scripts/api/endpoint_snapshot.py" compare "$OUT/$1" "$OUT/$2" \
+    --allow-status 404 || http=$?
   "$PY" "$SRC/scripts/api/data_fingerprint.py" compare \
     "$OUT/$1.fingerprint.json" "$OUT/$2.fingerprint.json" || data=$?
   [ "$http" = 0 ] && [ "$data" = 0 ] || { echo "STOP: $1/$2 HTTP $http, data $data"; return 1; }
@@ -240,16 +242,24 @@ both() {  # both <A> <B>: both layers compared, always both; fails unless each e
   be the same for S1 … S4 (`cmp`): v25 changes no route.
 - **The plan** (`PLAN=1 snap …`, optional, for S1 at least): the request count per route and the
   time at the rate, before the snapshot starts.
-- **The same options in every Sx:** `--max-pages 3` and nothing else (never `--max-values`), so
-  every snapshot asks the same requests.
+- **The same options in every Sx:** `--max-pages 3 --allow-status 404` and nothing else (never
+  `--max-values`), so every snapshot asks the same requests; `both` compares with
+  `--allow-status 404` every time. **404 is decided up front** (the variants the data has
+  nothing for, such as an unknown `/v1/methodology/{name}` or `/v1/places/{dimension}/{key}`,
+  asked here for the first time): it is an answer in `snapshot` and `compare`, never a 5xx,
+  no answer or any other status. `compare` still fails when a 404 appears or disappears
+  between two snapshots (a status change). Each `$OUT/<label>/snapshot.json` lists the 404s in
+  `allowedNon2xx`: per route a count and the first 5 request ids. A 404 already in S1 is a
+  pre-existing finding for a card of its own, not a STOP.
 - **The fingerprint** (`fp`) is taken after `snap`, of the build the API serves then, with the
   staging API's own login (`$API_DB`): what that login cannot read is not part of any answer.
   It is read only (a read-only session, `--expect-dbname`), waits in HH:53–HH:15 between
   tables (rule 5), prints each table's rows and seconds, and resumes: run `fp <label>` again
   with the same file. It refuses a served build that is not a v4 build. A build published while
   it runs makes it exit 1 and start again from nothing. Record each table's seconds: the first
-  run is the measure of its cost. A table that reaches the 30-minute statement timeout is a
-  finding for the architect; never raise the timeout.
+  run is the measure of its cost. `--statement-timeout` stays at its default (1800 s, 30
+  minutes): the option is for diagnosis only, and the rehearsal never passes it. A table that
+  reaches the timeout is named in the results file and goes to the architect, who decides.
 - **Schema `site`** has no volatile path: nothing in the rehearsal writes it. The deploy's
   catalog step (`atlas db-seed --only targets`) writes only missing or differing rows, so an
   unchanged catalog leaves `site.revision` and every `updated_at` as they were. A `site`
@@ -257,8 +267,10 @@ both() {  # both <A> <B>: both layers compared, always both; fails unless each e
 - **The as-of.** `**.asOf` is a volatile field, so no comparison would show a build at the
   wrong time. The snapshot records `/v1/meta`'s `snapshot.asOf`, asked before and after the
   run, in its `snapshot.json` (null when the two differ or a resume mixes builds). `snap` stops
-  unless it is T, and `compare` fails when the two snapshots' as-of differ. Never pass
-  `--allow-asof-change` in this rehearsal: S1 … S4 are all at T.
+  unless it is T, and `compare` fails when the two snapshots' as-of differ. The fingerprint's
+  `compare` does the same: it exits 1 (a failed comparison, not 2, bad use) when the two as-ofs
+  differ, and that is accepted as it is. Never pass `--allow-asof-change` to either tool in this
+  rehearsal: S1 … S4 are all at T.
 
 ### Step 0. Preflight
 
@@ -337,8 +349,9 @@ both S1 S1b
 S1b is a control: two builds of the same code at the same T must not differ. If they do, the
 later comparisons cannot be read; STOP and send the difference to the architect.
 
-From S1, list in the results file every answer that is non-2xx (none is allowed) and the fields
-that read N/A or are empty, beside the known limits of section 3.
+From S1, list in the results file the 404 variants per route (a count and the first 5 examples,
+from `allowedNon2xx`; no other non-2xx is allowed) and the fields that read N/A or are empty,
+beside the known limits of section 3.
 
 ### Step 4. v25: migrate first, then the full setup; S2 and S2b
 
@@ -404,10 +417,16 @@ them here if they differ.
 ```sh
 build S3; <wait>; snap S3 <API base>; fp S3
 for X in S2 S2b S3; do both S1 "$X"; done
+both S2 S3
 ```
 
-Each comparison must exit 0, in both layers (no difference, no non-2xx in either snapshot, no
-table whose count or hash differs). Keep each report.
+`both S2 S3` is the comparison that isolates the sweep, in both layers: v25 code serving the
+same build at T, before and after it. It is offline and asks nothing. It is not implied by
+the S1 comparisons: if one of them showed a listed (allowed) difference, the two would no longer
+equal each other.
+
+Each comparison must exit 0, in both layers (no difference, no 5xx or other non-2xx than the
+404s of S1 in either snapshot, no table whose count or hash differs). Keep each report.
 
 ### Step 7. The rollback: v24 again, and S4
 
@@ -454,7 +473,8 @@ Everything goes to `$OUT/results.md`, from these files:
 | Rows and sizes before and after the sweep | the queries below |
 | Proof queries, second dry run | step 5.4 |
 | Each comparison's summary line and report, both layers | `both` |
-| Each fingerprint's tables, rows and seconds, and its `scope` (builds, lists) | `*.fingerprint.json` |
+| Each fingerprint's tables, rows and seconds, and its `scope` (builds, lists); a table that reached the statement timeout | `*.fingerprint.json`, `fp`'s output |
+| The 404 variants per route in each snapshot (a count and the first 5 examples) | `allowedNon2xx` in `<label>/snapshot.json` |
 | The coverage statement (below) | this page |
 | The answers that are N/A or empty in S1 (the coverage list) | step 3 |
 | Production's build durations on the load days against the 7 days before | the build-trend lines |
@@ -490,11 +510,12 @@ architect rules PASS or STOP and writes the owner's summary in plain words.
 
 **PASS** needs all of these:
 
-1. S1 = S1b, S1 = S2, S1 = S2b, S1 = S3 and S1 = S4 in both layers: every `compare` exits 0,
-   apart from the volatile fields and paths, with no `--allow-asof-change`; every snapshot's and
-   every fingerprint's as-of is T, and every snapshot used the same routes file and
-   `--max-pages 3`.
-2. No non-2xx answer in any snapshot.
+1. S1 = S1b, S1 = S2, S1 = S2b, S1 = S3, S2 = S3 and S1 = S4 in both layers: every `compare`
+   exits 0, apart from the volatile fields and paths, with no `--allow-asof-change`; every
+   snapshot's and every fingerprint's as-of is T, and every snapshot used the same routes file
+   and `--max-pages 3 --allow-status 404`.
+2. No non-2xx answer in any snapshot except a 404 that S1 has too (same variants, so no 404
+   appeared or disappeared); never a 5xx. S1's 404s are listed in the results file.
 3. The sweep deleted rows from `product_ips` (and from `ip_enrichment` by E1 when the dataset
    has two releases), all with `last_seen` before the cutoff, and raised no invariant alert.
 4. The proof queries hold, and the second dry run shows 0 for every table.
@@ -504,7 +525,8 @@ architect rules PASS or STOP and writes the owner's summary in plain words.
    v24 builds after the down step.
 7. Production's builds stayed within 10% of the 7 days before while the load ran.
 
-**STOP** on any other result: any difference, a non-2xx, an invariant alert, a second dry run
+**STOP** on any other result: any difference, a 5xx or any non-2xx but S1's 404s, a 404 that
+appears or disappears, an as-of that is not T, an invariant alert, a second dry run
 above 0, a refused step. Nothing is retried "to see if it passes". The difference goes to the
 architect with its report; a fix goes through a card, and the rehearsal runs again from the
 step the fix touches (from step 0 when it touches the data).
