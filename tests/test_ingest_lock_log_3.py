@@ -57,6 +57,27 @@ def test_the_slow_line_lists_each_write_statement_and_names_those_over_two_secon
     )
 
 
+def test_a_timeout_in_a_write_statement_keeps_stage_write_and_names_the_statement(caplog):
+    caplog.set_level(logging.INFO, "atlas.orchestrator.lock_holders")
+    error = attached(marks(("run", 0), ("write", 1), ("ip_enrichment", None), ("write", None)))
+    assert (error.ingest_stage, error.ingest_statement, error.ingest_lock) == (
+        "write",
+        "ip_enrichment",
+        None,
+    )
+    lock_holders.timed_out(None, 5, error, "30s")
+    assert caplog.records[0].getMessage() == (
+        "ingest of batch 5 waited 30s for a lock; retry stage=write statement=ip_enrichment"
+    )
+    assert attached(marks(("run", 0), ("write", None))).ingest_statement is None
+    # IMPORT-LOCK-SCOPE-1: the addresses' statement, before the network's lock, names shared.
+    shared = marks(("ingest_shared", 0), ("shared", 1), ("ip_addresses", None), ("shared", None))
+    lock_holders.timed_out(None, 6, attached(shared), "30s")
+    assert caplog.records[1].getMessage() == (
+        "ingest of batch 6 waited 30s for a lock; retry stage=shared statement=ip_addresses"
+    )
+
+
 def test_the_shared_step_counts_apart_and_outside_the_network_lock_s_hold(caplog):
     """IMPORT-LOCK-SCOPE-1: the addresses, added before the network's lock, count in shared, not
     in write or the hold; a timeout there names stage shared and the statement."""
