@@ -158,7 +158,9 @@ async def test_unrepresentable_runs_are_rejected(database, tmp_path):
         edit_summary(directory, change)
         with pytest.raises(ValueError, match=message):
             ingest(directory, database)
-    assert all(value == 0 for value in status(database)["counts"].values())
+    # A run refused after its shared step leaves only shared rows (IMPORT-LOCK-SCOPE-1).
+    counts = status(database)["counts"]
+    assert all(value == 0 for table, value in counts.items() if table != "ip_addresses")
 
 
 async def test_ingest_reconciles_replacements_and_other_country(database, tmp_path):

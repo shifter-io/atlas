@@ -6,8 +6,13 @@ name the last one queued. Instead, after each lock statement the import queues
 `SELECT clock_timestamp()` (a mark) in the same pipeline, with no round trip or sync of its own:
 a failed statement leaves every later mark without a result, so the first mark with none names
 the stage, and the answered marks' server times give the waits. Locks, their order and the lock
-timeout stay as they were. Inside the write step the same marks time its statements
-(INGEST-LOCK-LOG-3): a "write" mark before each of STATEMENTS, and one of its name after it.
+timeout stay as they were. Inside a step the same marks time its statements (INGEST-LOCK-LOG-3):
+a mark of the step before each of STATEMENTS, and one of its name after it.
+
+IMPORT-LOCK-SCOPE-1: the shared step, the import's first transaction, adds the batch's addresses
+(SHARED) before the network's lock; its marks read start, ingest_shared, shared (and SHARED),
+network, run, write (and WRITES), counters, commit; a new day's partitions add partition and
+those of a second begin after run.
 """
 
 from __future__ import annotations
@@ -22,12 +27,15 @@ log = logging.getLogger("atlas.storage")
 
 SLOW_SECONDS = 5.0  # an import taking longer logs its timing line
 # The stages whose time the timing line names: each mark closes the stage of the same name.
-WAITS = ("ingest_shared", "network", "run", "partition", "write")
-# The write step's statements timed apart (their marks), in the order an import sends them; the
-# timing line's "other" is the rest of the step, and "write" in WAITS the whole step. A statement
-# over STATEMENT_SLOW is named.
-STATEMENTS = ("ip_addresses", "observations", "enrichment_check", "names", "ip_enrichment")
-STATEMENTS += ("memberships", "product_ips", "counters")
+WAITS = ("ingest_shared", "shared", "network", "run", "partition", "write")
+# The steps' statements timed apart (their marks), in the order an import sends them: the shared
+# step's, then the write step's. The timing line's "other" is the rest of the write step, and
+# "shared" and "write" in WAITS each whole step. A statement over STATEMENT_SLOW is named.
+SHARED = ("ip_addresses",)
+WRITES = ("observations", "enrichment_check", "names", "ip_enrichment", "memberships")
+WRITES += ("product_ips", "counters")
+STATEMENTS = SHARED + WRITES
+STEPS = ("shared", "write")
 STATEMENT_SLOW = 2.0
 INGEST_LOCK, RUN_LOCK, NETWORK_LOCK = 817452901, 817452904, 817452906
 # Retired, never reused: the global overlap lock that imports took until INGEST-OVERLAP-OFF-1.
@@ -53,19 +61,33 @@ class Marks:
         stages = (stage for stage, cursor in self.marks if cursor.pgresult is None)
         return next(stages, "other")  # after every mark, or on another connection
 
+    def step(self) -> str:
+        """The step of the statement that failed: the last step's mark before failed()'s."""
+        step = "write"
+        for stage, cursor in self.marks:
+            if cursor.pgresult is None:
+                break
+            step = stage if stage in STEPS else step
+        return step
+
     def seconds(self) -> dict[str, float]:
         """Per stage, the seconds its statements took (summed over a begin's retry), from the
-        answered marks; "held" from the network lock taken to the last answered mark."""
+        answered marks; per step, its marks' and its statements'; "held" from the network lock
+        taken to the last answered mark."""
         times = [(s, c.fetchone()[0]) for s, c in self.marks if c.pgresult is not None]
         took: dict[str, float] = {}
+        steps, step = dict.fromkeys(STEPS, 0.0), None
         for (_, before), (stage, at) in zip(times, times[1:], strict=False):
-            took[stage] = took.get(stage, 0.0) + (at - before).total_seconds()
+            seconds = (at - before).total_seconds()
+            took[stage] = took.get(stage, 0.0) + seconds
+            step = stage if stage in STEPS else step if stage in STATEMENTS else None
+            if step:
+                steps[step] += seconds
         networks = [at for stage, at in times if stage == "network"]
         if networks:
             took["held"] = (times[-1][1] - networks[-1]).total_seconds()
         took["other"] = took.get("write", 0.0)
-        took["write"] = took["other"] + sum(took.get(stage, 0.0) for stage in STATEMENTS)
-        return took
+        return took | steps
 
     def log_slow(self, runs) -> None:
         """One INFO line when the import took more than SLOW_SECONDS, failed or not."""
@@ -73,10 +95,10 @@ class Marks:
         if total <= SLOW_SECONDS:
             return
         took = self.seconds()
-        parts = (*STATEMENTS, "other")
+        parts = (*WRITES, "other")
         log.info(
             "slow import of batch %s (%s): %.1fs; waits %s; network lock held %.1fs; "
-            "commit %.1fs; %d IP rows; write step %s; over %.0fs: %s",
+            "commit %.1fs; %d IP rows; shared step %s; write step %s; over %.0fs: %s",
             ",".join(str(run.batch_id) for run in runs),
             ",".join(sorted({run.provider for run in runs})),
             total,
@@ -84,9 +106,10 @@ class Marks:
             took.get("held", 0.0),
             took.get("commit", 0.0),
             sum(len(run.ips) for run in runs),
+            " ".join(f"{stage}={took.get(stage, 0.0):.1f}s" for stage in SHARED),
             " ".join(f"{stage}={took.get(stage, 0.0):.1f}s" for stage in parts),
             STATEMENT_SLOW,
-            ",".join(s for s in parts if took.get(s, 0.0) > STATEMENT_SLOW) or "none",
+            ",".join(s for s in (*SHARED, *parts) if took.get(s, 0.0) > STATEMENT_SLOW) or "none",
         )
 
 
@@ -102,11 +125,11 @@ def quietly(call, *args) -> None:
 def attach(error, marks: Marks, runs) -> None:
     """Name the failed stage on error (ingest_stage) and the advisory lock it waited for
     (ingest_lock: pg_locks' classid, objsubid, its keys and whether they are hashtext()'s
-    arguments); None for a stage that takes no advisory lock (write, commit). A failure in one of
-    the write step's STATEMENTS is stage write with that statement (ingest_statement)."""
+    arguments); None for a stage that takes no advisory lock (shared, write, commit). A failure in
+    one of a step's STATEMENTS is stage shared or write with that statement (ingest_statement)."""
     stage = marks.failed()
     error.ingest_statement = stage if stage in STATEMENTS else None
-    stage = "write" if stage in STATEMENTS else stage
+    stage = marks.step() if stage in STATEMENTS else stage
     providers = sorted({run.provider for run in runs})
     locks = {
         "ingest_shared": (0, 1, [str(INGEST_LOCK)], False),
