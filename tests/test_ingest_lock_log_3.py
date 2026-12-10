@@ -1,5 +1,5 @@
-"""INGEST-LOCK-LOG-3: the write step's statements timed in the slow-import line, the holder
-snapshot's waits and blockers, and the hour-start lock sampler.
+"""INGEST-LOCK-LOG-3: the shared and write steps' statements timed in the slow-import line, the
+holder snapshot's waits and blockers, and the hour-start lock sampler.
 
 The first tests use fakes; the last ones a throwaway PostgreSQL (test_storage's fixtures): a
 session blocked by another's uncommitted insert. test_ingest_lock_log's round-trip test checks
@@ -37,23 +37,24 @@ def fresh(monkeypatch):
 
 
 def test_the_slow_line_lists_each_write_statement_and_names_those_over_two_seconds(caplog):
-    """The shared statements marked inside the write step (a run stored meanwhile, the order
-    before IMPORT-LOCK-SCOPE-1): their time counts in write."""
+    """A run stored meanwhile (IMPORT-LOCK-SCOPE-2's rare path): the batch staged again and its
+    enrichment added in the import's transaction, as before; their marks count in write."""
     caplog.set_level(logging.INFO, "atlas.storage")
-    stages = [("start", 0), ("ingest_shared", 0), ("network", 1), ("run", 1), ("write", 2)]
-    stages += [("ip_addresses", 2.5), ("observations", 3), ("write", 3)]
-    stages += [("enrichment_check", 6), ("names", 6.2), ("ip_enrichment", 7), ("write", 7.1)]
-    stages += [("memberships", 7.5), ("product_ips", 8), ("memberships", 8.2), ("write", 8.5)]
-    found = marks(*stages, ("counters", 9), ("commit", 9.5))
+    stages = [("start", 0), ("ingest_shared", 0), ("shared", 0), ("staging", 0)]
+    stages += [("ip_addresses", 0.5), ("shared", 0.5), ("network", 1), ("run", 1), ("write", 2)]
+    stages += [("releases", 2.1), ("names", 2.3), ("enrichment_check", 5.3), ("ip_enrichment", 6)]
+    stages += [("write", 6.1), ("observations", 6.6), ("write", 6.6), ("memberships", 6.9)]
+    stages += [("product_ips", 7.5), ("memberships", 7.8), ("write", 8.0)]  # schema 24's order
+    found = marks(*stages, ("counters", 8.5), ("commit", 9.0))
     found.began -= 10
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
-    assert " shared=0.0s network=1.0s run=0.0s partition=0.0s write=8.0s; " in line
-    assert "; network lock held 8.5s; commit 0.5s; 7 IP rows; shared step " in line
+    assert " shared=0.5s network=0.5s run=0.0s partition=0.0s write=7.5s; " in line
+    assert "; network lock held 8.0s; commit 0.5s; 7 IP rows; shared step " in line
     assert line.endswith(
-        "shared step ip_addresses=0.5s; write step observations=0.5s enrichment_check=3.0s "
-        "names=0.2s ip_enrichment=0.8s memberships=0.6s product_ips=0.5s counters=0.5s "
-        "other=1.4s; over 2s: enrichment_check"
+        "shared step staging=0.0s ip_addresses=0.5s releases=0.1s names=0.2s "
+        "enrichment_check=3.0s ip_enrichment=0.7s; write step observations=0.5s "
+        "memberships=0.6s product_ips=0.6s counters=0.5s other=1.3s; over 2s: enrichment_check"
     )
 
 
@@ -79,27 +80,33 @@ def test_a_timeout_in_a_write_statement_keeps_stage_write_and_names_the_statemen
 
 
 def test_the_shared_step_counts_apart_and_outside_the_network_lock_s_hold(caplog):
-    """IMPORT-LOCK-SCOPE-1: the addresses, added before the network's lock, count in shared, not
-    in write or the hold; a timeout there names stage shared and the statement."""
+    """IMPORT-LOCK-SCOPE-1 and -2: the staging, the addresses, releases and names, the check and
+    the per-IP enrichment, added before the network's lock, count in shared, not in write or the
+    hold; a timeout there names stage shared and the statement."""
     caplog.set_level(logging.INFO, "atlas.storage")
-    stages = [("start", 0), ("ingest_shared", 0.5), ("shared", 1), ("ip_addresses", 2)]
-    stages += [("shared", 2.5), ("network", 3), ("run", 3), ("write", 3.5)]
-    stages += [("observations", 4), ("write", 4), ("enrichment_check", 5), ("names", 5.5)]
-    stages += [("ip_enrichment", 6), ("write", 6), ("product_ips", 6.5), ("write", 6.5)]
-    found = marks(*stages, ("counters", 7), ("commit", 7.5))
+    stages = [("start", 0), ("ingest_shared", 0.5), ("shared", 1), ("staging", 1.25)]
+    stages += [("ip_addresses", 2), ("releases", 2.25), ("names", 2.5), ("enrichment_check", 3)]
+    stages += [("ip_enrichment", 5.5), ("shared", 6), ("network", 6.5), ("run", 6.5)]
+    stages += [("write", 7), ("observations", 7.5), ("write", 7.5), ("product_ips", 8)]
+    found = marks(*stages, ("write", 8), ("counters", 8.5), ("commit", 9))
     found.began -= 10
     found.log_slow(RUNS)
     (line,) = [r.getMessage() for r in caplog.records]
-    assert "waits ingest_shared=0.5s shared=2.0s network=0.5s run=0.0s partition=0.0s " in line
-    assert "write=4.0s; network lock held 4.5s; " in line
-    assert "; shared step ip_addresses=1.0s; write step observations=0.5s " in line
-    assert line.endswith("product_ips=0.5s counters=0.5s other=0.5s; over 2s: none")
-    error = attached(marks(*stages[:3], ("ip_addresses", None), ("shared", None)))
-    assert (error.ingest_stage, error.ingest_statement, error.ingest_lock) == (
-        "shared",
-        "ip_addresses",
-        None,
+    assert "waits ingest_shared=0.5s shared=5.5s network=0.5s run=0.0s partition=0.0s " in line
+    assert "write=2.0s; network lock held 2.5s; " in line
+    assert (
+        "; shared step staging=0.2s ip_addresses=0.8s releases=0.2s names=0.2s "
+        "enrichment_check=0.5s ip_enrichment=2.5s; write step observations=0.5s " in line
     )
+    assert line.endswith("product_ips=0.5s counters=0.5s other=0.5s; over 2s: ip_enrichment")
+    for statement in ("ip_addresses", "ip_enrichment"):
+        at = [stage for stage, _ in stages].index(statement)
+        error = attached(marks(*stages[:at], (statement, None), ("shared", None)))
+        assert (error.ingest_stage, error.ingest_statement, error.ingest_lock) == (
+            "shared",
+            statement,
+            None,
+        )
 
 
 class Activity:

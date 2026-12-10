@@ -89,8 +89,9 @@ def lookup(table, values):
     return f"JOIN LATERAL ({' UNION ALL '.join(branches)}) {identity} ON true"
 
 
-def resolve(conn, source, value):
+def resolve(conn, source, value, filled=False):
     """Fill every list from the enrichment fields of `source`; return the joins naming its ids.
+    With filled, the lists hold the source's rows already (an earlier transaction): only the joins.
 
     `value(field)` is the SQL expression of one enrichment field (stats.LOCATION_FIELDS and
     NETWORK_FIELDS) over `source`. The returned joins give each source row location_id.location_id
@@ -103,8 +104,7 @@ def resolve(conn, source, value):
     conn.execute("SET LOCAL enable_memoize=off")
     place = [value(field) for field in PLACE]
     asn = [value("asn"), value("asn_organization")]
-    fill(conn, "place_names", place, source)
-    fill(conn, "asn_names", asn, source)
+    fills = [("place_names", place, source), ("asn_names", asn, source)]
     k = [f"k.{field}" for field in PLACE]
     locations, located = _distinct(source, value, (*PLACE, "latitude", "longitude"))
     located += " " + lookup("place_names", k)
@@ -113,8 +113,10 @@ def resolve(conn, source, value):
     networks, networked = _distinct(source, value, ("asn", "asn_organization", *attributes))
     networked += " " + lookup("asn_names", ["k.asn", "k.asn_organization"])
     network = ["asn_name_id.asn_name_id", *(f"k.{field}" for field in attributes)]
-    fill(conn, "enrichment_locations", location, located)
-    fill(conn, "enrichment_networks", network, networked)
+    fills += [("enrichment_locations", location, located)]
+    fills += [("enrichment_networks", network, networked)]
+    for table, values, rows in () if filled else fills:
+        fill(conn, table, values, rows)
     return " ".join(
         (
             _label_ids("enrichment_locations", located, location, locations),
