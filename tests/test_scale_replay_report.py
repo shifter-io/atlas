@@ -114,7 +114,7 @@ def test_shapes_of_several_hours_add_up_with_their_p95():
 
 START = "2026-11-0{}T{:02d}:00:00+00:00"
 COUNTS = {"public.ip_observations": 10, "public.test_runs": 2, "public.job_runs": 3}
-COUNTS |= {"public.product_ips": 5, "public.pool_ips": 5}
+COUNTS |= {"public.product_ips": 5, "public.ip_enrichment": 5}
 
 
 def ingest(rows, slow):
@@ -125,8 +125,8 @@ def ingest(rows, slow):
         shape("SELECT count(*) FROM test_runs", [0.05], 1),
         # Its rowcount includes updated rows: not counted per hour.
         shape("INSERT INTO product_ips SELECT ? FROM incoming_ips", [0.1], 999) | {"upsert": True},
-        # pool_ips' insert inside WITH: its rowcount is the count(*) row.
-        shape("WITH added AS (INSERT INTO pool_ips SELECT ?) SELECT count(*) FROM added", [0.1], 1),
+        # A statement that starts with WITH is not counted per hour.
+        shape("WITH b AS (SELECT ?) INSERT INTO ip_enrichment SELECT ? FROM b", [0.1], 1),
     ]
     slowest = [{"statement": shapes[0]["statement"], "seconds": slow, "rows": rows}]
     return {"count": 5, "seconds": slow + 0.27, "slowest": slowest, "shapes": shapes}
@@ -162,7 +162,7 @@ def fixture_state(tmp_path):
     state = {"replay_id": "ab" * 16, "database": "proxy_reviews", "first_day": "2026-11-01"}
     state |= {"days": 2, "hours_per_day": 2, "slices": str(slices), "hours": hours}
     state |= {"baseline": {"counts": COUNTS, "sizes": {"database_bytes": 4 * GB}}}
-    replay = {"public.test_runs": 4, "public.pool_ips": 12, "public.product_ips": 30}
+    replay = {"public.test_runs": 4, "public.ip_enrichment": 12, "public.product_ips": 30}
     state["days_counted"] = {"0": {"other": other, "table_bytes": tables, "replay": replay}}
     out = tmp_path / "out"
     out.mkdir()
@@ -197,7 +197,7 @@ def test_the_report_per_hour_and_day_with_the_extremes_and_the_last_day(tmp_path
     assert day1["database_gb"] == 5.001 and day1["server_gb"] == 6.001
     assert day1["rows"]["public.ip_observations"] == 500 and day2["hours"] == 2
     assert day2["database_gb"] == 6.0  # the last hour with its sizes
-    assert day1["replay_rows"] == {"public.pool_ips": 12, "public.product_ips": 30} | {
+    assert day1["replay_rows"] == {"public.ip_enrichment": 12, "public.product_ips": 30} | {
         "public.test_runs": 4
     }
     assert day2["replay_rows"] is None  # not counted yet
@@ -229,7 +229,7 @@ def test_the_report_per_hour_and_day_with_the_extremes_and_the_last_day(tmp_path
     assert "| public.job_runs | 5 |" in text and "| ip_observations | 3.0 |" in text
     for label in ("Byteful rows", "HTTP pulses", "Browser data", "Bucket counters and latency"):
         assert label in text
-    assert "lower bound" in text and "pool_ips" in report["lower_bound"]["tables"]
+    assert "lower bound" in text and "product_ips" in report["lower_bound"]["tables"]
     for name in ("report.md", "report.json"):
         found = (out / name).read_text()
         assert stat.S_IMODE((out / name).stat().st_mode) == 0o600

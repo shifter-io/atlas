@@ -29,7 +29,6 @@ TABLES = (
     "ip_enrichment",
     "ip_observations",
     "product_ips",
-    "pool_ips",
     "pool_stats",
     "scope_stats",
     "test_runs",
@@ -107,7 +106,9 @@ def test_the_miniature_has_the_rows_the_plan_counts(databases):
         ).fetchone()[0]
         assert 0.3 <= reused <= 0.6
         shared = conn.execute(
-            "SELECT count(*) FROM (SELECT ip_id FROM pool_ips GROUP BY 1 HAVING count(*)>1) s"
+            "SELECT count(*) FROM (SELECT o.ip_id FROM ip_observations o JOIN test_runs r "
+            "USING(run_key) JOIN scope_stats s USING(scope_id) GROUP BY 1 "
+            "HAVING count(DISTINCT s.pool_id)>1) x"
         ).fetchone()[0]
         assert shared > 0
         # Hours that ended by the last day's end are released, later ones are not yet.

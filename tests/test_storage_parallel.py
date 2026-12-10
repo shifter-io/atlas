@@ -301,10 +301,10 @@ def test_a_group_that_breaks_holding_its_locks_frees_them(database, tmp_path, mo
     a, b = (Group([pulse(tmp_path / f"p{n}", n, provider="net-a")]) for n in (0, 5))
     real = storage._scope_totals
 
-    def broken(runs, scopes, new_ips):
+    def broken(runs, scopes):
         if runs[0].run_id == run_id("pulse", 0):
             raise RuntimeError("broken")
-        return real(runs, scopes, new_ips)
+        return real(runs, scopes)
 
     monkeypatch.setattr(storage, "_scope_totals", broken)
     with pytest.raises(RuntimeError, match="broken"):

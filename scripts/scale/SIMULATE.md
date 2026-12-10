@@ -167,10 +167,10 @@ are left out.
 - `runs_filter`, `database`, `read_at` and `runs`.
 - `rows_per_run.<table>`: a spread over the runs, for `test_runs`, `run_buckets`,
   `run_geo_buckets`, `ip_observations`, `run_enrichments`, `ip_enrichment`, `ip_addresses`,
-  `product_ips`, `pool_ips`, `estimated_hours`, `batch_runs` and `test_events`.
+  `product_ips`, `estimated_hours`, `batch_runs` and `test_events`.
   - The tables keyed by `run_key` count the run's own rows.
   - The shared tables count the rows the run's observations reference: `ip_addresses` (its
-    distinct IPs), `product_ips` (of its product), `pool_ips` (of its pool) and `ip_enrichment`
+    distinct IPs), `product_ips` (of its product) and `ip_enrichment`
     (in its enrichment releases). This is the run's size, whether or not an earlier run added
     the row first. The day-over-day growth follows from `recurrence`.
   - `test_events` counts the events of the run's batch and product.
@@ -297,7 +297,7 @@ the browser settings, which must be in queue mode. The result is a plain value (
   with the same factor.
 - **Rows per table** (`test.tables()`), as the ingest and the estimate store them: 1
   `test_runs` and `run_enrichments`; the buckets; the observation rows; one `ip_addresses`,
-  `ip_enrichment`, `product_ips` and `pool_ips` row per IP (the run's size, as `reference`
+  `ip_enrichment` and `product_ips` row per IP (the run's size, as `reference`
   counts it); the estimated hours `estimates.compute.hours` gives; no `run_geo_buckets`,
   `batch_runs` or `test_events`.
 - **A browser run** has the target's tries (100). Its source counts are the reference's nine
@@ -362,7 +362,7 @@ is shared across countries.
   shared position, so its measured places hold. The ingest stores an IP's enrichment once per
   release (`ON CONFLICT DO NOTHING`), so the database keeps the first network's.
 - **Rows:** `ip_addresses` and `ip_enrichment` are keyed by the IP, so a shared IP adds one
-  row there for the two tests; `product_ips` and `pool_ips` one per network.
+  row there for the two tests; `product_ips` one per network.
 
 ### Determinism
 
@@ -387,9 +387,8 @@ follows the owner's notes on cadence and size (2026-11-08) and `docs/api-web-map
     (`network`, `target` or `BP-VERIFY-2`). Outcomes and page loads are in `stats`;
   - **daily ratios** per network (`ratio`), within 10% of the reference's
     (`reference.daily.networks.<n>`, else `reference.daily`): observation rows per unique
-    IP, enrichment rows per IP, buckets per run, and `product_ips`, `pool_ips` and
-    `scope_ips` rows per IP of the run (a table neither side counts is skipped: today
-    `scope_ips`, which only `day_rows` compares). Absolute rows per run
+    IP, enrichment rows per IP, buckets per run, and `product_ips` rows per IP of the run (a
+    table neither side counts is skipped). Absolute rows per run
     are not compared across networks: a run's size follows its country;
   - **unique IPs** per network and day (`unique_ips`) against the sum of its formulas'
     figures over its scheduled countries (`Lane.planned`), each varied by the day's jitter,
@@ -398,15 +397,14 @@ follows the owner's notes on cadence and size (2026-11-08) and `docs/api-web-map
     (`day_rows`) per table, within 10%. The append-only tables (`ip_observations`,
     `run_buckets`, `test_runs`, `estimated_hours`, `test_events`) expect the runs × the
     reference's rows per run of their kind, and `ip_observations` the day's IPs × its
-    observations per IP. The new-IP tables (`ip_addresses`, `ip_enrichment`, `product_ips`,
-    `pool_ips`, `scope_ips`) expect the day's new IPs × their rows per IP (1 where the
+    observations per IP. The new-IP tables (`ip_addresses`, `ip_enrichment`, `product_ips`)
+    expect the day's new IPs × their rows per IP (1 where the
     reference lacks the table): all of day 1's IPs, and on a later day each network's IPs ×
     (1 − its recurrence). `ip_addresses` and `ip_enrichment` count a new IP two networks share
     once (each test half of its new shared IPs). `ip_enrichment` expects all the day's IPs on
     a day with a new DB-IP release (day 1 and each monthly release day), else the new IPs. Rows
     the ingest does not write (`calculated_*`, `job_runs`, …) and a table's rows on the day it
-    appeared (a migration's back-fill, such as v14's
-    `scope_ips`) are left out and listed in `apart`, by day.
+    appeared (a migration's back-fill) are left out and listed in `apart`, by day.
 - `stats(profile, hours)`, for one generated day, per network:
   - requests per IP against `seen_count_log2`: total variation distance at most 0.05;
   - `country`, `asn` and `city` shares over the profile's requested countries: the
@@ -546,7 +544,8 @@ replay.py's step loop runs each step until it is done; a failed part is recorded
      (817452904 with each run id's hash), so two imports of one run go one after the other.
      No import takes a global lock: the `provider_overlap` increments and their overlap lock
      (817452905) are gone since INGEST-OVERLAP-OFF-1 (the counter is frozen). Each
-     network's counts (`pool_ips`, `product_ips`, each scope's new IPs and totals) are read
+     network's counts (`product_ips` and each scope's totals; the pool and scope IP counts are
+     frozen since schema v25) are read
      after its lock (READ COMMITTED), so they
      see every import of the network committed before, as the serial path does. With N
      connections, at most as many are busy as there are networks with a batch pending (18

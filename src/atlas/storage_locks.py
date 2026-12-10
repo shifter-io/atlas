@@ -32,8 +32,8 @@ WAITS = ("ingest_shared", "shared", "network", "run", "partition", "write")
 # step's, then the write step's. The timing line's "other" is the rest of the write step, and
 # "shared" and "write" in WAITS each whole step. A statement over STATEMENT_SLOW is named.
 SHARED = ("ip_addresses",)
-WRITES = ("observations", "enrichment_check", "names", "ip_enrichment", "memberships")
-WRITES += ("product_ips", "counters")
+# The pool and scope memberships went with schema v25 (IP-RETENTION-2), and with them their mark.
+WRITES = ("observations", "enrichment_check", "names", "ip_enrichment", "product_ips", "counters")
 STATEMENTS = SHARED + WRITES
 STEPS = ("shared", "write")
 STATEMENT_SLOW = 2.0

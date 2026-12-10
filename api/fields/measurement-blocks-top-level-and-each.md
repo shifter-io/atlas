@@ -36,7 +36,7 @@ and `pricing-history` follow the catalog load.
 |---|---|---|---|
 | `pool.uniqueIps24h` / `uniqueIps30d` | `day.pool.unique_ips` / `w.pool.unique_ips` | data | |
 | `pool.claimedPoolSize` | `site.trust_signals.claimed_pool_size` | catalog | (null) |
-| `pool.churnRate`, `recurringShare` | `w.pool.churn_rate`, `recurring_share` | data | ✱ |
+| `pool.churnRate`, `recurringShare` | `w.pool.churn_rate` (the window's new IPs ÷ its unique IPs; "new" means not seen by the network in the previous 31 days: "Window statistics of a measured provider" below), `recurring_share` | data | ✱ |
 | `pool.countries`, `regions`, `cities`, `asns` | `w.pool.*` | data | |
 | `pool.requestsPerIp` | none | always | ✱ |
 | `performance.successScoreDelta24h`, `successScoreDelta30d` *(added)* | the 24h and 30d windows' `success_overall.score − success_overall.previous_score` ("Success score deltas" below) | data: no ranked score in this build or the previous one, or a snapshot from before `previous_score` | |

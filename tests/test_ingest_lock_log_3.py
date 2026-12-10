@@ -43,7 +43,7 @@ def test_the_slow_line_lists_each_write_statement_and_names_those_over_two_secon
     stages = [("start", 0), ("ingest_shared", 0), ("network", 1), ("run", 1), ("write", 2)]
     stages += [("ip_addresses", 2.5), ("observations", 3), ("write", 3)]
     stages += [("enrichment_check", 6), ("names", 6.2), ("ip_enrichment", 7), ("write", 7.1)]
-    stages += [("memberships", 7.5), ("product_ips", 8), ("memberships", 8.2), ("write", 8.5)]
+    stages += [("product_ips", 8), ("write", 8.5)]  # no memberships since schema v25
     found = marks(*stages, ("counters", 9), ("commit", 9.5))
     found.began -= 10
     found.log_slow(RUNS)
@@ -52,8 +52,8 @@ def test_the_slow_line_lists_each_write_statement_and_names_those_over_two_secon
     assert "; network lock held 8.5s; commit 0.5s; 7 IP rows; shared step " in line
     assert line.endswith(
         "shared step ip_addresses=0.5s; write step observations=0.5s enrichment_check=3.0s "
-        "names=0.2s ip_enrichment=0.8s memberships=0.6s product_ips=0.5s counters=0.5s "
-        "other=1.4s; over 2s: enrichment_check"
+        "names=0.2s ip_enrichment=0.8s product_ips=0.9s counters=0.5s "
+        "other=1.6s; over 2s: enrichment_check"
     )
 
 

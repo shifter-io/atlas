@@ -28,7 +28,7 @@ REFERENCE_IPS = 5000  # fewer IPs in a network's places: an insufficient referen
 OVERLAP = 0.20  # a pair's shared share within 20% (relative) of the profile's
 OVERLAP_IPS = 1000  # fewer shared IPs in the profile: an insufficient reference
 APPEND = ("ip_observations", "run_buckets", "test_runs", "estimated_hours", "test_events")
-NEW_IPS = ("ip_addresses", "ip_enrichment", "product_ips", "pool_ips", "scope_ips")
+NEW_IPS = ("ip_addresses", "ip_enrichment", "product_ips")
 INGEST = APPEND + NEW_IPS
 # A daily ratio: (rows of one table, rows of the other).
 RATIOS = {

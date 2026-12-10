@@ -65,9 +65,9 @@ def test_imports_of_shared_ips_store_every_row_but_leave_the_overlap_as_it_was(
     database, tmp_path, monkeypatch
 ):
     """Daily tests of two networks sharing 30% of their IPs, and a pulse of a third network:
-    the product memberships, observations and pool and scope memberships are stored, no overlap
-    row is added or changed, and no statement names the removed table, counter or lock. (A
-    pulse's counters-only import: test_storage_counters.)"""
+    the product memberships and observations are stored (the pool and scope memberships are gone
+    since schema v25), no overlap row is added or changed, and no statement names the removed
+    table, counter or lock. (A pulse's counters-only import: test_storage_counters.)"""
     frozen(database)
     before = overlap(database)
     sent = statements(monkeypatch)
@@ -86,7 +86,7 @@ def test_imports_of_shared_ips_store_every_row_but_leave_the_overlap_as_it_was(
         assert conn.execute(shared).fetchone()[0] == 18  # 30% of 60, in both networks
     pulse_ips = json.loads((beat / "summary.json").read_text())["unique_ips"]
     assert len(stored["product_ips"]) == 60 + 60 + pulse_ips  # one per network and IP
-    assert len(stored["ip_observations"]) > 0 and stored["pool_ips"] and stored["scope_ips"]
+    assert len(stored["ip_observations"]) > 0
 
 
 def test_the_network_lock_is_held_without_the_removed_statement(database, tmp_path, monkeypatch):

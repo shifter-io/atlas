@@ -1,6 +1,7 @@
-"""PULSE-COUNTERS-1: storage.ingest(counters=True) keeps a run's exit IPs only in the lifetime
-counters (ip_addresses, product_ips) with its enrichment, no ip_observations,
-pool_ips or scope_ips rows; a run is counted with its first enrichment, and only then."""
+"""PULSE-COUNTERS-1: storage.ingest(counters=True) keeps a run's exit IPs only in the product
+memberships (ip_addresses, product_ips) with its enrichment, no ip_observations rows; a run is
+counted with its first enrichment, and only then. (pool_ips and scope_ips, which it never wrote
+either, are gone since schema v25.)"""
 
 import gzip
 import json
@@ -12,7 +13,7 @@ from atlas.storage import connect, ingest, ingest_many, status
 
 pytest_plugins = ["test_storage"]
 
-TABLES = ("ip_observations", "pool_ips", "scope_ips", "ip_addresses", "run_enrichments")
+TABLES = ("ip_observations", "ip_addresses", "run_enrichments")
 
 
 def counted(database):
@@ -40,7 +41,7 @@ async def test_counters_keep_a_run_s_ips_only_in_the_lifetime_counters(database,
     assert done["imported"] and done["counted_ip_rows"] == 1 and done["observation_rows"] == 0
     assert not ingest(first, database, counters=True)["imported"]  # a replay counts nothing
     tables, products = counted(database)
-    assert tables == dict(zip(TABLES, (0, 0, 0, 1, 1), strict=True))
+    assert tables == dict(zip(TABLES, (0, 1, 1), strict=True))
     assert [p[:3] for p in products] == [("residential", 3, 1)]
     second = await measurement(tmp_path / "b")
     enrichment(second)

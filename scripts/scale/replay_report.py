@@ -33,10 +33,10 @@ MODELLED = (
     "Bucket counters and latency: 2 to 4 five-minute buckets per daily test and the network's "
     "modelled latency bins.",
 )
-IP_TABLES = ("ip_addresses", "ip_enrichment", "product_ips", "pool_ips")
+IP_TABLES = ("ip_addresses", "ip_enrichment", "product_ips")
 LOWER_BOUND = (
     "The 7 days are copies of one day, so from day 2 every IP recurs: ip_addresses, "
-    "ip_enrichment, product_ips and pool_ips do not grow after day 1, whereas in real data "
+    "ip_enrichment and product_ips do not grow after day 1, whereas in real data "
     "30-60% of a day's IPs recur (#150). Their rows and sizes are a lower bound."
 )
 
@@ -300,7 +300,7 @@ ROWS = (
     "Replay rows: each table's growth in rows reachable from the replay's runs and nodes, counted "
     "at the day's end (exact). Rows inserted: the rows the ingest's plain INSERT and COPY "
     "statements added, from their rowcount; upserts (ON CONFLICT DO UPDATE: product_ips, "
-    "provider_overlap) and inserts inside WITH (pool_ips) are not counted per hour."
+    "provider_overlap) and statements that start with WITH are not counted per hour."
 )
 
 

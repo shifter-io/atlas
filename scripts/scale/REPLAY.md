@@ -238,8 +238,8 @@ Days are numbered from 1. An hour's ingest resumed after a stop is traced from t
 - **Per hour:** the daily tests; the rows inserted per table: what the ingest's plain INSERT and
   COPY statements added, from their rowcount (only tables of the baseline, so no staging table;
   the ingest writes replay rows only). Upserts (`ON CONFLICT DO UPDATE`, which the tracer flags
-  from the full statement: product_ips, provider_overlap) count updated rows and an INSERT inside
-  `WITH` (pool_ips) reports its SELECT's rows, so neither is counted per hour; the hardest and
+  from the full statement: product_ips, provider_overlap) count updated rows and a statement
+  that starts with `WITH` is not matched, so neither is counted per hour; the hardest and
   the lightest hour are by these rows. Then the slice's bytes (`slice-HH.json` and `.jsonl.gz`);
   the database's growth since the hour before (the baseline's size before the first hour); the
   ingest's wall time without its retries' pauses (those are the delay) and the p50, p95 and
@@ -263,7 +263,7 @@ Days are numbered from 1. An hour's ingest resumed after a stop is traced from t
   report's first lines name the source; each table says which one it uses.
 - **Labelled:** the modelled parts (byteful rows, HTTP pulses, browser data, bucket counters and
   latency) and the IP tables as a lower bound: the 7 days are copies of one day, so
-  ip_addresses, ip_enrichment, product_ips and pool_ips stop growing after day 1, whereas in real
+  ip_addresses, ip_enrichment and product_ips stop growing after day 1, whereas in real
   data 30-60% of a day's IPs recur (#150).
 
 It holds no IP, host name, credential or path: the slices' directory and the retry reasons are
@@ -320,7 +320,7 @@ highest run key), the replay's nodes (above the baseline's highest node id, host
   remaining row references except a cache: scope_stats, pool_stats, products, providers,
   ip_addresses, dbip_releases, enrichment_locations, enrichment_networks, asn_labels,
   place_names, asn_names, cohorts and score_reasons. The cache rows that reference them go
-  first: product_ips, pool_ips, scope_ips, provider_overlap and outages, and an IP's ip_enrichment and
+  first: product_ips, provider_overlap and outages, and an IP's ip_enrichment and
   calculated_ip_last_seen.
 - The provider overlaps the ingest updated since the baseline are counted again from the IPs both
   providers still have in product_ips; a pair with none left goes.

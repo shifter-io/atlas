@@ -96,11 +96,11 @@ class Paused:
         self.reached, self.go = threading.Event(), threading.Event()
         real = storage._scope_totals
 
-        def paused(runs, scopes, new_ips):
+        def paused(runs, scopes):
             if runs[0].provider == network:
                 self.reached.set()
                 self.go.wait(30)
-            return real(runs, scopes, new_ips)
+            return real(runs, scopes)
 
         monkeypatch.setattr(storage, "_scope_totals", paused)
 
@@ -194,7 +194,7 @@ def fail_at_network(database, monkeypatch):
 
 
 def fail_in_write(database, monkeypatch):
-    def broken(runs, scopes, new_ips):
+    def broken(runs, scopes):
         raise RuntimeError("broken")
 
     monkeypatch.setattr(storage, "_scope_totals", broken)
@@ -252,7 +252,7 @@ def test_an_import_creating_partitions_ends_holding_no_lock(owner, database, tmp
         "partition",
         *begin,
         *("write", "observations", "write", "enrichment_check", "names", "ip_enrichment"),
-        *("write", "memberships", "product_ips", "memberships", "write", "counters", "commit"),
+        *("write", "product_ips", "write", "counters", "commit"),  # no memberships since v25
     ]
 
 

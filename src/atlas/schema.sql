@@ -71,20 +71,23 @@ CREATE TABLE IF NOT EXISTS test_batches (
 CREATE INDEX IF NOT EXISTS test_batches_open ON test_batches(status)
  WHERE status IN ('scheduled','running');
 CREATE INDEX IF NOT EXISTS test_batches_target ON test_batches(kind,target_id,scheduled_for);
+-- The per-IP tables are swept to 30 days (IP-RETENTION, schema v25): autovacuum at 1% of each
+-- (the calculated tables' rule), so the space a daily sweep frees is reused at once.
 CREATE TABLE IF NOT EXISTS ip_addresses (
  ip_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ip inet NOT NULL UNIQUE,
  CHECK(masklen(ip) = CASE family(ip) WHEN 4 THEN 32 ELSE 128 END)
-);
+) WITH (autovacuum_vacuum_scale_factor = 0.01);
 CREATE TABLE IF NOT EXISTS product_ips (
  product_id integer REFERENCES products(product_id), ip_id bigint REFERENCES ip_addresses(ip_id),
  first_seen timestamptz NOT NULL, last_seen timestamptz NOT NULL,
  observation_count bigint NOT NULL CHECK(observation_count > 0),
  run_count bigint NOT NULL CHECK(run_count > 0),
  CHECK(first_seen <= last_seen), PRIMARY KEY(product_id,ip_id)
-);
+) WITH (autovacuum_vacuum_scale_factor = 0.01);
 CREATE INDEX IF NOT EXISTS product_ips_reverse ON product_ips(ip_id,product_id);
 -- A pool is the test profile without performance settings. Unknown or non-conforming keys stay
 -- verbatim in extra as {"config": {...}, "target": {...}}; pool_details rebuilds the definition.
+-- unique_ips, the lifetime count, is frozen since schema v25 (IP-RETENTION-2): no import moves it.
 CREATE TABLE IF NOT EXISTS pool_stats (
  pool_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
  product_id integer NOT NULL REFERENCES products(product_id),
@@ -95,12 +98,9 @@ CREATE TABLE IF NOT EXISTS pool_stats (
  parameters jsonb, extra_flags jsonb, session_policy text, ttl_seconds integer, extra jsonb,
  UNIQUE(product_id,pool_hash)
 );
-CREATE TABLE IF NOT EXISTS pool_ips (
- pool_id bigint REFERENCES pool_stats(pool_id), ip_id bigint REFERENCES ip_addresses(ip_id),
- PRIMARY KEY(pool_id,ip_id)
-);
--- A scope is a pool plus performance settings. Lifetime totals stay in metrics; the merged
--- latency histogram uses the same parallel step/count arrays as run_buckets.
+-- A scope is a pool plus performance settings. Lifetime totals stay in metrics (its unique_ips
+-- frozen since v25, as pool_stats'); the merged latency histogram uses the same parallel
+-- step/count arrays as run_buckets.
 CREATE TABLE IF NOT EXISTS scope_stats (
  scope_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
  pool_id bigint NOT NULL REFERENCES pool_stats(pool_id),
@@ -110,11 +110,6 @@ CREATE TABLE IF NOT EXISTS scope_stats (
  concurrency integer NOT NULL, timeout_seconds numeric NOT NULL, requests_per_second numeric,
  histogram_steps integer[] NOT NULL DEFAULT '{}', histogram_counts bigint[] NOT NULL DEFAULT '{}',
  UNIQUE(product_id,target,scope_hash)
-);
--- Exact membership per scope, as pool_ips per pool: each scope's unique_ips counts its new rows.
-CREATE TABLE IF NOT EXISTS scope_ips (
- scope_id bigint REFERENCES scope_stats(scope_id), ip_id bigint REFERENCES ip_addresses(ip_id),
- PRIMARY KEY(scope_id,ip_id)
 );
 -- summary omits run_id, status and timestamps whenever the columns reproduce them exactly.
 CREATE TABLE IF NOT EXISTS test_runs (
@@ -149,9 +144,12 @@ CREATE TABLE IF NOT EXISTS batch_runs (
  refused_count bigint, payment_count bigint
 );
 CREATE INDEX IF NOT EXISTS batch_runs_node ON batch_runs(node_id,status);
+-- ip_id has no foreign key since v25: every observed IP keeps its product_ips row, so its address,
+-- while the observation is stored (IP-RETENTION's sweep deletes neither before; the plan's
+-- invariant), and a key would make each deleted address look itself up in every partition.
 CREATE TABLE IF NOT EXISTS ip_observations (
  bucket_start timestamptz NOT NULL, run_key bigint NOT NULL REFERENCES test_runs(run_key),
- ip_id bigint NOT NULL REFERENCES ip_addresses(ip_id), count bigint NOT NULL CHECK(count > 0),
+ ip_id bigint NOT NULL, count bigint NOT NULL CHECK(count > 0),
  first_seen timestamptz NOT NULL, last_seen timestamptz NOT NULL,
  CHECK(first_seen <= last_seen), PRIMARY KEY(run_key,bucket_start,ip_id)
 ) PARTITION BY RANGE(bucket_start);
@@ -227,7 +225,7 @@ CREATE TABLE IF NOT EXISTS ip_enrichment (
  location_id integer NOT NULL REFERENCES enrichment_locations(location_id),
  network_id integer NOT NULL REFERENCES enrichment_networks(network_id),
  matched boolean, extra_attributes jsonb, PRIMARY KEY(ip_id,release_id)
-);
+) WITH (autovacuum_vacuum_scale_factor = 0.01);
 CREATE INDEX IF NOT EXISTS ip_enrichment_location ON ip_enrichment(release_id,location_id);
 CREATE INDEX IF NOT EXISTS ip_enrichment_network ON ip_enrichment(release_id,network_id);
 CREATE OR REPLACE VIEW ip_enrichment_fields AS
@@ -500,3 +498,16 @@ CREATE TABLE IF NOT EXISTS not_measured_hours (
  reason text NOT NULL CHECK(reason <> ''), recorded_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(product_id,hour)
 );
+-- The lifetime counters (pool_stats.unique_ips, scope_stats.metrics.unique_ips) are frozen since
+-- schema v25 (IP-RETENTION-2): this setting holds when, written once by migrate_v24_v25.sql (a new
+-- database counts nothing: frozen from its start), and the views' column comments say so.
+INSERT INTO settings(key,value) VALUES ('lifetime_counters.frozen_at',
+ to_jsonb(to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI"Z"'))) ON CONFLICT DO NOTHING;
+DO $$DECLARE since text := (SELECT value #>> '{}' FROM settings
+ WHERE key='lifetime_counters.frozen_at');
+BEGIN
+ EXECUTE format('COMMENT ON COLUMN pool_details.unique_ips IS %L',
+  'lifetime unique IPs, frozen since ' || since || ' (IP-RETENTION-2)');
+ EXECUTE format('COMMENT ON COLUMN scope_details.metrics IS %L',
+  'unique_ips: lifetime, frozen since ' || since || ' (IP-RETENTION-2); the rest live');
+END$$;

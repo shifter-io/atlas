@@ -33,8 +33,8 @@ from .storage_seed import seed as seed
 from .storage_seed import seed_targets as seed_targets
 from .storage_status import status as status
 
-SCHEMA_VERSION = 24
-# Only an unmodified v4 to v23 schema (these checksums) is migrated in place; migrate().
+SCHEMA_VERSION = 25
+# Only an unmodified v4 to v24 schema (these checksums) is migrated in place; migrate().
 V4_CHECKSUM = "0ec5b6579c67bf883dead3e64312899dc6665cdb684ac617f06edb6d9cf1fee5"
 V5_CHECKSUM = "2e1d8e89ffcf0748a882e7c4cddfd3e33e86a0024cc757648a4cabb502e64e3b"
 V6_CHECKSUM = "1a06ee59c45bcaaaf14b11db107890a94dfc41b9f3b823472f7c8a22c984bc10"
@@ -57,13 +57,14 @@ V20_CHECKSUM = "36477ae0919c8ce90d8933d77c991b8b13bd2f334f9e71cd1c5baf318070004d
 V21_CHECKSUM = "a06b3364382a026ce6f553182959fa6c8f7e89fde6b348eb44d41f59cafdcf4e"
 V22_CHECKSUM = "de4029ac1cd71305be62c1eff029ca8c168ae020b037da093c26e13426187cbf"
 V23_CHECKSUM = "4d08468cdbd83445438beb41ca1c3d22be5b160b5d0adc71503392c49d6ff711"
+V24_CHECKSUM = "12af93b9b9d91d4016065748dcb90049e82580f55994081d03dc4bd3523a44d9"
 MIGRATABLE = {(4, V4_CHECKSUM): 4, (5, V5_CHECKSUM): 5, (6, V6_CHECKSUM): 6, (7, V7_CHECKSUM): 7}
 MIGRATABLE |= {(8, V8_CHECKSUM): 8, (8, V8_PRE_RENAME_CHECKSUM): 8, (9, V9_CHECKSUM): 9}
 MIGRATABLE |= {(10, V10_CHECKSUM): 10, (11, V11_CHECKSUM): 11, (12, V12_CHECKSUM): 12}
 MIGRATABLE |= {(13, V13_CHECKSUM): 13, (14, V14_CHECKSUM): 14, (15, V15_CHECKSUM): 15}
 MIGRATABLE |= {(16, V16_CHECKSUM): 16, (17, V17_CHECKSUM): 17, (18, V18_CHECKSUM): 18}
 MIGRATABLE |= {(19, V19_CHECKSUM): 19, (20, V20_CHECKSUM): 20, (21, V21_CHECKSUM): 21}
-MIGRATABLE |= {(22, V22_CHECKSUM): 22, (23, V23_CHECKSUM): 23}
+MIGRATABLE |= {(22, V22_CHECKSUM): 22, (23, V23_CHECKSUM): 23, (24, V24_CHECKSUM): 24}
 PERFORMANCE = ("concurrency", "timeout_seconds", "requests_per_second")
 # Imports hold the ingest lock shared, so they run side by side (INGEST-PARALLEL-1) while a purge,
 # seed, migration, rebuild, partition creation or IP-RETENTION's sweep, which holds it
@@ -112,8 +113,10 @@ def initialize(credentials_file):
     return {"schema_version": SCHEMA_VERSION}
 
 
-def _add_run_metrics(metrics, summary, attempted, new_ips, histogram):
-    """Add one run to a scope's cached metrics; histogram is the merged lifetime one."""
+def _add_run_metrics(metrics, summary, attempted, histogram):
+    """Add one run to a scope's cached metrics; histogram is the merged lifetime one. unique_ips,
+    the lifetime count, is frozen (schema v25, IP-RETENTION-2): kept as it is, 0 for a new scope,
+    None for one not pool-eligible, as before."""
     for name in (
         "requested",
         "started",
@@ -128,9 +131,7 @@ def _add_run_metrics(metrics, summary, attempted, new_ips, histogram):
         value = attempted if name == "requested" else summary[name]
         metrics[name] = metrics.get(name, 0) + value
     metrics["runs"] = metrics.get("runs", 0) + 1
-    metrics["unique_ips"] = (
-        metrics.get("unique_ips", 0) + new_ips if summary["pool_eligible"] else None
-    )
+    metrics["unique_ips"] = metrics.get("unique_ips", 0) if summary["pool_eligible"] else None
     for name in ("errors", "status_codes"):
         counts = Counter(metrics.get(name, {}))
         counts.update(summary[name])
@@ -227,12 +228,13 @@ def _store_runs(conn, runs, fresh, existing, marks):
         _add_observations(conn, stored, runs[0].counters, marks)
     enriched = storage_ingest.enrich(conn, marks) if any(run.added for run in runs) else None
     summaries = conn.execute(storage_batch.SUMMARIES)
-    new_ips = _network(conn, runs[0].counters, marks) if counted else None
+    if counted:
+        _network(conn, marks)
     scopes = conn.execute(storage_batch.SCOPES)
-    return summaries, scopes, new_ips, enriched
+    return summaries, scopes, enriched
 
 
-def _scope_totals(runs, scopes, new_ips):
+def _scope_totals(runs, scopes):
     """(scope_id, metrics, histogram_steps, histogram_counts) after the new runs, in batch order."""
     totals = {}
     for idx, scope_id, metrics, histogram_steps, histogram_counts in scopes:
@@ -240,7 +242,7 @@ def _scope_totals(runs, scopes, new_ips):
         metrics, steps, counts = totals.get(scope_id, (metrics, histogram_steps, histogram_counts))
         lifetime = zip(accumulate(steps), counts, strict=True)
         histogram.merge(Histogram(Counter(dict(lifetime))))
-        _add_run_metrics(metrics, run.summary, run.attempted, new_ips.get(idx, 0), histogram)
+        _add_run_metrics(metrics, run.summary, run.attempted, histogram)
         totals[scope_id] = (metrics, *_steps(histogram.export()["bins"]))
     return [(scope_id, Jsonb(m), *bins) for scope_id, (m, *bins) in totals.items()]
 
@@ -379,7 +381,7 @@ def _stored(runs, conn, partitions_file, marks):
             marks.mark(conn, "partition")
             stored, existing = _begin(conn, pipeline, runs, marks)
         fresh = storage_batch.existing(runs, stored)
-        summaries, scopes, new_ips, enriched = _store_runs(conn, runs, fresh, existing, marks)
+        summaries, scopes, enriched = _store_runs(conn, runs, fresh, existing, marks)
         marks.mark(conn, "write")  # the batch's statements; the scope totals' below
         storage_batch.sync(conn, pipeline)
         for idx, run_key, summary in summaries.fetchall():
@@ -389,8 +391,7 @@ def _stored(runs, conn, partitions_file, marks):
             raise ValueError("Conflicting enrichment for the same IP")
         if enriched and enriched[1].fetchone()[0]:
             raise ValueError("Enrichment release conflicts with prior data")
-        new_ips = dict(new_ips.fetchall()) if new_ips else {}
-        storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall(), new_ips))
+        storage_batch.update_scopes(conn, _scope_totals(runs, scopes.fetchall()))
         marks.mark(conn, "counters")
         conn.execute("COMMIT")  # sent with the scope totals; the pipeline's end waits for all
         marks.mark(conn, "commit")
@@ -451,11 +452,11 @@ def ingest(
     """Import one finished run directory; replaying the same artifacts is a no-op.
 
     batch_id links the run to its test_batches row; ip_rows=False (browser) stores no per-IP rows.
-    counters=True (pulse, PULSE-COUNTERS-1) keeps the run's IPs only in the lifetime counters
-    (ip_addresses, product_ips) with its enrichment, no ip_observations, pool_ips
-    or scope_ips rows; they are counted with the run's first enrichment, in its transaction, and
-    only then (storage_batch.existing): a run stored without one is counted by the import that
-    adds it (a replay of its upload, daily.pulse_backfill), never twice.
+    counters=True (pulse, PULSE-COUNTERS-1) keeps the run's IPs only in the product memberships
+    (ip_addresses, product_ips) with its enrichment, no ip_observations rows; they are counted
+    with the run's first enrichment, in its transaction, and only then (storage_batch.existing):
+    a run stored without one is counted by the import that adds it (a replay of its upload,
+    daily.pulse_backfill), never twice.
     A census may have requested=null (unbounded); geo.jsonl.gz, if listed, fills run_geo_buckets.
     partitions_file is the login that owns the partitions, for a credentials_file whose login
     may only add rows (the upload path's, SEC-INGEST-ROLE-1): a missing day's partitions are
@@ -488,16 +489,11 @@ def _add_observations(conn, stored, counters, marks):
     marks.mark(conn, "observations")
 
 
-def _network(conn, counters, marks):
-    """The network's counts (under its lock): the IPs new to each pool, the product memberships
-    and the IPs new to each scope; the cursor of (idx, IPs new to its scope). counters (pulse)
-    adds only the product memberships: no pool or scope memberships, so no cursor. The IPs new
-    to each provider (the lifetime provider_overlap) are no longer counted: that statement held
-    the network's lock for tens of seconds on a big import (INGEST-OVERLAP-OFF-1)."""
+def _network(conn, marks):
+    """The network's counts (under its lock): the product memberships. The lifetime counters of
+    pools, scopes (schema v25, IP-RETENTION-2: pool_ips and scope_ips dropped) and providers
+    (INGEST-OVERLAP-OFF-1) are frozen; their statements held the network's lock on a big import."""
     marks.mark(conn, "write")
-    if not counters:
-        storage_ingest.add_pool_ips(conn)
-        marks.mark(conn, "memberships")
     conn.execute(
         "INSERT INTO product_ips SELECT product_id,ip_id,min(first_seen),max(last_seen),"
         "sum(count),count(DISTINCT idx) FROM incoming_observations GROUP BY product_id,ip_id "
@@ -508,11 +504,6 @@ def _network(conn, counters, marks):
         "run_count=product_ips.run_count+excluded.run_count"
     )
     marks.mark(conn, "product_ips")
-    if counters:
-        return None
-    scope_ips = storage_ingest.add_scope_ips(conn)
-    marks.mark(conn, "memberships")
-    return scope_ips
 
 
 def _migration_start(versions, checksum, layer_stale):
@@ -531,10 +522,10 @@ def _compact(credentials_file, tables):
 
 
 def migrate(credentials_file):
-    """Migrate an unmodified v4 to v23 database, and its calculated layer, in one transaction.
+    """Migrate an unmodified v4 to v24 database, and its calculated layer, in one transaction.
 
-    v4 runs migrate_v4_v5.sql (and calculated v1 → v2), then migrate_v5_v6.sql to v23_v24.sql in
-    turn; v5 to v23 start at the step for their version (v7 and v9 only add a table, v8 moves
+    v4 runs migrate_v4_v5.sql (and calculated v1 → v2), then migrate_v5_v6.sql to v24_v25.sql in
+    turn; v5 to v24 start at the step for their version (v7 and v9 only add a table, v8 moves
     names into the shared lists, v10 adds the batch kind browser, v11 swaps an index, v12 adds
     the live tape's bucket counts, filled from the stored events, and their trigger; v13 adds
     scope_ips, filled from the stored observations; v14 adds three partial test_events indexes; v15
@@ -542,7 +533,8 @@ def migrate(credentials_file):
     the nodes' host pressure columns; v17 adds batch_runs.start_at; v18 sets country_verdicts.counts
     by the two-days-in-a-row rule, a stored column now; v19 drops it: readers decide it; v20 lets
     an outage end not measured; v21 adds test_batches.paused_network; v22
-    adds not_measured_hours; v23 adds batch_runs.refused_count and payment_count). A
+    adds not_measured_hours; v23 adds batch_runs.refused_count and payment_count; v24 drops
+    pool_ips and scope_ips and the ip_observations → ip_addresses foreign key). A
     calculated v2 layer then runs calculated/migrate_v2_v3.sql, then calculated v3 → v4
     (availability), v4 → v5 (city/network evidence), v5 → v6 (breakdowns partitioned by build),
     v6 → v7 (names), v7 → v8 (parts), v8 → v9 (lists), v9 → v10 (memo tables), v10 → v11 and

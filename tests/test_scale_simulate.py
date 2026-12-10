@@ -244,7 +244,7 @@ def test_a_stopped_load_resumes_to_the_rows_of_an_uninterrupted_one(
     with simulate.storage.connect(stopped) as a, simulate.storage.connect(uninterrupted) as b:
         mine, whole = replay_baseline.counts(a), replay_baseline.counts(b)
     data = ("test_runs", "run_buckets", "ip_observations", "run_enrichments", "estimated_hours")
-    data += ("ip_addresses", "product_ips", "pool_ips", "ip_enrichment", "test_batches")
+    data += ("ip_addresses", "product_ips", "ip_enrichment", "test_batches")
     data += ("batch_runs", "test_events", "calculation_builds", "calculated_windows")
     assert {name: mine[f"public.{name}"] for name in data} == {
         name: whole[f"public.{name}"] for name in data
@@ -328,7 +328,7 @@ def test_rerun_browser_replaces_only_the_browser_runs(staging, inputs, tmp_path,
     assert len(again) == len(runs[True]) and not set(again) & set(runs[True])
     assert query(staging, BROWSER_RUNS, {"end": end, "simulated": False}) == runs[False]
     assert {name: after[name] for name in DAILY_DATA} == {n: before[n] for n in DAILY_DATA}
-    for name in (*BROWSER_DATA, "ip_addresses", "pool_ips", "product_ips"):
+    for name in (*BROWSER_DATA, "ip_addresses", "product_ips"):
         assert after[f"public.{name}"] == before[f"public.{name}"], name
     tokens = query(staging, "SELECT token_hash FROM nodes")
     assert all(token.startswith("disabled:") for (token,) in tokens)
