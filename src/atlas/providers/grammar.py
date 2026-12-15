@@ -75,6 +75,7 @@ TABLE_KEYS = {
         "echo_http",
         "echo_https",
         "forbidden_host",
+        "gateway_auth",
     },
 }
 # The top-level keys of a grammar: its tables and these.
@@ -148,6 +149,10 @@ class Grammar:
     # [testing] forbidden_host: (header, text) of the gateway's answer refusing our account the
     # destination (proxy_login.forbidden_host); None when the network declares none.
     forbidden_host: tuple[str, str] | None = None
+    # [testing] gateway_auth: (header, text) of the gateway's 502 saying its own authentication
+    # service failed (outcome.GATEWAY_AUTH, WEBSHARE-502-AUTH-1); None when the network declares
+    # none.
+    gateway_auth: tuple[str, str] | None = None
 
     @classmethod
     def parse(cls, data: Mapping[str, Any]) -> Grammar:

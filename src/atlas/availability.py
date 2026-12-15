@@ -32,6 +32,7 @@ from pathlib import Path
 
 from psycopg.rows import dict_row
 
+from .outcome import GATEWAY_AUTH, GATEWAY_AUTH_STATUS
 from .providers.grammar import load_grammar
 from .verdicts import BIG
 
@@ -46,6 +47,7 @@ FEW_IPS = 10
 # refused the connection or the login without a status (proxy_connect, proxy_auth).
 NO_STATUS = ("timeout", "connection", "tls", "protocol", "dns")
 REFUSED = "refused"
+STATUS_502 = str(GATEWAY_AUTH_STATUS)
 SHOWN = 4  # answers listed per network and side
 
 # Every daily test decided since %(since)s: its network, country, unique IPs, requests (started and
@@ -75,9 +77,15 @@ def census_peaks(directory: Path) -> dict[str, dict[str, int]]:
 
 
 def failures(statuses: dict, errors: dict, completed: int) -> Counter:
-    """A test's failed answers: each status of 400 or more, each NO_STATUS error, and its
-    other completed requests without a status (REFUSED)."""
+    """A test's failed answers: each status of 400 or more (less its GATEWAY_AUTH answers, a
+    failure of their own), each NO_STATUS error, and its other completed requests without a
+    status (REFUSED)."""
     found = Counter({c: n for c, n in statuses.items() if c.isdigit() and int(c) >= 400 and n})
+    # WEBSHARE-502-AUTH-1: the gateway's "authentication service failed" answers leave their
+    # status (never a "no exit" answer) for a failure of their own.
+    if auth := min(int(errors.get(GATEWAY_AUTH) or 0), found[STATUS_502]):
+        found[STATUS_502] -= auth
+        found[GATEWAY_AUTH] = auth
     found.update({code: errors[code] for code in NO_STATUS if errors.get(code)})
     rest = completed - sum(statuses.values()) - sum(errors.get(c, 0) for c in NO_STATUS)
     if rest > 0:

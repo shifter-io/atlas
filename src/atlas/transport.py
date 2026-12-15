@@ -26,10 +26,12 @@ from .bytes_io import ByteCount, Exchange
 from .models import Outcome, ProxyConfig, RequestContext, RunConfig, protocol_of
 from .outcome import (
     BODY_CODES,
+    GATEWAY_AUTH,
     NO_EXIT_STATUS,
     Verdict,
     echo_404,
     failed_response,
+    gateway_auth,
     sniff_body,
 )
 from .targets import EchoIpTarget, RequestSpec, Target, echo_host
@@ -103,6 +105,8 @@ class HttpTransport:
         self._mixed = protocol_of(config.proxy) == "mixed"
         # This process's share of the run's refused-answer samples (refusals.py).
         self._refusals = refusals.Quota()
+        # The network's "authentication service failed" 502 ([testing] gateway_auth), or None.
+        self._auth_marker = getattr(config.proxy, "gateway_auth", None)
 
     async def __aenter__(self) -> HttpTransport:
         # HTTP auth is per request. A dynamic SOCKS source needs an isolated
@@ -248,8 +252,8 @@ class HttpTransport:
                 counted = _failed_count(slot, tls and proxy.scheme == "http", answered)
             if session is not self.session:
                 await session.close()
-        if self._host_forbidden(target, spec.url, answer, status, raw):
-            error, verdict = proxy_login.ERROR, Verdict.PROXY_ERROR  # ours, not the network's
+        if (gateway := self._gateway_error(target, spec.url, answer, status, raw)) is not None:
+            error, verdict = gateway, Verdict.PROXY_ERROR
         return Outcome(
             latency_ms=latency_ms,
             ip=exit_ip,
@@ -263,6 +267,19 @@ class HttpTransport:
             detail=detail,
             refusal=self._refusal(answer, status, raw, proxy),
         ), location
+
+    def _gateway_error(
+        self, target: Target, url: str, answer: Any, status: int | None, body: bytearray
+    ) -> str | None:
+        """The error code of an answer the gateway itself gave about our side or its own, else
+        None: the IP-check host refused our account (proxy_login.ERROR: ours, not the
+        network's), or its authentication service failed (GATEWAY_AUTH: the network's, never
+        "no exit"; outcome.gateway_auth, its grammar's [testing] gateway_auth)."""
+        if self._host_forbidden(target, url, answer, status, body):
+            return proxy_login.ERROR
+        if answer is not None and gateway_auth(self._auth_marker, answer[0], status, answer[1]):
+            return GATEWAY_AUTH
+        return None
 
     def _host_forbidden(
         self, target: Target, url: str, answer: Any, status: int | None, body: bytearray

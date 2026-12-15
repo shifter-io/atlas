@@ -26,6 +26,7 @@ connection, a malformed body).
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
 
 class Verdict(StrEnum):
@@ -115,11 +116,22 @@ NO_EXIT = "no_exit"
 TARGET_404 = "target_404"
 GATEWAY_BODY_BYTES = 0
 
+# WEBSHARE-502-AUTH-1: the gateway's own 502 (its answer to our CONNECT or to a plain-HTTP
+# request, never one from inside a tunnel) with the reason its grammar declares ([testing]
+# gateway_auth) says the network's authentication service failed (webshare's
+# internal_error_auth_queue_full, _circuit_breaker_open, ...). It is the network failing for its
+# customers: a proxy error counted against it under GATEWAY_AUTH, never a "no exit" answer of a
+# grammar's no_inventory_statuses (answers.py, availability.failures, pulse_no_exit) and never
+# our side's refusal (proxy_login.py). The status stays GATEWAY_AUTH_STATUS in status_codes.
+GATEWAY_AUTH = "gateway_auth"
+GATEWAY_AUTH_STATUS = 502
+GATEWAY_LEGS = ("connect", "plain")  # refusals.LEGS of an answer the gateway itself sent
+
 # Error codes whose verdict follows from the code alone. Through a proxy every connection
 # goes to the gateway, so a reset connection or a gateway name that does not resolve is the
 # proxy side's failure.
 TIMEOUT_CODES = frozenset({"timeout"})
-PROXY_ERROR_CODES = frozenset({"proxy_auth", "proxy_connect", "connection", "dns"})
+PROXY_ERROR_CODES = frozenset({"proxy_auth", "proxy_connect", "connection", "dns", GATEWAY_AUTH})
 # Fine-grained error codes for a 200 whose body is a challenge or block page.
 BODY_CODES = {"challenge": "challenge", "block": "blocked"}
 
@@ -188,6 +200,30 @@ def echo_404(leg: str, error: str | None, body_bytes: int) -> tuple[str, Verdict
     if leg == "connect" or (leg == "plain" and empty):
         return NO_EXIT, Verdict.PROXY_ERROR
     return TARGET_404, None
+
+
+def marked(marker: tuple[str, str] | None, headers: Any) -> bool:
+    """Whether an answer's `headers` carry a grammar's answer `marker` (header name, text in its
+    value; both lower case): (name, value) pairs, bytes or text, or a mapping; None never."""
+    if marker is None:
+        return False
+    name, text = marker
+    pairs: Any = headers.items() if hasattr(headers, "items") else headers or ()
+    return any(
+        header_text(key).lower() == name and text in header_text(value).lower()
+        for key, value in pairs
+    )
+
+
+def gateway_auth(marker: tuple[str, str] | None, leg: str, status: int | None, headers) -> bool:
+    """Whether an answer is the gateway's own GATEWAY_AUTH_STATUS (GATEWAY_LEGS) carrying the
+    network's gateway_auth `marker`: its authentication service failed (GATEWAY_AUTH)."""
+    return status == GATEWAY_AUTH_STATUS and leg in GATEWAY_LEGS and marked(marker, headers)
+
+
+def header_text(value: Any) -> str:
+    """A header name or value as text (bytes as latin-1)."""
+    return value.decode("latin-1") if isinstance(value, (bytes, bytearray)) else str(value)
 
 
 def from_error(error: str | None) -> Verdict:
