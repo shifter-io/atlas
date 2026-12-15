@@ -310,7 +310,9 @@ func TestTheAnswersServeAFrozenExpiredScore(t *testing.T) {
 }
 
 // The movers' earlier rank places a build's frozen expired score (Held,
-// Expired, Rank 0: no floor) by its value, as the API ranks it now.
+// Expired, Rank 0: no floor) by its value, as the API ranks it now. This
+// pins placedRank's side of the rule; the rank history reading such a row
+// (store/ranks.go) is TestTheRankHistoryReadsAFrozenExpiredScore's.
 func TestTheMoversEarlierRankPlacesAFrozenExpiredScore(t *testing.T) {
 	t.Parallel()
 	then := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
