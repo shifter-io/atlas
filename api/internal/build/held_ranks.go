@@ -35,7 +35,9 @@ import (
 // this order, so a network that kept its place is not shown moving. A kind,
 // cohort and range with no held window is left as published, unless its
 // balanced ranking holds a measured network's expired last good score
-// (expired_ranks.go, EXPIRED-LASTGOOD-1).
+// (expired_ranks.go, EXPIRED-LASTGOOD-1). A frozen window whose balanced
+// score was already expired when it froze has no stored rank: it is ranked
+// by its value with no floor, by the same rule (HELD-EXPIRED-RANK-1).
 
 // NAHeld was the reason of a held range's null rank (FREEZE-HELD-2). Since
 // HELD-RANK-1 no rank is null for being held; the code stays in /v1/codes.
@@ -77,7 +79,7 @@ func rankHeldGroup(ws []snap.Window, lastGood func(snap.Window) bool) {
 	balanced, others, above := &heldRanking{}, map[string]*heldRanking{}, expiredAbove(ws, lastGood)
 	for _, w := range ws {
 		if s, ok := w.Scores[RankingProfile]; ok {
-			balanced.add(w, scoreRef{s.Score, s.Rank, balancedRanked(w, s, lastGood), true, false, balancedSetter(w, above(s.Score))})
+			balanced.add(w, scoreRef{s.Score, s.Rank, balancedRanked(w, s, lastGood), true, false, lastGood(w), balancedSetter(w, above(s.Score))})
 			balanced.held = balanced.held || lastGood(w)
 		}
 		for key, ref := range scoreRefs(w) {
@@ -116,12 +118,14 @@ func balancedSetter(w snap.Window, shift Num) func(rank, of Num) {
 // whether a measured one is ranked (a frozen one is when it has a stored
 // rank), whether a stopped window ranks last on it (the Atlas Score and the
 // overalls; a target score of a stopped window has no value to rank),
-// whether it is a partial overall (ranked last, PARTIAL-FILL-1), and how to
-// set its rank and rankedOf.
+// whether it is a partial overall (ranked last, PARTIAL-FILL-1), whether a
+// frozen one without a stored rank is ranked by its value (an expired
+// balanced score, HELD-EXPIRED-RANK-1), and how to set its rank and
+// rankedOf.
 type scoreRef struct {
-	score, rank             Num
-	eligible, last, partial bool
-	set                     func(rank, of Num)
+	score, rank                      Num
+	eligible, last, partial, byValue bool
+	set                              func(rank, of Num)
 }
 
 // scoreRefs is window w's overall and target scores by ranking: an overall
@@ -131,11 +135,11 @@ func scoreRefs(w snap.Window) map[string]scoreRef {
 	out := map[string]scoreRef{}
 	for key, o := range map[string]*snap.SuccessOverall{"success": w.SuccessOverall, "challenge": w.ChallengeOverall} {
 		if o != nil {
-			out[key] = scoreRef{o.Score, o.Rank, o.Status != scorePartial, true, o.Status == scorePartial, func(rank, of Num) { o.Rank, o.RankedOf = rank, of }}
+			out[key] = scoreRef{o.Score, o.Rank, o.Status != scorePartial, true, o.Status == scorePartial, false, func(rank, of Num) { o.Rank, o.RankedOf = rank, of }}
 		}
 	}
 	for engine, b := range w.BrowserOverall {
-		out["browser|"+engine] = scoreRef{b.Success.Score, b.Success.Rank, b.Success.Status != scorePartial, true, b.Success.Status == scorePartial, func(rank, of Num) {
+		out["browser|"+engine] = scoreRef{b.Success.Score, b.Success.Rank, b.Success.Status != scorePartial, true, b.Success.Status == scorePartial, false, func(rank, of Num) {
 			b := w.BrowserOverall[engine]
 			b.Success.Rank, b.Success.RankedOf = rank, of
 			w.BrowserOverall[engine] = b
@@ -159,7 +163,7 @@ func targetRefs(out map[string]scoreRef, key string, s *snap.TargetScores) {
 		return
 	}
 	for metric, m := range map[string]*snap.MetricScore{"success": &s.Success, "challenge": &s.Challenge, "block": &s.Block} {
-		out[key+"|"+metric] = scoreRef{m.Score, m.Rank, m.Rank.OK(), false, false, func(rank, of Num) { m.Rank, m.RankedOf = rank, of }}
+		out[key+"|"+metric] = scoreRef{m.Score, m.Rank, m.Rank.OK(), false, false, false, func(rank, of Num) { m.Rank, m.RankedOf = rank, of }}
 	}
 }
 
@@ -173,8 +177,9 @@ type heldRanking struct {
 }
 
 // add adds window w's score ref to r: a stopped window last, a frozen one
-// with a stored rank at its floor, a measured eligible one by its score, a
-// measured partial overall last with the stopped ones.
+// with a stored rank at its floor, a measured eligible one by its score (a
+// frozen one ranked by its value too), a measured partial overall last with
+// the stopped ones.
 func (r *heldRanking) add(w snap.Window, ref scoreRef) {
 	switch {
 	case w.Standing != nil && w.Standing.Status == snap.StandingStopped:
@@ -182,10 +187,9 @@ func (r *heldRanking) add(w snap.Window, ref scoreRef) {
 			r.stopped, r.held = append(r.stopped, ref.set), true
 		}
 	case !ref.score.OK():
-	case w.Held():
-		if ref.rank.OK() && ref.rank >= 1 {
-			r.members, r.held = append(r.members, member{ref.score.F(), ref.rank.F(), ref.set}), true
-		}
+	case w.Held() && storedRank(ref.rank):
+		r.members, r.held = append(r.members, member{ref.score.F(), ref.rank.F(), ref.set}), true
+	case w.Held() && !ref.byValue:
 	case ref.eligible:
 		r.members = append(r.members, member{ref.score.F(), 0, ref.set})
 	case ref.partial: // a partial overall left after the fill (PARTIAL-FILL-1): last
@@ -365,8 +369,8 @@ func rankPeriod(periods map[periodKey]snap.Period, kind string, p *snap.Product,
 // others') as the API ranks it: in a build with a held network or a last
 // good one (store.RankRow.Expired) of its kind, that kind's ranks placed
 // again by placeHeld from their scores, a held one at its stored rank, a
-// last good one by its score (ties share the better rank); else its stored
-// rank.
+// last good one by its score (a frozen one too: its Rank is 0, so no floor;
+// ties share the better rank); else its stored rank.
 func placedRank(row store.RankRow, rows []store.RankRow) Num {
 	r, mine := &heldRanking{}, Num(row.Rank)
 	for _, o := range rows {

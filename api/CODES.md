@@ -643,7 +643,7 @@ Used in: `* **.scoreState`
 |---|---|---|
 | `ready` |  | Calculated from this range's measurements. |
 | `retained` |  | This range is not ready: the last good value, as of scoredAt, until it expires. |
-| `expired` |  | The last good value, as of scoredAt, past its validity; still served and ranked for a measured network. |
+| `expired` |  | The last good value, as of scoredAt, past its validity; still served and ranked for a measured or frozen network. |
 | `historical` |  | The last good value, as of scoredAt, by an earlier methodology. |
 | `incomplete` |  | No value: a required part is missing. |
 
