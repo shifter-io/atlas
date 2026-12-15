@@ -138,8 +138,7 @@
 \endif
 SELECT :'cause' = 'echo_403' AS echo, :'cause' IN ('proxy_auth', 'echo_403') AS known_cause,
  NOT (:'cause' = 'echo_403' AND :'browser' = '1') AS cause_fits,
- CASE WHEN :'min_share' ~ '^0?[.][0-9]+$' THEN :'min_share'::numeric > 0 ELSE false END
- AS share_fits \gset
+ :'min_share' ~ '^0?[.][0-9]*[1-9][0-9]*$' AS share_fits \gset
 \if :known_cause
 \else
 DO $$BEGIN RAISE EXCEPTION 'cause must be proxy_auth or echo_403: nothing was changed'; END$$;
