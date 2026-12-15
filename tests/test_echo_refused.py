@@ -274,3 +274,7 @@ def test_webshare_keeps_its_marker_and_moves_to_its_new_host():
     assert proxy_login.forbidden_host(marker, "connect", 403, reason)
     assert proxy_login.forbidden_host(marker, "plain", 403, reason)
     assert proxy_login.echo_hosts("webshare") == "icanhazip.com"
+    # icanhazip.com answers the address and a final newline: one bare IP, as the echo rule wants.
+    own = EchoIpTarget("generic_https", load_grammar("webshare").echo_urls["generic_https"])
+    assert own.assess(200, b"203.0.113.8\n").ip == "203.0.113.8"
+    assert own.assess(200, b"2001:db8::8\n").ip == "2001:db8::8"
