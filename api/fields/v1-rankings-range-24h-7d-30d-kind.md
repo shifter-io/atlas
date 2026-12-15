@@ -156,8 +156,12 @@ our side, never N/A: the API ranks its expired score with the ready and retained
 value (no floor), in the same ranking and numbering as above, and serves it with that value,
 `scoreState` `expired` and `scoredAt` (the time of the value), so a client can show it as old.
 Every row carries `scoreState` (`ready`, `retained`, `expired`, `historical`, `incomplete`; the
-`score_state` set of `/v1/codes`) and `scoredAt` (ISO; null without a value). A held network's
-expired score keeps the held rule; an expired score without a value (never ready) stays
+`score_state` set of `/v1/codes`) and `scoredAt` (ISO; null without a value). A frozen network
+whose score had already expired when it froze has no stored rank to keep it at (HELD-RANK-1's
+floor), and a network we cannot measure is a gap on our side too: it is ranked the same way, by
+its value with no floor, and its `rank`, `standing.rank` and `previousRank` follow the rules of
+this paragraph (HELD-EXPIRED-RANK-1). A frozen score with a stored rank keeps the held rule, and a
+stopped one ranks last; an expired score without a value (never ready) stays
 unranked, and so does one whose value is by an earlier methodology (its `methodology_id` is not
 the snapshot's: a retained score of an earlier methodology is `historical`, unranked, and stays
 so when it expires, though the framework then marks it `expired`); the Success x/10, challenge, browser and target score ranks are not affected.
