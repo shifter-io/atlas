@@ -56,17 +56,15 @@ def watch(database, pid, states, stop):
             stop.wait(0.02)
 
 
-def pipelined(conn, finish, found, queued):
+def pipelined(conn, finish, found):
     """A transaction in pipeline mode, as storage._store sends one: a statement that waits on
-    KEY (held by the test), then one of PAYLOAD bytes (queued is set once it is queued), then
-    finish(conn, pipeline), the sync."""
+    KEY (held by the test), then one of PAYLOAD bytes, then finish(conn, pipeline), the sync."""
     conn.autocommit = True
     try:
         with conn.pipeline() as pipeline:
             conn.execute("BEGIN")
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (KEY,))
             length = conn.execute("SELECT length(%s)", ("x" * PAYLOAD,))
-            queued.set()
             finish(conn, pipeline)
             found.append(length.fetchone()[0])
             conn.execute("COMMIT")
@@ -78,22 +76,22 @@ def blocked_sync(database, finish, *settings):
     """Run pipelined() in a thread while KEY is held, then free KEY: what the thread found and
     the states its session went through, and the thread (joined for at most 30 s)."""
     found, states = [], set()
-    queued, stop = threading.Event(), threading.Event()
+    stop = threading.Event()
     with connect(database) as blocker, connect(database, *settings) as conn:
         blocker.autocommit = True
         blocker.execute("SELECT pg_advisory_lock(%s)", (KEY,))
         pid = conn.info.backend_pid
-        worker = threading.Thread(target=pipelined, args=(conn, finish, found, queued), daemon=True)
+        worker = threading.Thread(target=pipelined, args=(conn, finish, found), daemon=True)
         sampler = threading.Thread(target=watch, args=(database, pid, states, stop), daemon=True)
         worker.start()
         sampler.start()
         try:
             waiting = ("active", "advisory")
             assert until(lambda: blocker.execute(STATE, (pid,)).fetchone() == waiting)
-            # The statement is queued (the old flake: the lock was freed before the client had
-            # got that far on a loaded host); the sync follows at once and fills the buffers.
-            assert queued.wait(30)
-            time.sleep(1.0)  # the client fills the socket's buffers and waits to send the rest
+            # The client fills the socket's buffers and waits to send the rest. A fixed settle,
+            # long for a loaded host: the send cannot be awaited (it ends only once the lock is
+            # free), and the canary has its attempts for the rest.
+            time.sleep(2.0)
             blocker.execute("SELECT pg_advisory_unlock(%s)", (KEY,))
             worker.join(30)
             if worker.is_alive():  # hung: end its session so the thread ends
