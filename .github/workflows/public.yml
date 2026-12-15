@@ -42,8 +42,8 @@ env:
   PG_SHA256: aa8e2e97574bd789119ac01f1dddcd7a038c84e5c308d7b753018618258f0fbd
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-  GO_VERSION: 1.27.4
-  GO_SHA256: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+  GO_VERSION: 1.27.5
+  GO_SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
   # The Python tests left out here, each with its issue; tier1 runs them on the CI servers.
   # None now: the forked build workers run here too since #1352 (PUBLIC-CI-FORK-HANG-1).
   PY_DESELECT: ""
