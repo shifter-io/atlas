@@ -98,7 +98,8 @@ def blocked_sync(database, finish, *settings):
         worker.start()
         sampler.start()
         try:
-            assert until(lambda: blocker.execute(STATE, (pid,)).fetchone() == ("active", "advisory"))
+            waiting = ("active", "advisory")
+            assert until(lambda: blocker.execute(STATE, (pid,)).fetchone() == waiting)
             assert queued.wait(30)  # the statement is sent or in libpq's buffer, the sync follows
             time.sleep(0.5)  # the client fills the socket's buffers and waits to send the rest
             blocker.execute("SELECT pg_advisory_unlock(%s)", (KEY,))
