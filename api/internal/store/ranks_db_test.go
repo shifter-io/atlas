@@ -218,10 +218,12 @@ func TestTheRankHistoryReadsAFrozenExpiredScore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ranked := map[string]build.Num{}
 	for _, n := range res.Pages.Rankings["30d"].Networks {
-		if want := map[string]build.Num{"acme": 1, "shifter": 2}[n.Slug]; n.Rank != want {
-			t.Errorf("%s ranked %v, want %v", n.Slug, n.Rank, want)
-		}
+		ranked[n.Slug] = n.Rank
+	}
+	if ranked["acme"] != 1 || ranked["shifter"] != 2 {
+		t.Errorf("30d ranks %v: want acme 1st, shifter 2nd", ranked)
 	}
 	if m := res.Pages.Changelog["7d"].Movers; len(m) != 0 {
 		t.Errorf("acme and shifter kept their places: movers %+v", m)
