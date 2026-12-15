@@ -54,3 +54,10 @@ protocol = "mixed" # HTTP first; follow a gateway redirect to HTTPS
 # LOWAVAIL-1 (2026-11-15 daily tests, docs/reports/lowavail-answers.md): no exits in the country;
 # 23.3% of requests in countries under 10 IPs, 0.002% in big ones
 no_inventory_statuses = [502]
+# ECHO-REFUSED-1: from 2026-12-11 ~10:12 UTC the gateway answers every
+# request to the default IP-check host (ip-info.com) with a bare 403, on both schemes; its exits
+# work. Not probed: login refused (407) on 2026-12-15; same backend as proxyempire, so its
+# URLs (proxyempire: api.ipify.org 200 with the exit IP, 5 of 5 per scheme).
+# api.ipify.org answers one bare IPv4 address over HTTP and HTTPS.
+echo_http = "http://api.ipify.org/"
+echo_https = "https://api.ipify.org/"

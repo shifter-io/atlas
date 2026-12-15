@@ -32,7 +32,7 @@ from .outcome import (
     failed_response,
     sniff_body,
 )
-from .targets import EchoIpTarget, RequestSpec, Target
+from .targets import EchoIpTarget, RequestSpec, Target, echo_host
 
 # The socket of the connection serving the current request. A response whose
 # body arrives with its headers releases (and, with force_close, closes) its
@@ -248,7 +248,7 @@ class HttpTransport:
                 counted = _failed_count(slot, tls and proxy.scheme == "http", answered)
             if session is not self.session:
                 await session.close()
-        if _host_forbidden(self.config.proxy, target, answer, status):
+        if self._host_forbidden(target, spec.url, answer, status, raw):
             error, verdict = proxy_login.ERROR, Verdict.PROXY_ERROR  # ours, not the network's
         return Outcome(
             latency_ms=latency_ms,
@@ -263,6 +263,23 @@ class HttpTransport:
             detail=detail,
             refusal=self._refusal(answer, status, raw, proxy),
         ), location
+
+    def _host_forbidden(
+        self, target: Target, url: str, answer: Any, status: int | None, body: bytearray
+    ) -> bool:
+        """Whether an echo target's answer is the gateway refusing our account the IP-check
+        host: the answer the network's grammar declares ([testing] forbidden_host,
+        WEBSHARE-ECHO-2; a proxy source without one never matches it), or, for every network,
+        the gateway's bare 403 to a request for our IP-check host (ECHO-REFUSED-1:
+        proxy_login.bare, targets.echo_host)."""
+        if answer is None or not isinstance(target, EchoIpTarget):
+            return False
+        source, (leg, headers) = self.config.proxy, answer
+        marker = getattr(source, "forbidden_host", None)
+        if proxy_login.forbidden_host(marker, leg, status, headers):
+            return True
+        # bare() first: it reads only the answer, echo_host() the network's grammar.
+        return proxy_login.bare(leg, status, headers, body) and echo_host(target, url, source)
 
     def _refusal(
         self,
@@ -373,16 +390,6 @@ def _login_refused(target: Target, spec: RequestSpec, proxy: ProxyConfig, status
         and spec.url.startswith("http:")
         and isinstance(target, EchoIpTarget)
     )
-
-
-def _host_forbidden(source: Any, target: Target, answer: Any, status: int | None) -> bool:
-    """Whether an echo target's answer is the gateway refusing our account the IP-check host
-    (WEBSHARE-ECHO-2, proxy_login.forbidden_host): the network's grammar declares the answer
-    ([testing] forbidden_host); a run's proxy source without one never matches."""
-    if answer is None or not isinstance(target, EchoIpTarget):
-        return False
-    marker = getattr(source, "forbidden_host", None)
-    return proxy_login.forbidden_host(marker, answer[0], status, answer[1])
 
 
 def _classify(exc: Exception) -> tuple[str, str, int | None] | None:

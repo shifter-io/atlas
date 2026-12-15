@@ -33,6 +33,7 @@ instead of a refused login: the account needs money, not new credentials.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 ERROR = "proxy_auth"
 # WEBSHARE-ECHO-2: a gateway answers this status, with the reason its grammar declares ([testing]
@@ -40,6 +41,16 @@ ERROR = "proxy_auth"
 # with, not the network's exits (24 Nov 2026: every pulse of a network failed in every country
 # at once and opened outages; the account still reached other destinations).
 FORBIDDEN_STATUS = 403
+# ECHO-REFUSED-1: the only header a gateway's bare refusal carries (bare()), from the operator's
+# capture (REFUSAL-RECORD-1 samples, 14-15 Dec 2026): fleetproxy and proxyempire answer no header
+# at all, nodemaven "Connection: close"; all three an empty body. Header name: its only value
+# (lower case). Any other header or value (Content-Length, Content-Type, Server, Connection:
+# keep-alive, ...) makes a 403 not bare.
+BARE_HEADERS = {"connection": "close"}
+# A refused run's reason (and the one tag in its error) for the IP-check host: upload_refused
+# writes it, the pulse evaluator matches it (pulse.WINDOW_STATS_SQL); nothing else reads it.
+FORBIDDEN_TAG = "forbidden host"
+LOGIN_STATUSES = (401, 402, 407)  # the gateway's login and payment refusals (transport)
 MOSTLY = 0.5  # refused from this share of the requests
 MIN_REGIONS = 2  # a window is a login problem from this many refused regions
 # A run's refused requests (r: its test_runs row, br: its batch_runs row), for SQL that reads
@@ -84,6 +95,55 @@ def forbidden_host(marker: tuple[str, str] | None, leg: str, status: int | None,
     name, text = marker
     pairs: Any = headers.items() if hasattr(headers, "items") else headers or ()
     return any(_text(key).lower() == name and text in _text(value).lower() for key, value in pairs)
+
+
+def bare(leg: str, status: int | None, headers, body: bytes | bytearray = b"") -> bool:
+    """ECHO-REFUSED-1: whether an answer is a gateway's BARE refusal: FORBIDDEN_STATUS from the
+    gateway itself (refusals.LEGS connect or plain, never from inside a tunnel) with no header
+    beyond BARE_HEADERS (with its value) and an empty body. The caller applies it to a request
+    for our IP-check host only (transport._host_forbidden): there it is the gateway
+    refusing our account the destination for every network, with or without a grammar marker,
+    as the gateways of three networks did from 11 Dec 2026. An origin server's 403 carries
+    headers, so it is never bare. On the connect leg the body is never read: its headers say."""
+    if status != FORBIDDEN_STATUS or leg not in ("connect", "plain") or body:
+        return False
+    pairs: Any = headers.items() if hasattr(headers, "items") else headers or ()
+    return all(
+        BARE_HEADERS.get(_text(key).lower()) == _text(value).strip().lower() for key, value in pairs
+    )
+
+
+def forbiddens(statuses: dict | None) -> int:
+    """How many answers of a run's (or bucket's) status_codes were FORBIDDEN_STATUS: a 403 is
+    proxy_auth only as the forbidden IP-check host (forbidden_host(), bare())."""
+    return int((statuses or {}).get(str(FORBIDDEN_STATUS)) or 0)
+
+
+def logins(statuses: dict | None) -> int:
+    """How many answers of a run's (or bucket's) status_codes were LOGIN_STATUSES."""
+    return sum(int((statuses or {}).get(str(status)) or 0) for status in LOGIN_STATUSES)
+
+
+def forbidden(count: int | None, of: int | None, login: int | None) -> bool:
+    """Whether the refusals were for the IP-check host: `count` answers of FORBIDDEN_STATUS are at
+    least MOSTLY of `of` refused and more than the `login` answers of LOGIN_STATUSES. Inferred
+    from the status: a 403 is proxy_auth only as the forbidden host, but an echo host's own
+    blocked 403 is counted too, so a login refusal mixed with a few of those stays a login."""
+    return refused(count, of) and (count or 0) > (login or 0)
+
+
+def echo_hosts(provider: str | None) -> str:
+    """The IP-check hosts a network's echo targets ask (its grammar's echo_http and echo_https,
+    else the built-in URLs'), for an alert's text."""
+    from .providers.grammar import load_grammar
+    from .targets import ECHO_TARGETS, registry
+
+    try:
+        own = load_grammar(provider).echo_urls if provider else {}
+    except (ValueError, OSError):
+        own = {}
+    urls = [own.get(target) or registry.get(target).url for target in ECHO_TARGETS]
+    return ", ".join(dict.fromkeys(urlsplit(url).hostname or url for url in urls))
 
 
 def _text(value: Any) -> str:
