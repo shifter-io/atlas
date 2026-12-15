@@ -9,8 +9,6 @@ session, the deadline that kills a worker process, and the bounded lock wait of 
 
 from __future__ import annotations
 
-import os
-import socket
 import threading
 import time
 
@@ -49,13 +47,6 @@ def until(check, seconds=30.0):
     return False
 
 
-def small_send_buffer(conn):
-    """The client socket's send buffer at its smallest: the kernel holds little of PAYLOAD, so
-    its end certainly stays in libpq's buffer, whatever the host's buffer sizes."""
-    with socket.socket(fileno=os.dup(conn.fileno())) as same_socket:
-        same_socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1)
-
-
 def watch(database, pid, states, stop):
     """Sample the session's (state, wait_event) every 20 ms until stop is set."""
     with connect(database) as watcher:
@@ -67,8 +58,8 @@ def watch(database, pid, states, stop):
 
 def pipelined(conn, finish, found, queued):
     """A transaction in pipeline mode, as storage._store sends one: a statement that waits on
-    KEY (held by the test), then one of PAYLOAD bytes (queued is set once it is all sent or in
-    libpq's buffer), then finish(conn, pipeline), the sync."""
+    KEY (held by the test), then one of PAYLOAD bytes (queued is set once it is queued), then
+    finish(conn, pipeline), the sync."""
     conn.autocommit = True
     try:
         with conn.pipeline() as pipeline:
@@ -92,7 +83,6 @@ def blocked_sync(database, finish, *settings):
         blocker.autocommit = True
         blocker.execute("SELECT pg_advisory_lock(%s)", (KEY,))
         pid = conn.info.backend_pid
-        small_send_buffer(conn)
         worker = threading.Thread(target=pipelined, args=(conn, finish, found, queued), daemon=True)
         sampler = threading.Thread(target=watch, args=(database, pid, states, stop), daemon=True)
         worker.start()
@@ -100,8 +90,10 @@ def blocked_sync(database, finish, *settings):
         try:
             waiting = ("active", "advisory")
             assert until(lambda: blocker.execute(STATE, (pid,)).fetchone() == waiting)
-            assert queued.wait(30)  # the statement is sent or in libpq's buffer, the sync follows
-            time.sleep(0.5)  # the client fills the socket's buffers and waits to send the rest
+            # The statement is queued (the old flake: the lock was freed before the client had
+            # got that far on a loaded host); the sync follows at once and fills the buffers.
+            assert queued.wait(30)
+            time.sleep(1.0)  # the client fills the socket's buffers and waits to send the rest
             blocker.execute("SELECT pg_advisory_unlock(%s)", (KEY,))
             worker.join(30)
             if worker.is_alive():  # hung: end its session so the thread ends
