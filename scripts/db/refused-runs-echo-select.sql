@@ -46,6 +46,8 @@ SELECT v.* FROM country_verdicts v WHERE v.run_key IN (SELECT run_key FROM fix_r
 DELETE FROM country_verdicts WHERE run_key IN (SELECT run_key FROM fix_runs);
 -- The fleet IP memos folded the buckets from the first removed verdict on with those verdicts
 -- (calculated/fleet_verdicts.py): beside removed_observed_ips below, it decides ip_refresh.
+-- memo_buckets_fed counts the fleet-wide calculated_bucket_ips rows of that time: an upper bound
+-- of what the verdicts fed (the memo has no network column).
 SELECT count(*) AS verdicts_removed, count(*) FILTER (WHERE unique_ips = 0) AS zero_ip_verdicts,
  count(DISTINCT country_code) AS verdict_countries,
  count(DISTINCT (country_code, (decided_at AT TIME ZONE 'UTC')::date)) AS verdict_country_days,

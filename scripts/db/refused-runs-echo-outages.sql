@@ -14,8 +14,10 @@
 --     per country at its old end); the correction deletes them and takes them off the tape.
 -- It refuses while an outage of the product that started before until is open, when one the
 -- removed runs opened started at or after until, and when a removed event names an outage that
--- is neither removed nor cut. It prints linked and unlinked outages, the cut list (its new end
--- is from) and the events per kind.
+-- is neither removed nor cut (or is a pulse_down that a cut outage keeps). It prints linked and
+-- unlinked outages, the cut list (its new end is from; ran_past_until marks one that ended after
+-- the span: a person checks it was not a real outage that outlasted the refusals) and the events
+-- per kind.
 CREATE TABLE :"backup_ns".outages AS
 SELECT o.* FROM outages o WHERE o.product_id = :'product'::integer
  AND o.started_at >= :'from'::timestamptz AND (o.started_at < :'until'::timestamptz
@@ -65,16 +67,20 @@ SELECT e.* FROM test_events e WHERE e.product_id = :'product'::integer
 SELECT set_config('refused_fix.mixed', (SELECT count(DISTINCT p.event_id) FROM fix_event_outages p
  JOIN :"backup_ns".test_events k USING(event_id, at) WHERE p.outage_id NOT IN (
   SELECT outage_id FROM :"backup_ns".outages UNION ALL
-  SELECT outage_id FROM :"backup_ns".outages_cut))::text, true) IS NULL AS unset \gset
+  SELECT outage_id FROM :"backup_ns".outages_cut) OR p.kind = 'pulse_down'
+  AND p.outage_id IN (SELECT outage_id FROM :"backup_ns".outages_cut))::text, true) IS NULL
+ AS unset \gset
 DO $$BEGIN
  IF current_setting('refused_fix.mixed') <> '0' THEN
-  RAISE EXCEPTION '% event(s) to remove also name an outage that is neither removed nor cut: '
-   'a person judges them; nothing was changed', current_setting('refused_fix.mixed');
+  RAISE EXCEPTION '% event(s) to remove also name an outage that is neither removed nor cut '
+   '(or a pulse_down a cut outage keeps): a person judges them; nothing was changed',
+   current_setting('refused_fix.mixed');
  END IF;
 END$$;
 DROP TABLE fix_event_outages;
 SELECT kind, count(*) AS events_removed FROM :"backup_ns".test_events GROUP BY 1 ORDER BY 1;
 SELECT outage_id, country_code, region_id, source, batch_id, started_at, ended_at AS old_end,
- :'from'::timestamptz AS new_end FROM :"backup_ns".outages_cut ORDER BY started_at, outage_id;
+ :'from'::timestamptz AS new_end, ended_at >= :'until'::timestamptz AS ran_past_until
+FROM :"backup_ns".outages_cut ORDER BY started_at, outage_id;
 UPDATE outages o SET ended_at = :'from'::timestamptz, end_reason = 'not_measured'
 FROM :"backup_ns".outages_cut k WHERE o.outage_id = k.outage_id;

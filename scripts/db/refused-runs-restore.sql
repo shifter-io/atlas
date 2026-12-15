@@ -43,7 +43,8 @@ DECLARE
  unknown text;
 BEGIN
  FOR t IN SELECT unnest(ARRAY['test_runs', 'batch_runs', 'outages', 'test_events',
-   'not_measured_hours', 'outages_cut', 'country_verdicts', 'calculated_bucket_ips', 'calculated_ip_last_seen',
+   'not_measured_hours', 'outages_cut', 'country_verdicts',
+   'calculated_bucket_ips', 'calculated_ip_last_seen',
    'calculated_scope_ip_last_seen', 'calculated_ip_vectors', 'calculated_ip_vector_state'])
   UNION SELECT cl.relname FROM pg_constraint k JOIN pg_class cl ON cl.oid = k.conrelid
   WHERE k.contype = 'f' AND k.confrelid = 'test_runs'::regclass AND k.conparentid = 0
