@@ -194,3 +194,58 @@ func expiredHead(t *testing.T, asOf time.Time, methodology string) []byte {
 	}
 	return out
 }
+
+// HELD-EXPIRED-RANK-1: the rank history also reads a frozen network whose
+// expired score the calculation left unranked (Held, Expired, rank 0), and
+// the movers place that build by score, as the API ranks it now. acme, frozen
+// with an expired 95 three days ago and now, is 1st in both, shifter 2nd
+// (its stored 1st was from a ranking without acme): neither moved.
+func TestTheRankHistoryReadsAFrozenExpiredScore(t *testing.T) {
+	t.Parallel()
+	db, _ := networkLists(t)
+	now := time.Date(2026, 11, 17, 3, 5, 0, 0, time.UTC)
+	db.Publish(t, frozenExpiredHead(t, now.Add(-3*24*time.Hour)))
+	db.Publish(t, frozenExpiredHead(t, now))
+	in := load(t, db)
+	var got []string
+	for _, r := range in.Ranks {
+		got = append(got, r.Network+" "+strconv.Itoa(int(r.Rank))+" "+strconv.FormatBool(r.Held)+" "+strconv.FormatBool(r.Expired))
+	}
+	if want := []string{"acme:residential:network 0 true true", "shifter:residential:network 1 false false"}; !slices.Equal(got, want) {
+		t.Fatalf("ranks %v, want %v", got, want)
+	}
+	res, err := build.Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range res.Pages.Rankings["30d"].Networks {
+		if want := map[string]build.Num{"acme": 1, "shifter": 2}[n.Slug]; n.Rank != want {
+			t.Errorf("%s ranked %v, want %v", n.Slug, n.Rank, want)
+		}
+	}
+	if m := res.Pages.Changelog["7d"].Movers; len(m) != 0 {
+		t.Errorf("acme and shifter kept their places: movers %+v", m)
+	}
+}
+
+// frozenExpiredHead is expiredHead (by the build's methodology) with acme's
+// 30d window frozen.
+func frozenExpiredHead(t *testing.T, asOf time.Time) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(expiredHead(t, asOf, ""), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range doc["networks"].([]any) {
+		if n := raw.(map[string]any); n["provider"] == "acme" {
+			at := asOf.Add(-26 * time.Hour).Format(time.RFC3339)
+			n["windows"].(map[string]any)["30d"].(map[string]any)["standing"] = map[string]any{"status": "frozen",
+				"last_measured": at, "frozen_since": at, "values_from": at, "bests": map[string]any{}}
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

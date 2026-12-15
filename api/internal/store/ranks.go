@@ -20,9 +20,9 @@ type RankRow struct {
 	// in that build (STANDING-FREEZE-1): the build's ranks are placed again
 	// by the API's rule for a held window, from the scores (HELD-RANK-1,
 	// build/held_ranks.go). Expired is whether its 30d window was measured
-	// with an expired balanced score that has a value, unranked by the
-	// calculation (Rank 0) and ranked by its score by the API
-	// (EXPIRED-LASTGOOD-1, build/expired_ranks.go).
+	// or frozen with an expired balanced score that has a value, unranked by
+	// the calculation (Rank 0) and ranked by its score by the API
+	// (EXPIRED-LASTGOOD-1, HELD-EXPIRED-RANK-1, build/expired_ranks.go).
 	Kind    string
 	Held    bool
 	Expired bool
@@ -33,8 +33,8 @@ const RankHistoryDays = 30
 
 // rankHistorySQL is every ranked head network of each published build of the
 // RankHistoryDays before the build $1, oldest first, and every one the API
-// ranks by its expired last good score (RankRow.Expired: a measured 30d
-// window, its rank 0, its value by the build's methodology). The calculator keeps one published build a day for
+// ranks by its expired last good score (RankRow.Expired: a measured or
+// frozen 30d window, its rank 0, its value by the build's methodology). The calculator keeps one published build a day for
 // 30 days (calculated/store_retention.py).
 const rankHistorySQL = `SELECT b.as_of, n->>'id', coalesce((n->'windows'->'30d'->'scores'->'balanced'->>'rank')::integer, 0),
  coalesce((n->'windows'->'30d'->'scores'->'balanced'->>'score')::float8, 'NaN'::float8),
@@ -50,7 +50,7 @@ const rankHistorySQL = `SELECT b.as_of, n->>'id', coalesce((n->'windows'->'30d'-
    OR (n->'windows'->'30d'->'scores'->'balanced'->>'state' = 'expired'
     AND jsonb_typeof(n->'windows'->'30d'->'scores'->'balanced'->'score') = 'number'
     AND n->'windows'->'30d'->'scores'->'balanced'->>'methodology_id' = b.methodology_id
-    AND coalesce(n->'windows'->'30d'->'standing'->>'status', 'measured') NOT IN ('frozen', 'stopped')))
+    AND coalesce(n->'windows'->'30d'->'standing'->>'status', 'measured') <> 'stopped'))
  ORDER BY b.as_of, 2`
 
 // loadRanks reads the rank history (RankRow) of the snapshot's build; none

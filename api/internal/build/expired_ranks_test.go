@@ -213,3 +213,115 @@ func TestTheMoversEarlierRankPlacesAnExpiredScore(t *testing.T) {
 		}
 	}
 }
+
+// HELD-EXPIRED-RANK-1: a frozen network whose score had already expired when
+// it froze (webshare, 15 Dec: no stored rank, its value by the current
+// methodology) is ranked by its value with no floor, as a measured one's
+// last good score: 60 is 2nd, the one it passes shows no move (its stored
+// previous rank, from a ranking without it, moves by one), and its own
+// previous rank stays null.
+func TestAFrozenExpiredScoreWithoutAStoredRankRanksByItsValue(t *testing.T) {
+	t.Parallel()
+	s := expiredSnapshot(map[string]snap.Window{
+		"a":      expiredWindow(80, "ready", 1, 1, snap.StandingMeasured),
+		"b":      expiredWindow(50, "ready", 2, 2, snap.StandingMeasured),
+		"r":      expiredWindow(40, "retained", 3, 3, snap.StandingMeasured),
+		"frozen": expiredWindow(60, scoreExpired, nan, nan, snap.StandingFrozen),
+	})
+	rankHeld(s)
+	sameRanks(t, balancedRanks(s), map[string][2]Num{"a": {1, 1}, "frozen": {2, nan}, "b": {3, 3}, "r": {4, 4}})
+	if p := balancedPeers(s); p != 4 {
+		t.Errorf("peers %v, want 4", p)
+	}
+}
+
+// balancedPeers is the first network's 7d ranked peers (setRankedPeers).
+func balancedPeers(s *snap.Snapshot) Num {
+	setRankedPeers(s)
+	return rankedPeers(s.Products[0].Windows["7d"].Scores[RankingProfile])
+}
+
+// Beside a frozen one ranked at its floor and a stopped one: the frozen ready
+// score keeps its stored 2nd (HELD-RANK-1) though 95 is the best, the
+// expired one without a stored rank ranks by its 70, and the stopped one's
+// expired value ranks last, as every stopped one. A frozen expired score
+// without a value, or with one by an earlier methodology, stays unranked.
+func TestAFrozenExpiredScoreBesideTheHeldRules(t *testing.T) {
+	t.Parallel()
+	old := expiredWindow(85, scoreExpired, nan, nan, snap.StandingFrozen)
+	score := old.Scores[RankingProfile]
+	score.MethodologyID = "method-before"
+	old.Scores[RankingProfile] = score
+	s := expiredSnapshot(map[string]snap.Window{
+		"a":       expiredWindow(80, "ready", 1, 1, snap.StandingMeasured),
+		"b":       expiredWindow(50, "ready", 3, 3, snap.StandingMeasured),
+		"floor":   expiredWindow(95, "ready", 2, 2, snap.StandingFrozen),
+		"frozen":  expiredWindow(70, scoreExpired, nan, nan, snap.StandingFrozen),
+		"stopped": expiredWindow(90, scoreExpired, nan, nan, snap.StandingStopped),
+		"never":   expiredWindow(nan, scoreExpired, nan, nan, snap.StandingFrozen),
+		"old":     old,
+	})
+	rankHeld(s)
+	sameRanks(t, balancedRanks(s), map[string][2]Num{"a": {1, 1}, "floor": {2, 2}, "frozen": {3, nan}, "b": {4, 4},
+		"stopped": {5, nan}, "never": {nan, nan}, "old": {nan, nan}})
+}
+
+// The rankings and the network answer serve a frozen network's expired
+// score of 80, never ranked by the calculation, at its rank by value: 2nd
+// of 4, its standing rank too, scoreState expired with the time of its
+// value; the networks below show no move.
+func TestTheAnswersServeAFrozenExpiredScore(t *testing.T) {
+	t.Parallel()
+	pg := heldPages(t, func(doc map[string]any) {
+		for slug, score := range map[string]float64{"net00": 90, "net01": 80, "net02": 70, "net03": 60} {
+			setScore(doc, slug, "30d", score)
+		}
+		for slug, rank := range map[string]any{"net00": 1, "net01": nil, "net02": 2, "net03": 3} {
+			editWindow(doc, slug, "30d", func(w map[string]any) {
+				b := w["scores"].(map[string]any)["balanced"].(map[string]any)
+				b["rank"], b["previous_rank"], b["state"], b["scored_at"] = rank, rank, "ready", expiredScoredAt
+				b["methodology_id"] = doc["methodology"].(map[string]any)["id"]
+			})
+		}
+		editWindow(doc, "net01", "30d", func(w map[string]any) {
+			w["scores"].(map[string]any)["balanced"].(map[string]any)["state"] = scoreExpired
+			w["standing"] = map[string]any{"status": "frozen", "last_measured": "2026-09-22T14:20:00+00:00",
+				"frozen_since": "2026-09-22T17:25:00+00:00", "values_from": "2026-09-22T14:25:00+00:00", "bests": map[string]any{}}
+		})
+	})
+	r30 := pg.Rankings["30d"]
+	for i, slug := range []string{"net00", "net01", "net02", "net03"} {
+		r := rowOf(t, r30, slug)
+		if r.Position != i+1 || r.Rank != Num(i+1) || r.Standing.Rank != Num(i+1) || r.Peers != 4 || slices.Contains(r.NA, "rank") {
+			t.Errorf("%s: position %d, rank %v, standing %+v, peers %v, na %v", slug, r.Position, r.Rank, r.Standing, r.Peers, r.NA)
+		}
+		if slug != "net01" && r.PreviousRank != Num(i+1) {
+			t.Errorf("%s: previous %v", slug, r.PreviousRank)
+		}
+	}
+	e := rowOf(t, r30, "net01")
+	if !e.MeasurementState.held() || e.Score != 80 || model.SV(e.ScoreState) != scoreExpired || model.SV(e.ScoredAt) != "2026-12-08T10:00:00.000Z" {
+		t.Errorf("frozen row: state %+v, score %v, scoreState %q, scoredAt %q", e.MeasurementState, e.Score, model.SV(e.ScoreState), model.SV(e.ScoredAt))
+	}
+	sc := pg.Network["net01/residential"].Profile.Score
+	if sc.Rank != 2 || sc.Standing.Rank != 2 || sc.Peers != 4 || model.SV(sc.ScoreState) != scoreExpired {
+		t.Errorf("network answer: rank %v, standing %+v, peers %v, state %q", sc.Rank, sc.Standing, sc.Peers, model.SV(sc.ScoreState))
+	}
+}
+
+// The movers' earlier rank places a build's frozen expired score (Held,
+// Expired, Rank 0: no floor) by its value, as the API ranks it now.
+func TestTheMoversEarlierRankPlacesAFrozenExpiredScore(t *testing.T) {
+	t.Parallel()
+	then := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	rows := []store.RankRow{
+		{AsOf: then, Network: "a", Kind: "residential", Rank: 1, Score: 80},
+		{AsOf: then, Network: "b", Kind: "residential", Rank: 2, Score: 50},
+		{AsOf: then, Network: "frozen", Kind: "residential", Score: 60, Held: true, Expired: true},
+	}
+	for i, want := range []Num{1, 3, 2} {
+		if got := placedRank(rows[i], rows); got != want {
+			t.Errorf("%s: %v, want %v", rows[i].Network, got, want)
+		}
+	}
+}
