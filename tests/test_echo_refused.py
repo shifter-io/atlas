@@ -200,17 +200,18 @@ def test_the_refused_runs_error_names_the_forbidden_host():
     assert mixed == "account refused: 3 of 4 (login refused)"
 
 
-def forbidden_hour(database, product, countries):
+def forbidden_hour(database, product, countries, k=0):
     """Pulse runs of window 0 not imported as refused for the IP-check host, their error the one
     upload_refused writes (failure), so the writer and the evaluator's SQL agree."""
     summary = {"completed": 100, "errors": {proxy_login.ERROR: 100}, "status_codes": {"403": 100}}
     with connect(database) as conn:
         for country in countries:
-            made = batch(conn, "pulse", window(0), country=country)
+            made = batch(conn, "pulse", window(k), country=country)
             counts = {"successes": 0, "proxy_errors": 100, "timeouts": 0, "refused_count": 100}
-            batch_run(conn, made, product, window(0) + timedelta(minutes=1), **counts)
+            batch_run(conn, made, product, window(k) + timedelta(minutes=1), **counts)
         conn.execute(
-            "UPDATE batch_runs SET status='failed',error=%s", (upload_refused.failure(summary),)
+            "UPDATE batch_runs SET status='failed',error=%s WHERE run_key IS NULL",
+            (upload_refused.failure(summary),),
         )
 
 
@@ -280,3 +281,29 @@ def test_webshare_keeps_its_marker_and_moves_to_its_new_host():
     own = EchoIpTarget("generic_https", load_grammar("webshare").echo_urls["generic_https"])
     assert own.assess(200, b"203.0.113.8\n").ip == "203.0.113.8"
     assert own.assess(200, b"2001:db8::8\n").ip == "2001:db8::8"
+
+
+# An open ask's triggers as stored before ECHO-REFUSED-1: no forbidden or logins counts.
+OLD_TRIGGERS = (
+    "UPDATE alerts SET data=jsonb_set(data,'{triggers}',(SELECT jsonb_agg(t-'forbidden'-'logins') "
+    "FROM jsonb_array_elements(data->'triggers') t)) WHERE kind='network_pause_ask'"
+)
+
+
+async def test_an_ask_open_before_the_deploy_is_updated(database, db, tmp_path, monkeypatch):
+    monkeypatch.setattr(netpause, "login_test", lambda *_: PASSED)
+    prepare(database, REGIONS)
+    places = manager(tmp_path)
+    await set_setting(db, "browser.settings_file", str(places.browser))
+    (alpha,) = products(database, "alpha")
+    forbidden_hour(database, alpha, ("DE", "GB"))
+    await evaluated(db, 0)
+    assert (await login_pause.login_pause(db, places.root, NOW))["asked"] == ["alpha"]
+    query(database, OLD_TRIGGERS + " RETURNING alert_id")
+    forbidden_hour(database, alpha, ("DE", "GB"), k=12)
+    await evaluated(db, 12)
+    later = await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1))
+    assert later["updated"] == ["alpha"]
+    ((_, data, _, _, _),) = query(database, ASKS)
+    assert (data["forbidden"], data["refused"]) == (200, 400)
+    assert data["reason"] == proxy_login.FORBIDDEN_TAG

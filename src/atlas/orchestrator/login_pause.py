@@ -266,7 +266,8 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     if prior["mode"] == "update" and triggers == old:
         return None
     network = (await (await conn.execute(NETWORK_SQL, (product,))).fetchone())["provider"]
-    counts = {key: sum(trigger[key] for trigger in triggers) for key in COUNTS}
+    # .get: an ask's triggers stored before ECHO-REFUSED-1 hold no forbidden or logins counts.
+    counts = {key: sum(trigger.get(key, 0) for trigger in triggers) for key in COUNTS}
     since = min((t["since"] for t in triggers if t["since"]), default=now.isoformat())
     reason, text = _reason(counts)
     data = {"product_id": product, "network": network, "login": prior["data"].get("login")}
