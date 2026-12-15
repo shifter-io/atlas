@@ -11,7 +11,7 @@ from functools import partial
 import pytest
 from census_pulse_cases import batch, batch_run
 from helpers import Gateway, server
-from orchestrator_cases import prepare, query
+from orchestrator_cases import prepare, query, set_setting
 from psycopg.types.json import Jsonb
 from pulse_cases import evaluated, products, run, window
 from test_echo_urls import echo_network
@@ -58,7 +58,8 @@ async def through(tmp_path, answer, target, echo, *, url=None, targets=None):
     async with server(gateway) as port:
         proxy = echo_network(ProxyConfig("http", "127.0.0.1", port), echo)
         config = RunConfig(target, proxy, requests=3, concurrency=1, processes=1, target_url=url)
-        result = await measure(config, JsonSink(tmp_path), RunOptions(targets=targets))
+        options = RunOptions(targets=targets) if targets else RunOptions()
+        result = await measure(config, JsonSink(tmp_path), options)
     return result, gateway.requests
 
 
@@ -233,6 +234,7 @@ async def test_a_window_refused_for_the_ip_check_host_names_it(
     monkeypatch.setattr(netpause, "login_test", lambda *_: PASSED)  # the ask's, information only
     prepare(database, REGIONS)
     places = manager(tmp_path)
+    await set_setting(db, "browser.settings_file", str(places.browser))
     (alpha,) = products(database, "alpha")
     if imported:
         await forbidden_buckets(tmp_path, database, alpha, ("DE", "GB"))
