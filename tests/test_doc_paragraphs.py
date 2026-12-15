@@ -34,6 +34,7 @@ finally:
 # STANDING-FREEZE-1 paragraph. INGEST-OVERLAP-OFF-1 marked the provider_overlap row frozen.
 # IP-RETENTION-2 rewrote the ip_addresses, product_ips, pool_ips and scope_stats rows (schema v25)
 # and said in the CALC-INC-2 paragraph that a new IP is one not seen in the previous 31 days.
+# WEBSHARE-502-AUTH-1 added the gateway_auth error category to the error categories line.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -44,7 +45,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "27b23385e347ca61d1b3b036813008ea7a10731ebfb7117a22809978195dfd5b"
+PAGE_BEFORE = "a4a2b2844b78458b5d612d494c52f3423574d0e30f8b039dda31359643eefa47"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )

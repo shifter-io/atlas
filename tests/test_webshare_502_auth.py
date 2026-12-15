@@ -231,6 +231,8 @@ async def test_the_digest_line_names_the_network_once_an_hour_and_clears(databas
     for k, auth in ((0, 30), (1, 30), (2, 5)):
         for country in REGIONS:
             await pulse_run(tmp_path, database, webshare, country, k, auth=auth)
+    # Each evaluation starts at the newest settled window: one per window, as live.
+    assert (await evaluated(db, 0))["opened"] == 0
     assert (await evaluated(db, 1))["opened"] == 0
     ((severity, occurrences, acknowledged, data, message),) = query(database, ALERTS)
     assert (severity, occurrences, acknowledged) == ("info", 2, False)
