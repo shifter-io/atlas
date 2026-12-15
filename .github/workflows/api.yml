@@ -56,8 +56,8 @@ permissions:
   actions: read
 
 env:
-  GO_VERSION: 1.27.4
-  GO_SHA256: 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+  GO_VERSION: 1.27.5
+  GO_SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
   # The framework CI's PostgreSQL (theseus-rs/postgresql-binaries).
   PG_VERSION: 17.11.1
   PG_SHA256: aa8e2e97574bd789119ac01f1dddcd7a038c84e5c308d7b753018618258f0fbd
