@@ -283,10 +283,23 @@ def test_webshare_keeps_its_marker_and_moves_to_its_new_host():
     assert own.assess(200, b"2001:db8::8\n").ip == "2001:db8::8"
 
 
-# An open ask's triggers as stored before ECHO-REFUSED-1: no forbidden or logins counts.
+# An open ask holding a trigger stored before ECHO-REFUSED-1 (no forbidden or logins counts) that
+# no longer comes back from the database (a browser run older than the browser window), so the
+# ask's counts read its stored copy.
+STORED = {
+    "kind": "browser",
+    "run": "stored-before",
+    "batch": 1,
+    "target": "x_web",
+    "country": "US",
+    "refused": 10,
+    "requests": 10,
+    "payment": 0,
+    "since": "2026-10-05T11:00:00+00:00",
+}
 OLD_TRIGGERS = (
-    "UPDATE alerts SET data=jsonb_set(data,'{triggers}',(SELECT jsonb_agg(t-'forbidden'-'logins') "
-    "FROM jsonb_array_elements(data->'triggers') t)) WHERE kind='network_pause_ask'"
+    "UPDATE alerts SET data=jsonb_set(data,'{triggers}',data->'triggers'||%s) "
+    "WHERE kind='network_pause_ask'"
 )
 
 
@@ -299,11 +312,11 @@ async def test_an_ask_open_before_the_deploy_is_updated(database, db, tmp_path, 
     forbidden_hour(database, alpha, ("DE", "GB"))
     await evaluated(db, 0)
     assert (await login_pause.login_pause(db, places.root, NOW))["asked"] == ["alpha"]
-    query(database, OLD_TRIGGERS + " RETURNING alert_id")
+    query(database, OLD_TRIGGERS + " RETURNING alert_id", (Jsonb([STORED]),))
     forbidden_hour(database, alpha, ("DE", "GB"), k=12)
     await evaluated(db, 12)
     later = await login_pause.login_pause(db, places.root, NOW + timedelta(hours=1))
     assert later["updated"] == ["alpha"]
     ((_, data, _, _, _),) = query(database, ASKS)
-    assert (data["forbidden"], data["refused"]) == (200, 400)
+    assert (data["forbidden"], data["refused"], data["requests"]) == (400, 410, 410)
     assert data["reason"] == proxy_login.FORBIDDEN_TAG
