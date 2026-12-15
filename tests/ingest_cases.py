@@ -45,6 +45,7 @@ NETWORKS = [
     for n in range(7)
 ]
 SCOPE = {"concurrency": 25, "timeout_seconds": 15, "requests_per_second": None}
+WAITS = "SQHc"  # the client messages that wait for the server: Sync, Query, Flush, CopyDone
 
 
 def iso(moment: datetime) -> str:
@@ -287,7 +288,7 @@ class Frontend:
     message (untyped, like an SSL request before it)."""
 
     def __init__(self):
-        self.buffer, self.started, self.counts = bytearray(), False, Counter()
+        self.buffer, self.started, self.counts, self.order = bytearray(), False, Counter(), ""
 
     def feed(self, data: bytes) -> None:
         self.buffer += data
@@ -300,16 +301,23 @@ class Frontend:
             if len(self.buffer) - at < head + length:
                 break
             if self.started:
-                self.counts[chr(self.buffer[at])] += 1
+                kind = chr(self.buffer[at])
+                self.counts[kind] += 1
+                self.order += kind if kind in WAITS else ""
             elif int.from_bytes(self.buffer[at + 4 : at + 8], "big") not in (80877103, 80877104):
                 self.started = True
             at += head + length
         del self.buffer[:at]
 
+    def waits(self) -> dict[str, int]:
+        """The waits on the server by message type: Sync (S), simple Query (Q), Flush (H) and
+        CopyDone (c). The startup and authentication exchange is not counted (password
+        messages). `order` holds the same messages, one letter each, in the order they were sent."""
+        return {kind: self.counts[kind] for kind in WAITS}
+
     def round_trips(self) -> int:
-        """Each Sync, simple Query, Flush or CopyDone waits for the server once; the startup and
-        authentication exchange is not counted (password messages)."""
-        return sum(self.counts[kind] for kind in "SQHc")
+        """Every wait, whatever its type: the total of waits()."""
+        return sum(self.waits().values())
 
     def statements(self) -> int:
         return self.counts["E"] + self.counts["Q"]
@@ -347,6 +355,12 @@ class Proxy:
 
     def reset(self) -> None:
         self.frontends.clear()
+
+    def waits(self) -> dict[str, int]:
+        return {kind: sum(f.waits()[kind] for f in self.frontends) for kind in WAITS}
+
+    def order(self) -> str:
+        return "".join(f.order for f in self.frontends)
 
     def round_trips(self) -> int:
         return sum(f.round_trips() for f in self.frontends)
