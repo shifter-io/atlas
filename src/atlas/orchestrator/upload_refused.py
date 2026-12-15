@@ -9,7 +9,8 @@ network's (owner, 8 Dec 2026: no network is paused, keep trying), so, as the dai
 
 - not imported (no test_runs row, buckets, geography buckets, enrichment or IP counters), and
   takes no import slot (api._upload); its raw file is still spooled (ARCHIVE-1);
-- its run failed with "account refused: <refused> of <requests> (<reason>)", its counters and
+- its run failed with "account refused: <refused> of <requests> (<reason>)" (the reason
+  proxy_login.FORBIDDEN_TAG when refused for the IP-check host, ECHO-REFUSED-1), its counters and
   refusal counts on batch_runs (refused_count, payment_count), and its start hour recorded as
   not measured (nodework_finish.refuse_run), so the pulse evaluator (pulse.window_stats)
   still sees the refusal and raises proxy_login_refused and the pause ask, and a window held
@@ -69,12 +70,21 @@ def answered(run: dict[str, Any]) -> web.Response | None:
     return None
 
 
+def failure(summary: dict) -> str:
+    """The refused run's error: "account refused: <refused> of <requests> (<reason>)", the
+    reason proxy_login.FORBIDDEN_TAG when refused for the IP-check host (the pulse evaluator
+    names the host by it, pulse.WINDOW_STATS_SQL), else payment required or login refused."""
+    count = int((summary.get("errors") or {}).get(proxy_login.ERROR) or 0)
+    statuses = summary.get("status_codes")
+    reason = PAYMENT_REASON if proxy_login.payment(proxy_login.payments(statuses), count) else None
+    if proxy_login.forbidden(proxy_login.forbiddens(statuses), count, proxy_login.logins(statuses)):
+        reason = proxy_login.FORBIDDEN_TAG
+    return f"{ERROR}: {count} of {summary.get('completed')} ({reason or LOGIN_REASON})"
+
+
 async def finish(db: Database, node: dict, run: dict[str, Any], summary: dict) -> web.Response:
     """Fail the refused upload's run (nodework_finish.refuse_run), log it and answer the node."""
-    count = int((summary.get("errors") or {}).get(proxy_login.ERROR) or 0)
-    payment = proxy_login.payments(summary.get("status_codes"))
-    reason = PAYMENT_REASON if proxy_login.payment(payment, count) else LOGIN_REASON
-    error = f"{ERROR}: {count} of {summary.get('completed')} ({reason})"
+    error = failure(summary)
     log.info(
         "%s upload of batch %s (%s) not imported: %s",
         run["kind"],

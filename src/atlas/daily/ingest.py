@@ -198,7 +198,10 @@ def _convert(country: batches.Country, folder: Path, runs: Path, spool, mmdb, pr
         summary = read_json(country.directory / "summary.json")
         refused = (summary.get("errors") or {}).get(proxy_login.ERROR) or 0
         country.login = (refused, summary.get("completed") or 0)
-        country.payment = proxy_login.payments(summary.get("status_codes"))
+        statuses = summary.get("status_codes")
+        country.payment = proxy_login.payments(statuses)
+        country.forbidden = proxy_login.forbiddens(statuses)
+        country.logins = proxy_login.logins(statuses)
         if proxy_login.summary_refused(summary):
             country.issue = f"{country.code}: not imported (proxy login refused)"
             return
@@ -477,7 +480,8 @@ async def _login_triggers(hour: CampaignHour, cells: list[Cell]) -> None:
         for country in cell.countries:
             counts["refused"] += country.login[0]
             counts["requests"] += country.login[1]
-            counts["payment"] += country.payment
+            for key in ("payment", "forbidden", "logins"):
+                counts[key] += getattr(country, key)
     for counts, manifest in totals.values():
         if proxy_login.refused(counts["refused"], counts["requests"]):
             await daily_refused(hour.db, manifest, counts, hour.fallback)
