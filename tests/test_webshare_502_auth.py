@@ -142,7 +142,11 @@ def test_an_auth_502_is_its_own_failure_and_never_makes_a_country_low_availabili
     plain = DailyTest.of(2, 100, {"502": 100}, {"http_status": 100})
     auth = DailyTest.of(2, 100, {"502": 100}, {"gateway_auth": 100})
     assert (status(plain, codes), status(auth, codes)) == (LOW, FAILING)
-    assert status(DailyTest.of(2, 100, {"502": 100}, errors), codes) == LOW  # 40 of 100: no
+    # Mixed: the plain 502s are still most of the failures (60 of 100), so the country stays
+    # low availability; the auth ones alone (60 of 100 above) never explain it.
+    mixed = {"gateway_auth": 40, "http_status": 60}
+    assert status(DailyTest.of(2, 100, {"502": 100}, mixed), codes) == LOW
+    assert status(DailyTest.of(2, 100, {"502": 100}, errors), codes) == FAILING
 
 
 async def test_a_pulse_of_plain_502s_stays_hidden(database, tmp_path):
