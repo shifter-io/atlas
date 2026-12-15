@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shifter-io/atlas/api/internal/build"
 	"github.com/shifter-io/atlas/api/internal/store"
 	"github.com/shifter-io/atlas/api/internal/testscale"
 )
@@ -56,27 +58,42 @@ func TestEventsInputIsBounded(t *testing.T) {
 	}
 }
 
-// 1,000 unknown kinds answer 400 at once: the list is refused before any
-// value is looked at.
+// 1,000 unknown kinds answer 400 at once: the list is refused by its length
+// before any value is looked at. The property is counted, not timed (a busy
+// runner took 9 ms against a 5 ms bound, with no code change): the answer is
+// too_many_values (an invalid_parameter naming a kind would mean a value was
+// looked at), the source gets no call, and the input check validates no kind.
+// The time is only a loose smoke bound.
 func TestManyUnknownKindsAnswerFast(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, &fakeSource{rev: 1, events: testscale.TapeEvents(3), complete: true})
+	src := &fakeSource{rev: 1, events: testscale.TapeEvents(3), complete: true}
+	s := newTestServer(t, src)
 	kinds := make([]string, 1000)
 	for i := range kinds {
 		kinds[i] = fmt.Sprintf("unknown_kind_%d", i)
 	}
-	path := "/v1/events?kind=" + strings.Join(kinds, ",")
+	list := strings.Join(kinds, ",")
+	calls := src.calls.Load() // the set-up's own load is not the request's
 	best := time.Hour
 	for range 5 { // the best of 5, so a busy runner does not fail it
 		start := time.Now()
-		r := get(s.Handler(), path)
+		r := get(s.Handler(), "/v1/events?kind="+list)
 		best = min(best, time.Since(start))
-		if r.Code != 400 {
-			t.Fatalf("%d %s", r.Code, r.Body.String())
+		if want := `{"code":"too_many_values","params":{"max":32,"name":"kind"}}`; r.Code != 400 || !strings.Contains(r.Body.String(), want) {
+			t.Fatalf("%d %.200s, want 400 with %s", r.Code, r.Body.String(), want)
 		}
 	}
-	if best > 5*time.Millisecond {
-		t.Fatalf("1,000 unknown kinds took %v, want under 5 ms", best)
+	if n := src.calls.Load() - calls; n != 0 {
+		t.Errorf("%d calls to the source for 1,000 unknown kinds, want none", n)
+	}
+	looked := 0
+	_, err := eventCodesOf("kind", list, func(string) bool { looked++; return false }, func() []string { return categories })
+	var apiErr build.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != build.ErrTooManyValues || looked != 0 {
+		t.Errorf("input check: %v after validating %d kinds, want too_many_values after 0", err, looked)
+	}
+	if best > 100*time.Millisecond { // a smoke bound only: the counts above are the proof
+		t.Errorf("1,000 unknown kinds took %v, want under 100 ms", best)
 	}
 }
 
