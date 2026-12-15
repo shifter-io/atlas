@@ -29,6 +29,34 @@
 --      from the corrected rows (calculated/rollups.py);
 --   8. commits only with -v apply=1 and -v expect=<the run count of the dry run> (not 0), and
 --      only when the backups equal what was deleted and no tape count went negative.
+-- -v cause=echo_403 (ECHO-REFUSED-FIX-1, #1578; the default is cause=proxy_auth, as above): runs
+-- the gateway's bare 403 to our IP-check host failed (ECHO-REFUSED-1, from 10-11 Dec 2026). Step 2
+-- is refused-runs-echo-select.sql (the echo-target pulse, census and load runs and the daily runs
+-- whose 403s are MORE than -v min_share, default 0.10, of their requests; the share histogram;
+-- their country_verdicts and the fleet memo rows those fed), step 5 refused-runs-echo-outages.sql
+-- (every outage started in the span, with or without a batch link; those begun before from cut at
+-- from). Never with -v browser=1. The operator's runbook, per network, one at a time:
+--   1. from: fleetproxy and proxyempire 2026-12-11 10:00Z; nodemaven the first hour whose bare
+--      403s are at least 10% of its echo answers (about 2026-12-10 13:00-15:00Z), read with
+--        SELECT date_trunc('hour', br.started_at) AS hour, sum(coalesce((r.summary->
+--         'status_codes'->>'403')::bigint, 0)) * 100 / nullif(sum(br.requests), 0) AS pct_403
+--        FROM batch_runs br JOIN test_batches b USING(batch_id) JOIN test_runs r USING(run_key)
+--        WHERE br.product_id = <product_id> AND b.target_id IN ('generic_http', 'generic_https')
+--         AND br.started_at >= '2026-12-10' GROUP BY 1 ORDER BY 1;
+--      until: the apply's own hour start. Reason: 'the gateway refused the IP-check host <host>
+--      (bare 403)'.
+--   2. The dry run. The architect reviews each network's first: the share histogram (more than a
+--      handful of runs at 10-20%: stop, the architect sets min_share), the per-kind counts,
+--      linked, unlinked and cut outages, events per kind, and verdict_country_days and
+--      memo_buckets_fed beside removed_observed_ips, from which the architect decides ip_refresh
+--      (memo rows fed and about 0 removed IPs: -v ip_refresh=1 on that apply, with its timing).
+--   3. The apply with expect. Then scripts/tape_end_not_measured.py (its dry run, then --apply)
+--      writes the cut outages' not-measured ends; its list is checked against the dry run's cut
+--      list.
+--   4. Until ECHO-REFUSED-1 is deployed, repeat (daily) with from = the previous until; a repeat
+--      is applied after its dry run with expect and only its counts are reported, unless it shows
+--      more than a handful of low_403_left_out or partly refused runs, a cut outage or an open
+--      outage: then the architect judges it.
 -- The fleet IP memos and the IP state only ever add (calculated/fleet_verdicts.py): the IPs the
 -- removed runs observed stay counted there until they leave the 31-day window or a recount.
 -- The script prints how many (removed_observed_ips). -v ip_refresh=1 empties those five tables
@@ -56,7 +84,7 @@
 -- Times without an offset are UTC (the session's time zone is set to UTC).
 --   Dry run (the default): everything is done, printed and rolled back.
 --     psql "<connection>" -X -v product=<product_id> -v from='<UTC time>' -v until='<UTC time>' \
---       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] \
+--       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] [-v cause=echo_403] \
 --       -f scripts/db/refused-runs-correction.sql
 --   Apply: the same with -v apply=1 -v expect=<runs to remove, as the dry run printed>.
 --   Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema).
@@ -99,6 +127,31 @@
 \if :{?backup}
 \else
 \set backup schema
+\endif
+\if :{?cause}
+\else
+\set cause proxy_auth
+\endif
+\if :{?min_share}
+\else
+\set min_share 0.10
+\endif
+SELECT :'cause' = 'echo_403' AS echo, :'cause' IN ('proxy_auth', 'echo_403') AS known_cause,
+ NOT (:'cause' = 'echo_403' AND :'browser' = '1') AS cause_fits,
+ :'min_share' ~ '^0?[.][0-9]*[1-9][0-9]*$' AS share_fits \gset
+\if :known_cause
+\else
+DO $$BEGIN RAISE EXCEPTION 'cause must be proxy_auth or echo_403: nothing was changed'; END$$;
+\endif
+\if :cause_fits
+\else
+DO $$BEGIN RAISE EXCEPTION 'cause=echo_403 never selects browser runs (no -v browser=1): nothing '
+ 'was changed'; END$$;
+\endif
+\if :share_fits
+\else
+DO $$BEGIN RAISE EXCEPTION 'min_share must be a decimal between 0 and 1, like 0.10: nothing was '
+ 'changed'; END$$;
 \endif
 \if :apply
 \if :{?expect}
@@ -164,6 +217,9 @@ SELECT set_config('refused_fix.backup', :'backup_ns', true) IS NULL AS unset \gs
 \else
 CREATE SCHEMA :"backup_ns";
 \endif
+\if :echo
+\ir refused-runs-echo-select.sql
+\else
 CREATE TEMP TABLE fix_runs ON COMMIT DROP AS
 SELECT br.batch_id, br.product_id, br.run_key, b.kind, br.requests, br.successes,
  coalesce((r.summary->'errors'->>'proxy_auth')::bigint, 0) AS refused, r.started_at, r.finished_at
@@ -177,7 +233,8 @@ SELECT kind, count(*) FILTER (WHERE refused > 0 AND refused >= 0.5 * requests) A
  AS partly_successes_removed, count(*) FILTER (WHERE refused = 0) AS clean_left_out
 FROM fix_runs GROUP BY kind ORDER BY kind;
 DELETE FROM fix_runs WHERE refused = 0;
-SELECT count(*) AS runs FROM fix_runs \gset
+\endif
+SELECT count(*) AS runs, count(batch_id) AS batch_runs FROM fix_runs \gset
 \echo runs to remove: :runs
 CREATE TEMP TABLE fix_hours ON COMMIT DROP AS
 SELECT DISTINCT h AS hour FROM fix_runs f, generate_series(date_trunc('hour', f.started_at, 'UTC'),
@@ -222,6 +279,9 @@ SELECT r.* FROM test_runs r WHERE r.run_key IN (SELECT run_key FROM fix_runs);
 DELETE FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs);
 -- 5: the outages those runs opened (each in the span and ended, else refused), and the tape
 -- events (listed first).
+\if :echo
+\ir refused-runs-echo-outages.sql
+\else
 CREATE TABLE :"backup_ns".outages AS
 SELECT o.* FROM outages o JOIN fix_runs f USING(batch_id, product_id);
 SELECT outage_id, country_code, source, batch_id, started_at, ended_at
@@ -249,6 +309,7 @@ SELECT e.* FROM test_events e WHERE e.product_id = :'product'::integer
    AND o.end_reason IS NULL));
 SELECT event_id, at, kind, batch_id, country_code, target_id, severity
 FROM :"backup_ns".test_events ORDER BY at, event_id;
+\endif
 WITH removed AS (
  SELECT date_bin('30 minutes', at, '2000-01-01 00:00+00') AS bucket_start,
   coalesce(product_id, 0) AS product_id, CASE WHEN left(kind, 7) = 'census_'
@@ -349,13 +410,20 @@ SELECT line FROM fix_undo ORDER BY n, line;
 \pset tuples_only off
 \pset format aligned
 -- 8: each table's backup equals what was deleted, and the set is the one the dry run showed.
-SELECT (SELECT count(*) FROM :"backup_ns".batch_runs) = :runs
+SELECT (SELECT count(*) FROM :"backup_ns".batch_runs) = :batch_runs
  AND (SELECT count(*) FROM :"backup_ns".test_runs) = :runs
  AND NOT EXISTS (SELECT FROM test_runs WHERE run_key IN (SELECT run_key FROM fix_runs))
  AND NOT EXISTS (SELECT FROM test_events e JOIN :"backup_ns".test_events k USING(event_id, at))
  AND NOT EXISTS (SELECT FROM outages o JOIN :"backup_ns".outages k USING(outage_id))
  AND NOT EXISTS (SELECT FROM test_event_buckets WHERE product_id = :'product'::integer
   AND (events < 0 OR good < 0 OR bad < 0)) AS exact \gset
+\if :echo
+SELECT :'exact'::boolean AND (SELECT count(*) FROM outages o JOIN :"backup_ns".outages_cut k
+  USING(outage_id) WHERE o.ended_at = :'from'::timestamptz AND o.end_reason = 'not_measured')
+  = (SELECT count(*) FROM :"backup_ns".outages_cut)
+ AND NOT EXISTS (SELECT FROM country_verdicts v JOIN :"backup_ns".country_verdicts k USING(run_key))
+ AS exact \gset
+\endif
 \if :exact
 \else
 \echo 'the backups and the deletions differ: nothing was changed'
