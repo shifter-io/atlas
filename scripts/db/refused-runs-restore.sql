@@ -4,7 +4,8 @@
 --   1. begins as the correction does (refused-runs-begin.sql): the calculation's locks, or a
 --      refusal while a calculation holds one, and search_path = <the tables' schema>, pg_temp;
 --   2. loads the CSV's (table, JSON row) lines into temp tables shaped like the tables
---      (json_populate_record; fix_runs and fix_hours, the correction's own lists, are skipped),
+--      (json_populate_record; fix_runs and fix_hours, the correction's own lists, are skipped;
+--      cause=echo_403's outages_cut and country_verdicts are loaded, empty without such rows),
 --      prints their row counts, and refuses a table it does not know or a CSV with no batch_runs;
 --   3. runs the correction's undo statements (refused-runs-undo.sql) in their order: the rows
 --      back, the rollup marks of the changed hours deleted, and the IP state emptied again when
@@ -42,13 +43,14 @@ DECLARE
  unknown text;
 BEGIN
  FOR t IN SELECT unnest(ARRAY['test_runs', 'batch_runs', 'outages', 'test_events',
-   'not_measured_hours', 'calculated_bucket_ips', 'calculated_ip_last_seen',
+   'not_measured_hours', 'outages_cut', 'country_verdicts', 'calculated_bucket_ips', 'calculated_ip_last_seen',
    'calculated_scope_ip_last_seen', 'calculated_ip_vectors', 'calculated_ip_vector_state'])
   UNION SELECT cl.relname FROM pg_constraint k JOIN pg_class cl ON cl.oid = k.conrelid
   WHERE k.contype = 'f' AND k.confrelid = 'test_runs'::regclass AND k.conparentid = 0
    AND k.conrelid <> 'batch_runs'::regclass ORDER BY 1
  LOOP
-  EXECUTE format('CREATE TEMP TABLE %I (LIKE %I.%I) ON COMMIT DROP', t, schema, t);
+  EXECUTE format('CREATE TEMP TABLE %I (LIKE %I.%I) ON COMMIT DROP', t, schema,
+   CASE t WHEN 'outages_cut' THEN 'outages' ELSE t END);
   EXECUTE format('INSERT INTO pg_temp.%I SELECT r.* FROM fix_csv f, '
    'jsonb_populate_record(NULL::pg_temp.%I, f.data::jsonb) r WHERE f.source_table = %L', t, t, t);
   GET DIAGNOSTICS n = ROW_COUNT;
