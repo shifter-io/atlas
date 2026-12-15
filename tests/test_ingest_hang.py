@@ -25,6 +25,8 @@ pytest_plugins = ["test_storage"]
 
 KEY = 817452990  # an advisory lock no import takes
 PAYLOAD = 64 << 20  # far more than the socket buffers hold: the statement's end stays in libpq's
+ATTEMPTS = 3  # tries of the canary below: one must reproduce psycopg's hang
+STATE = "SELECT state,wait_event FROM pg_stat_activity WHERE pid=%s"
 HERE = "database=(SELECT oid FROM pg_database WHERE datname=current_database())"
 ADVISORY = f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND {HERE}"
 
@@ -43,6 +45,15 @@ def until(check, seconds=30.0):
             return True
         time.sleep(0.05)
     return False
+
+
+def watch(database, pid, states, stop):
+    """Sample the session's (state, wait_event) every 20 ms until stop is set."""
+    with connect(database) as watcher:
+        watcher.autocommit = True  # a transaction would keep one snapshot of pg_stat_activity
+        while not stop.is_set():
+            states.add(watcher.execute(STATE, (pid,)).fetchone())
+            stop.wait(0.02)
 
 
 def pipelined(conn, finish, found):
@@ -65,24 +76,31 @@ def blocked_sync(database, finish, *settings):
     """Run pipelined() in a thread while KEY is held, then free KEY: what the thread found and
     the states its session went through, and the thread (joined for at most 30 s)."""
     found, states = [], set()
+    stop = threading.Event()
     with connect(database) as blocker, connect(database, *settings) as conn:
         blocker.autocommit = True
         blocker.execute("SELECT pg_advisory_lock(%s)", (KEY,))
         pid = conn.info.backend_pid
         worker = threading.Thread(target=pipelined, args=(conn, finish, found), daemon=True)
+        sampler = threading.Thread(target=watch, args=(database, pid, states, stop), daemon=True)
         worker.start()
-        state = "SELECT state,wait_event FROM pg_stat_activity WHERE pid=%s"
-        assert until(lambda: blocker.execute(state, (pid,)).fetchone() == ("active", "advisory"))
-        time.sleep(0.5)  # the client fills the socket's buffers and waits to send the rest
-        blocker.execute("SELECT pg_advisory_unlock(%s)", (KEY,))
-        end = time.monotonic() + 30
-        while worker.is_alive() and time.monotonic() < end:
-            states.add(blocker.execute(state, (pid,)).fetchone())
-            worker.join(0.2)
-        if worker.is_alive():  # hung: end its session so the thread ends
-            blocker.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        sampler.start()
+        try:
+            waiting = ("active", "advisory")
+            assert until(lambda: blocker.execute(STATE, (pid,)).fetchone() == waiting)
+            # The client fills the socket's buffers and waits to send the rest. A fixed settle,
+            # long for a loaded host: the send cannot be awaited (it ends only once the lock is
+            # free), and the canary has its attempts for the rest.
+            time.sleep(2.0)
+            blocker.execute("SELECT pg_advisory_unlock(%s)", (KEY,))
             worker.join(30)
-            return ["hung"], states
+            if worker.is_alive():  # hung: end its session so the thread ends
+                blocker.execute("SELECT pg_terminate_backend(%s)", (pid,))
+                worker.join(30)
+                return ["hung"], states
+        finally:
+            stop.set()
+            sampler.join(10)
     return found, states
 
 
@@ -95,10 +113,15 @@ def test_a_large_statement_is_sent_whole_before_the_sync_waits(database):
 def test_psycopg_s_own_sync_hangs_there_and_the_transaction_timeout_ends_it(database):
     """The cause, as in production: the server waits in ClientRead mid-statement, the client to
     read. A worker session's transaction_timeout (storage_parallel.SESSION) ends it. When this
-    fails because the sync no longer hangs, psycopg is fixed and storage_batch.sync can go."""
-    found, states = blocked_sync(database, lambda conn, p: p.sync(), "transaction_timeout=5s")
-    assert ("active", "ClientRead") in states
-    assert len(found) == 1 and isinstance(found[0], psycopg.Error), found
+    fails because the sync no longer hangs, psycopg is fixed and storage_batch.sync can go.
+    The hang needs the client's thread and the server to meet in a narrow window, so one of up
+    to ATTEMPTS tries must show it: only when none does is psycopg fixed."""
+    for _ in range(ATTEMPTS):
+        found, states = blocked_sync(database, lambda conn, p: p.sync(), "transaction_timeout=5s")
+        if ("active", "ClientRead") in states:
+            assert len(found) == 1 and isinstance(found[0], psycopg.Error), found
+            return
+    pytest.fail("psycopg's sync no longer hangs: check whether storage_batch.sync can go")
 
 
 def test_a_worker_session_bounds_its_transactions_on_the_server(database):
