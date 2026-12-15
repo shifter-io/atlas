@@ -41,7 +41,9 @@ after which its ticks end none.
 
 PAUSE-402-1: when most of a network's refused requests were refused for payment (HTTP 402: our
 account's balance or plan, proxy_login.payment), the ask says "payment required" (PAYMENT_ASK),
-with the reason PAYMENT_REASON, so the page says what to fix.
+with the reason PAYMENT_REASON, so the page says what to fix. ECHO-REFUSED-1: when most were the
+gateway refusing the IP-check host (HTTP 403, proxy_login.forbidden), the ask names that host
+(FORBIDDEN_ASK, reason proxy_login.FORBIDDEN_TAG): the network needs its own IP-check URL.
 """
 
 from __future__ import annotations
@@ -79,6 +81,12 @@ PAYMENT_ASK = (
     "{payment} of {requests} requests since {since}). Trigger: {named}.{tested} "
     "{state}. {commands}"
 )
+FORBIDDEN_ASK = (
+    "{network}: the gateway refuses the IP-check host {host} (HTTP 403 on {forbidden} of "
+    "{requests} requests since {since}): our measuring host, not its login. Give the network its "
+    "own IP-check URL ([testing] echo_http and echo_https). Trigger: {named}.{tested} {state}. "
+    "{commands}"
+)
 STILL = "NOT paused, still awaiting a decision"  # an ask acknowledged by hand, reopened
 SEEN_FOR = timedelta(hours=1)  # a hand acknowledgment holds an ask this long
 COMMANDS = (
@@ -103,14 +111,16 @@ DECIDED = (
 TRIGGERS_SQL = (
     "SELECT (a.data->>'product_id')::int AS product_id,(a.data->>'refused')::bigint AS refused,"
     "(a.data->>'requests')::bigint AS requests,(a.data->>'since')::timestamptz AS since,"
-    "coalesce((a.data->>'payment')::bigint,0) AS payment,jsonb_build_object('kind',"
+    "coalesce((a.data->>'payment')::bigint,0) AS payment,"
+    "coalesce((a.data->>'forbidden')::bigint,0) AS forbidden,"
+    "coalesce((a.data->>'logins')::bigint,0) AS logins,jsonb_build_object('kind',"
     "coalesce(a.data->>'source','pulse'),'alert',a.alert_id,'regions',a.data->'regions',"
     "'hour',coalesce(a.data->>'window_start',a.data->>'since')) AS detail "
     f"FROM alerts a WHERE a.kind='{TRIGGER}' AND a.acknowledged_at IS NULL "
     "AND coalesce(a.data->>'window_start',a.data->>'since')::timestamptz>"
     + DECIDED.format("a.data->>'product_id'")
     + f" UNION ALL SELECT br.product_id,{proxy_login.REFUSED_SQL},br.requests,br.started_at,"
-    f"{proxy_login.PAYMENT_SQL},jsonb_build_object('kind','browser','batch',br.batch_id,"
+    f"{proxy_login.PAYMENT_SQL},0,0,jsonb_build_object('kind','browser','batch',br.batch_id,"
     "'run',br.run_key,'node',br.node_id,'target',b.target_id,'country',b.country_code,"
     "'region',b.region_id) "
     "FROM batch_runs br JOIN test_batches b USING(batch_id) JOIN test_runs r USING(run_key) "
@@ -125,7 +135,7 @@ SEEN_SQL = (
     + DECIDED.format("a.data->>'product_id'")
     + " ORDER BY a.data->>'product_id',a.first_at DESC"
 )
-COUNTS = ("refused", "requests", "payment")
+COUNTS = ("refused", "requests", "payment", "forbidden", "logins")
 NETWORK_SQL = "SELECT provider,name FROM products WHERE product_id=%s"
 CLEAR_SQL = (
     "UPDATE alerts SET acknowledged_at=now() WHERE kind=ANY(%s) AND acknowledged_at IS NULL "
@@ -256,14 +266,16 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     if prior["mode"] == "update" and triggers == old:
         return None
     network = (await (await conn.execute(NETWORK_SQL, (product,))).fetchone())["provider"]
-    counts = {key: sum(trigger[key] for trigger in triggers) for key in COUNTS}
+    # .get: an ask's triggers stored before ECHO-REFUSED-1 hold no forbidden or logins counts.
+    counts = {key: sum(trigger.get(key, 0) for trigger in triggers) for key in COUNTS}
     since = min((t["since"] for t in triggers if t["since"]), default=now.isoformat())
-    paid = proxy_login.payment(counts["payment"], counts["refused"])
+    reason, text = _reason(counts)
     data = {"product_id": product, "network": network, "login": prior["data"].get("login")}
-    data |= {"reason": PAYMENT_REASON if paid else REASON, "since": since, "triggers": triggers}
+    data |= {"reason": reason, "since": since, "triggers": triggers}
     data |= counts
-    message = (PAYMENT_ASK if paid else ASK_MESSAGE).format(
+    message = text.format(
         **data | {"since": ask_login.moment(since, now)},
+        host=proxy_login.echo_hosts(network),
         named=_named(triggers),
         tested=ask_login.words(data["login"], now, prior["mode"] != "update"),
         state=STILL if prior["mode"] == "reopen" else "NOT paused",
@@ -276,6 +288,16 @@ async def _ask(conn, product: int, found: list[dict], prior: dict, now: datetime
     key = f"{ASK}:{product}:{datetime.fromisoformat(since):%Y%m%dT%H%M%S}"
     await raise_alert(conn, ASK, message, severity="major", dedupe_key=key, data=data)
     return "asked"
+
+
+def _reason(counts: dict) -> tuple[str, str]:
+    """The ask's reason and message for its counts: the IP-check host refused (ECHO-REFUSED-1),
+    payment required (PAUSE-402-1) or the refused login."""
+    if proxy_login.forbidden(counts.get("forbidden"), counts["refused"], counts.get("logins")):
+        return proxy_login.FORBIDDEN_TAG, FORBIDDEN_ASK
+    if proxy_login.payment(counts["payment"], counts["refused"]):
+        return PAYMENT_REASON, PAYMENT_ASK
+    return REASON, ASK_MESSAGE
 
 
 def _key(trigger: dict) -> tuple:
@@ -317,14 +339,16 @@ async def daily_refused(db: Database, network: dict, counts: dict, since) -> Non
         if row is None:
             return
         product = row["product_id"]
-        paid = proxy_login.payment(counts["payment"], counts["refused"])
-        how = "for payment (HTTP 402)" if paid else "at login or for the IP-check host"
+        how = {
+            proxy_login.FORBIDDEN_TAG: "for the IP-check host (HTTP 403)",
+            PAYMENT_REASON: "for payment (HTTP 402)",
+        }.get(_reason(counts)[0], "at login or for the IP-check host")
         message = (
             f"{network['provider']}: {counts['refused']} of {counts['requests']} daily test "
             f"requests of the hour {since:%Y-%m-%d %H}:00 UTC were refused {how}."
         )
         data = {"product_id": product, "network": network["provider"], "source": "daily"}
-        data |= {key: counts[key] for key in COUNTS} | {"since": since.isoformat()}
+        data |= {key: counts.get(key, 0) for key in COUNTS} | {"since": since.isoformat()}
         key = f"{TRIGGER}:{product}:daily:{since:%Y%m%dT%H}"
         await raise_alert(conn, TRIGGER, message, severity="minor", dedupe_key=key, data=data)
 

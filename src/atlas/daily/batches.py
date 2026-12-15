@@ -41,6 +41,8 @@ class Country:
     stopped: str | None = None  # a stop's stop_reason (budget, cell_stop): stored as measured
     login: tuple[int, int] = (0, 0)  # its requests refused (HTTP 401/402/407) and completed
     payment: int = 0  # its answers refused for payment (HTTP 402, PAUSE-402-1)
+    forbidden: int = 0  # its answers refused the IP-check host (HTTP 403, ECHO-REFUSED-1)
+    logins: int = 0  # its login and payment answers (HTTP 401, 402, 407: proxy_login.logins)
 
     def fail(self, exc: Exception) -> None:
         self.issue = f"{self.code}: not imported ({type(exc).__name__})"

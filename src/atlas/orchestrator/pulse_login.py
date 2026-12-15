@@ -8,7 +8,10 @@ which the server alerts post to Slack (scripts/server-alerts.sh check_alerts), w
 refused share, its refused regions and the incident's first window (`since`, kept while one of
 the network's alerts stays open). The network's first measured window that is not refused
 acknowledges its open ones. A window refused mostly for payment (HTTP 402, proxy_login.payment,
-PAUSE-402-1) says "payment required" (PAYMENT_MESSAGE) and keeps the count in `payment`.
+PAUSE-402-1) says "payment required" (PAYMENT_MESSAGE) and keeps the count in `payment`. A window
+refused mostly for the IP-check host (HTTP 403, proxy_login.forbidden, ECHO-REFUSED-1) names that
+host (FORBIDDEN_MESSAGE: the gateway's bare 403, or a grammar's marked one) and keeps the count in
+`forbidden`: the operator gives the network its own IP-check URL.
 """
 
 from __future__ import annotations
@@ -24,7 +27,8 @@ from .events import raise_alert
 KIND = "proxy_login_refused"
 # The network's name, the refused regions' names and the first window of its open alerts.
 FACTS_SQL = (
-    "SELECT p.provider||'/'||p.name AS network,(SELECT coalesce(array_agg(r.slug ORDER BY r.slug),"
+    "SELECT p.provider||'/'||p.name AS network,p.provider,"
+    "(SELECT coalesce(array_agg(r.slug ORDER BY r.slug),"
     "'{}') FROM runner_regions r WHERE r.region_id=ANY(%(regions)s)) AS regions,"
     "(SELECT min(a.data->>'since') FROM alerts a WHERE a.kind=%(kind)s "
     "AND a.acknowledged_at IS NULL AND a.data->>'product_id'=%(key)s) AS since "
@@ -40,12 +44,26 @@ MESSAGE = (
     "{since:%Y-%m-%d %H:%M} UTC. Our login or account, not the network's downtime: no outage is "
     "published while it lasts. Check its credentials, account and IP-check host."
 )
+FORBIDDEN_MESSAGE = (
+    "{network}: the gateway refuses the IP-check host {host} with a 403 on {share:.0%} of its "
+    "pulse requests in {count} regions ({regions}) since {since:%Y-%m-%d %H:%M} UTC. Our "
+    "measuring host, not the network's downtime: no outage is published while it lasts. Give the "
+    "network its own IP-check URL ([testing] echo_http and echo_https in its grammar)."
+)
 PAYMENT_MESSAGE = (
     "{network}: payment required. {share:.0%} of its pulse requests in {count} regions "
     "({regions}) were refused for payment (HTTP 402) since {since:%Y-%m-%d %H:%M} UTC. Our "
     "account's balance or plan, not the network's downtime: no outage is published while it "
     "lasts. Top up or renew the account."
 )
+
+
+def _text(stats: dict[str, Any]) -> str:
+    """The alert's message for a refused window: the IP-check host refused (ECHO-REFUSED-1),
+    payment required (PAUSE-402-1) or the refused login."""
+    if proxy_login.forbidden(stats.get("forbidden"), stats["refused"], stats.get("logins")):
+        return FORBIDDEN_MESSAGE
+    return PAYMENT_MESSAGE if proxy_login.payment(stats["payment"], stats["refused"]) else MESSAGE
 
 
 def refused(stats: dict[str, Any]) -> bool:
@@ -71,9 +89,9 @@ async def judge(
     since = min(datetime.fromisoformat(earlier), start) if earlier else start
     share = stats["refused"] / stats["requests"]
     regions = list(facts["regions"])
-    text = PAYMENT_MESSAGE if proxy_login.payment(stats["payment"], stats["refused"]) else MESSAGE
-    message = text.format(
+    message = _text(stats).format(
         network=facts["network"],
+        host=proxy_login.echo_hosts(facts["provider"]),
         share=share,
         count=len(regions),
         regions=", ".join(regions),
@@ -91,6 +109,8 @@ async def judge(
             "share": round(share, 4),
             "refused": stats["refused"],
             "payment": stats["payment"],
+            "forbidden": stats.get("forbidden", 0),
+            "logins": stats.get("logins", 0),
             "requests": stats["requests"],
             "regions": regions,
             "since": since.isoformat(),
