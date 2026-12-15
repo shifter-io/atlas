@@ -53,6 +53,16 @@
 --   3. The apply with expect. Then scripts/tape_end_not_measured.py (its dry run, then --apply)
 --      writes the cut outages' not-measured ends; its list is checked against the dry run's cut
 --      list.
+--      To undo an apply after that (ECHO-REFUSED-FIX-2, #1581), the ORDER matters: the apply cut
+--      those outages at from (end_reason not_measured) and the tape tool then wrote their end
+--      events at from. If the correction's undo ran first, it would put the outages' old ends
+--      back and the tape would keep the end events written at from. So: first
+--        python scripts/tape_end_not_measured.py --database-file <database.toml> --undo <its CSV>
+--      (the CSV of its --apply), and check that it removed the events it wrote (its printed
+--      count equals the CSV's lines; a second undo removes none); only then the correction's
+--      printed undo, or refused-runs-restore.sql from the CSV. The dry run's cut-outage list is
+--      the reference for both steps. Nothing refuses a wrong order: the undo statements do not
+--      look for those end events.
 --   4. Until ECHO-REFUSED-1 is deployed, repeat (daily) with from = the previous until; a repeat
 --      is applied after its dry run with expect and only its counts are reported, unless it shows
 --      more than a handful of low_403_left_out or partly refused runs, a cut outage or an open
@@ -87,7 +97,9 @@
 --       -v reason='<why>' [-v csv=<file>] [-v ip_refresh=1] [-v cause=echo_403] \
 --       -f scripts/db/refused-runs-correction.sql
 --   Apply: the same with -v apply=1 -v expect=<runs to remove, as the dry run printed>.
---   Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema).
+--   Undo: the statements it prints from BEGIN; to COMMIT; (they read the backup schema). With
+--     -v cause=echo_403, if tape_end_not_measured.py ran after the apply, its --undo runs FIRST
+--     (runbook step 3).
 --   Temp mode, from the repository folder (the dry run, then the apply, in one session):
 --     psql "<connection>" -X
 --     \set product <product_id>
@@ -109,7 +121,8 @@
 --     SELECT count(*) FROM <schema>.batch_runs br
 --      JOIN pg_temp.batch_runs k USING(batch_id, product_id)
 --      WHERE br.status = 'failed' AND br.run_key IS NULL;
---   Undo in that session: the printed statements. Undo once it has ended, from the CSV:
+--   Undo in that session: the printed statements (for echo_403 after tape_end_not_measured.py
+--   ran: its --undo first, runbook step 3). Undo once it has ended, from the CSV:
 --     psql "<connection>" -X -v csv=<file> [-v apply=1] -f scripts/db/refused-runs-restore.sql
 \set ON_ERROR_STOP on
 \if :{?apply}
