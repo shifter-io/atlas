@@ -46,9 +46,11 @@ no_inventory_statuses = [422, 502]
 # From 2026-11-19 14:00 UTC the gateway refuses connections from the test account to the default
 # IP-check host (client_connect_forbidden_host), and from 2026-11-24 15:00 UTC to
 # checkip.amazonaws.com (client_connect_forbidden_host_account); other destinations work.
-# api.ipify.org answers one bare IPv4 address (no newline) over HTTP and HTTPS, without a redirect.
-echo_http = "http://api.ipify.org/"
-echo_https = "https://api.ipify.org/"
+# ECHO-REFUSED-1: from 2026-12-11 between 11:00 and 12:00 UTC it refuses api.ipify.org too
+# (client_connect_forbidden_host_account). Hand probe 2026-12-15: icanhazip.com answered 200 with
+# the exit IP, 5 of 5 per scheme. It answers the address and a newline over HTTP and HTTPS.
+echo_http = "http://icanhazip.com/"
+echo_https = "https://icanhazip.com/"
 # How the gateway refuses our account a destination: HTTP 403 with this reason. Such an answer is
 # ours to fix, not the network's failure (proxy_login.forbidden_host).
 forbidden_host = { header = "X-Webshare-Reason", contains = "forbidden_host" }
