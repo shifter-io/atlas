@@ -84,9 +84,15 @@ COUNTED = (
 # so (no_exit_answers.strip()).
 _GONE = no_exit_answers.sql("rb", "b.target_id")
 _PROXY = no_exit_answers.sql("rb", "b.target_id", proxy=True)
+_STATUSES = "sum(coalesce((rb.status_codes->>'{}')::bigint,0))::bigint"
+# A not-imported run refused for the IP-check host: its error ends with the reason
+# proxy_login.FORBIDDEN_TAG (upload_refused.finish), given as %(forbidden_tag)s (_range).
+_TAGGED = "CASE WHEN br.error LIKE '%%(' || %(forbidden_tag)s || ')' THEN "
 # Per network, region and whether the runs answered mostly "no exit": their countries, requests,
-# connection errors, requests refused at login and answers refused for payment (HTTP 402,
-# PAUSE-402-1) of the pulse runs in the window.
+# connection errors, requests refused at login, answers refused for payment (HTTP 402,
+# PAUSE-402-1), answers refused the IP-check host (HTTP 403, ECHO-REFUSED-1) and login answers
+# (HTTP 401, 402, 407; a not-imported run counts whole as either of the last two) of the pulse
+# runs in the window.
 WINDOW_STATS_SQL = (
     f"SELECT br.product_id,b.region_id,{pulse_no_exit.EMPTY_SQL} AS empty,"
     f"count(DISTINCT b.country_code)::int AS countries,sum(rb.completed-{_GONE})::bigint AS "
@@ -94,13 +100,17 @@ WINDOW_STATS_SQL = (
     "AS errors,"
     f"sum(coalesce((rb.errors->>'{proxy_login.ERROR}')::bigint,0))::bigint AS refused,"
     f"sum(coalesce((rb.status_codes->>'{proxy_login.PAYMENT_STATUS}')::bigint,0))::bigint AS "
-    "payment FROM " + PULSES + RUNS + COUNTED + "JOIN run_buckets rb ON rb.run_key=br.run_key "
+    f"payment,{_STATUSES.format(proxy_login.FORBIDDEN_STATUS)} AS forbidden,"
+    f"{'+'.join(_STATUSES.format(s) for s in proxy_login.LOGIN_STATUSES)} AS logins "
+    "FROM " + PULSES + RUNS + COUNTED + "JOIN run_buckets rb ON rb.run_key=br.run_key "
     "AND rb.bucket_start=%(start)s GROUP BY 1,2,3"
     # PULSE-REFUSED-SKIP-1: the runs mostly refused for our account were not imported (no
     # buckets): each counts whole, from its batch_runs counters, in the window it started in.
     " UNION ALL SELECT br.product_id,b.region_id,false,count(DISTINCT b.country_code)::int,"
     "sum(br.requests)::bigint,sum(br.timeouts+br.proxy_errors)::bigint,"
-    "sum(br.refused_count)::bigint,sum(coalesce(br.payment_count,0))::bigint FROM "
+    "sum(br.refused_count)::bigint,sum(coalesce(br.payment_count,0))::bigint,"
+    f"sum({_TAGGED}br.refused_count ELSE 0 END)::bigint,"
+    f"sum({_TAGGED}0 ELSE br.refused_count END)::bigint FROM "
     + PULSES
     + RUNS
     + COUNTED
@@ -123,7 +133,7 @@ P50_SINCE_SQL = RUN_P50_SQL.replace(
     "b.run_key=ANY(%s)", "b.run_key=ANY(%s) AND b.bucket_start>=%s AND b.bucket_start<%s"
 )
 # window_stats' counts per network (and `login`, its regions mostly refused at login).
-STATS = ("requests", "errors", "regions", "over", "refused", "payment")
+STATS = ("requests", "errors", "regions", "over", "refused", "payment", "forbidden", "logins")
 NEVER = datetime(9999, 1, 1, tzinfo=UTC)
 # A network's latest daily-test run in a country that finished after %s: test_runs_scope
 # serves each scope's (scope_id, finished_at) range, so only DAILY_RECENT of runs are read.
@@ -168,6 +178,7 @@ async def _settings(conn: psycopg.AsyncConnection) -> dict[str, Any]:
 
 def _range(start: datetime, cfg: dict[str, Any]) -> dict[str, Any]:
     window = {"start": start, "lo": start - cfg["lookback"], "hi": start + WINDOW}
+    window["forbidden_tag"] = proxy_login.FORBIDDEN_TAG
     return window | verdicts.params(cfg.get("verdicts"))
 
 
@@ -189,7 +200,8 @@ async def window_stats(
         stats["requests"] += requests
         stats["errors"] += errors
         stats["refused"] += refused
-        stats["payment"] += int(row["payment"] or 0)
+        for key in ("payment", "forbidden", "logins"):
+            stats[key] += int(row[key] or 0)
         if requests:
             stats["regions"] += 1
             stats["over"] += int(errors >= share * requests)

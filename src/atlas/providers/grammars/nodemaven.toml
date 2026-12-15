@@ -83,3 +83,9 @@ max_concurrency = 2000 # CONC-1 probe 2026-10-24: highest step that passed, one 
 # LOWAVAIL-1 (2026-11-15 daily tests, docs/reports/lowavail-answers.md): no exits in the country;
 # 406 29.6% and 503 27.4% of requests in countries under 10 IPs, 0.05% and 0.15% in big ones
 no_inventory_statuses = [406, 503]
+# ECHO-REFUSED-1: from 2026-12-11 ~09:11 UTC the gateway answers every
+# request to the default IP-check host (ip-info.com) with a bare 403, on both schemes; its exits
+# work. Hand probe 2026-12-15: api.ipify.org answered 200 with the exit IP, 5 of 5 per scheme.
+# api.ipify.org answers one bare IPv4 address over HTTP and HTTPS.
+echo_http = "http://api.ipify.org/"
+echo_https = "https://api.ipify.org/"

@@ -169,6 +169,18 @@ def network_echo(target: Target, proxy: object) -> Target:
     return replace(target, url=echo)
 
 
+def echo_host(target: Target, url: str, proxy: object) -> bool:
+    """ECHO-REFUSED-1: whether a request to `url` is for our IP-check host: a built-in echo
+    target (ECHO_TARGETS) asking the host of its built-in URL or of the network's own IP-check
+    URL (network_echo), on either scheme (https_only). A URL given with the run on another
+    host, and every other target, is not."""
+    if not isinstance(target, EchoIpTarget) or target.id not in ECHO_TARGETS:
+        return False
+    own = getattr(proxy, "echo_urls", None) or {}
+    urls = (registry.get(target.id).url, *own.values())
+    return urlsplit(url).hostname in {urlsplit(known).hostname for known in urls}
+
+
 class TargetRegistry:
     def __init__(self) -> None:
         self._targets: dict[str, Target] = {}
@@ -189,8 +201,9 @@ class TargetRegistry:
 
 
 registry = TargetRegistry()
-registry.register(EchoIpTarget("generic_http", "http://ip-info.com/myip"))
-registry.register(EchoIpTarget("generic_https", "https://ip-info.com/myip"))
+ECHO_TARGETS = ("generic_http", "generic_https")  # the built-in echo targets, our IP-check host
+registry.register(EchoIpTarget(ECHO_TARGETS[0], "http://ip-info.com/myip"))
+registry.register(EchoIpTarget(ECHO_TARGETS[1], "https://ip-info.com/myip"))
 
 # The browser page targets (K-BP1, browser.targets.pages), imported after the protocol above.
 # They import this module back: that works because everything they use is defined above and

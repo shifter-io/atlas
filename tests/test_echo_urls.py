@@ -34,14 +34,26 @@ def grammar_data(**testing):
     return data | ({"testing": testing} if testing else {})
 
 
-def test_webshare_sets_its_echo_urls_and_every_other_network_sets_none():
-    assert dict(load_grammar("webshare").echo_urls) == ECHO
+# The networks with their own IP-check URLs: webshare (ECHO-HOST-1, moved again by
+# ECHO-REFUSED-1) and the three whose gateways refuse ip-info.com (ECHO-REFUSED-1).
+OWN_HOSTS = {
+    "webshare": "icanhazip.com",
+    "fleetproxy": "api.ipify.org",
+    "proxyempire": "api.ipify.org",
+    "nodemaven": "api.ipify.org",
+}
+
+
+def test_the_networks_with_their_own_echo_urls_and_every_other_network_sets_none():
+    for name, host in OWN_HOSTS.items():
+        own = {target: f"{url.split(':')[0]}://{host}/" for target, url in ECHO.items()}
+        assert dict(load_grammar(name).echo_urls) == own
     proxy = GrammarProxy("webshare", "fixture1", "secret", parameters={"country": "us"})
-    assert dict(proxy.echo_urls) == ECHO
+    assert dict(proxy.echo_urls) == dict(load_grammar("webshare").echo_urls)
     # The run config the network publishes is unchanged: the URL shows in target.url only.
     assert "echo_urls" not in proxy.public()
     assert "echo_urls" not in RunConfig("generic_http", proxy).public()
-    others = [p for p in grammar_ids() if p != "webshare"]
+    others = [p for p in grammar_ids() if p not in OWN_HOSTS]
     assert others and all(dict(load_grammar(p).echo_urls) == {} for p in others)
 
 
