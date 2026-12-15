@@ -35,6 +35,8 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
+from .outcome import GATEWAY_LEGS, header_text, marked
+
 ERROR = "proxy_auth"
 # WEBSHARE-ECHO-2: a gateway answers this status, with the reason its grammar declares ([testing]
 # forbidden_host), when it refuses our account the destination: the IP-check host we measure
@@ -90,11 +92,7 @@ def forbidden_host(marker: tuple[str, str] | None, leg: str, status: int | None,
     never one from inside a tunnel, the target's) with the network's `marker` (header name, text
     in its value; both lower case). `headers` are (name, value) pairs, bytes or text, or a
     mapping."""
-    if marker is None or status != FORBIDDEN_STATUS or leg not in ("connect", "plain"):
-        return False
-    name, text = marker
-    pairs: Any = headers.items() if hasattr(headers, "items") else headers or ()
-    return any(_text(key).lower() == name and text in _text(value).lower() for key, value in pairs)
+    return status == FORBIDDEN_STATUS and leg in GATEWAY_LEGS and marked(marker, headers)
 
 
 def bare(leg: str, status: int | None, headers, body: bytes | bytearray = b"") -> bool:
@@ -105,11 +103,12 @@ def bare(leg: str, status: int | None, headers, body: bytes | bytearray = b"") -
     refusing our account the destination for every network, with or without a grammar marker,
     as the gateways of three networks did from 11 Dec 2026. An origin server's 403 carries
     headers, so it is never bare. On the connect leg the body is never read: its headers say."""
-    if status != FORBIDDEN_STATUS or leg not in ("connect", "plain") or body:
+    if status != FORBIDDEN_STATUS or leg not in GATEWAY_LEGS or body:
         return False
     pairs: Any = headers.items() if hasattr(headers, "items") else headers or ()
     return all(
-        BARE_HEADERS.get(_text(key).lower()) == _text(value).strip().lower() for key, value in pairs
+        BARE_HEADERS.get(header_text(key).lower()) == header_text(value).strip().lower()
+        for key, value in pairs
     )
 
 
@@ -144,7 +143,3 @@ def echo_hosts(provider: str | None) -> str:
         own = {}
     urls = [own.get(target) or registry.get(target).url for target in ECHO_TARGETS]
     return ", ".join(dict.fromkeys(urlsplit(url).hostname or url for url in urls))
-
-
-def _text(value: Any) -> str:
-    return value.decode("latin-1") if isinstance(value, (bytes, bytearray)) else str(value)

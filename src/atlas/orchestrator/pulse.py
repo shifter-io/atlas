@@ -19,7 +19,9 @@ per-country pulse outages (detect.py) the data says are over (pulse_stale.py,
 PULSE-OUTAGE-CLOSE-1). A window whose requests were mostly
 refused at login (proxy_login.py) is not judged for the network, neither down nor healthy (an
 open outage stays as it is), and raises proxy_login_refused instead (pulse_login.py,
-PROXY-AUTH-ALERT-1). The runs that got only the network's own "no exit" answers
+PROXY-AUTH-ALERT-1). A window whose answers were the gateway's own failing authentication
+service is judged as usual and raises the digest line gateway_auth_failures (pulse_gateway_auth.py,
+WEBSHARE-502-AUTH-1). The runs that got only the network's own "no exit" answers
 are left out of a window (pulse_no_exit.strip, PULSE-NOEXIT-OUTAGE-1) unless the network guard
 holds. Latency:
 latency_rise fires when a network's last pulse.latency_windows done pulse runs in a country
@@ -45,7 +47,8 @@ from .. import no_exit_answers, proxy_login, pulse_no_exit, verdicts
 from ..daily import DAILY, MARKER
 from ..detect import LOCK as DETECT_LOCK
 from ..detect import RUN_P50_SQL, country_rule
-from . import pulse_login, pulse_stale, pulse_unmeasured
+from ..outcome import GATEWAY_AUTH
+from . import pulse_gateway_auth, pulse_login, pulse_stale, pulse_unmeasured
 from .db import Database, put_setting, setting
 from .events import (
     LatencyRise,
@@ -91,8 +94,9 @@ _TAGGED = "CASE WHEN br.error LIKE '%%(' || %(forbidden_tag)s || ')' THEN "
 # Per network, region and whether the runs answered mostly "no exit": their countries, requests,
 # connection errors, requests refused at login, answers refused for payment (HTTP 402,
 # PAUSE-402-1), answers refused the IP-check host (HTTP 403, ECHO-REFUSED-1) and login answers
-# (HTTP 401, 402, 407; a not-imported run counts whole as either of the last two) of the pulse
-# runs in the window.
+# (HTTP 401, 402, 407; a not-imported run counts whole as either of the last two) and answers of
+# the gateway's failing authentication service (outcome.GATEWAY_AUTH, pulse_gateway_auth.py) of
+# the pulse runs in the window.
 WINDOW_STATS_SQL = (
     f"SELECT br.product_id,b.region_id,{pulse_no_exit.EMPTY_SQL} AS empty,"
     f"count(DISTINCT b.country_code)::int AS countries,sum(rb.completed-{_GONE})::bigint AS "
@@ -101,7 +105,8 @@ WINDOW_STATS_SQL = (
     f"sum(coalesce((rb.errors->>'{proxy_login.ERROR}')::bigint,0))::bigint AS refused,"
     f"sum(coalesce((rb.status_codes->>'{proxy_login.PAYMENT_STATUS}')::bigint,0))::bigint AS "
     f"payment,{_STATUSES.format(proxy_login.FORBIDDEN_STATUS)} AS forbidden,"
-    f"{'+'.join(_STATUSES.format(s) for s in proxy_login.LOGIN_STATUSES)} AS logins "
+    f"{'+'.join(_STATUSES.format(s) for s in proxy_login.LOGIN_STATUSES)} AS logins,"
+    f"sum(coalesce((rb.errors->>'{GATEWAY_AUTH}')::bigint,0))::bigint AS {GATEWAY_AUTH} "
     "FROM " + PULSES + RUNS + COUNTED + "JOIN run_buckets rb ON rb.run_key=br.run_key "
     "AND rb.bucket_start=%(start)s GROUP BY 1,2,3"
     # PULSE-REFUSED-SKIP-1: the runs mostly refused for our account were not imported (no
@@ -110,7 +115,7 @@ WINDOW_STATS_SQL = (
     "sum(br.requests)::bigint,sum(br.timeouts+br.proxy_errors)::bigint,"
     "sum(br.refused_count)::bigint,sum(coalesce(br.payment_count,0))::bigint,"
     f"sum({_TAGGED}br.refused_count ELSE 0 END)::bigint,"
-    f"sum({_TAGGED}0 ELSE br.refused_count END)::bigint FROM "
+    f"sum({_TAGGED}0 ELSE br.refused_count END)::bigint,0::bigint FROM "
     + PULSES
     + RUNS
     + COUNTED
@@ -134,6 +139,7 @@ P50_SINCE_SQL = RUN_P50_SQL.replace(
 )
 # window_stats' counts per network (and `login`, its regions mostly refused at login).
 STATS = ("requests", "errors", "regions", "over", "refused", "payment", "forbidden", "logins")
+STATS += (GATEWAY_AUTH,)
 NEVER = datetime(9999, 1, 1, tzinfo=UTC)
 # A network's latest daily-test run in a country that finished after %s: test_runs_scope
 # serves each scope's (scope_id, finished_at) range, so only DAILY_RECENT of runs are read.
@@ -200,7 +206,7 @@ async def window_stats(
         stats["requests"] += requests
         stats["errors"] += errors
         stats["refused"] += refused
-        for key in ("payment", "forbidden", "logins"):
+        for key in ("payment", "forbidden", "logins", GATEWAY_AUTH):
             stats[key] += int(row[key] or 0)
         if requests:
             stats["regions"] += 1
@@ -301,6 +307,7 @@ async def evaluate_window(
     found = await _stats(conn, start, cfg)
     for product, stats in sorted(found.items()):
         await pulse_login.judge(conn, start, product, stats)
+        await pulse_gateway_auth.judge(conn, start, product, stats)  # information only
         state = is_down(stats, share, min_regions)
         open_rows = await _open_network(conn, product)
         if state and not open_rows:

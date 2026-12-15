@@ -10,7 +10,9 @@ counts three classes:
   ``RECENT_SUCCESS_SECONDS``. A rate-limited answer never counts toward the goal: a count run
   replaces it, and the census sample excludes it.
 - *no-IP*: a status the network sends when it has no exits in the requested country (Geonode's
-  465). It counts in the census sample like a duplicate, never as a unique IP.
+  465). It counts in the census sample like a duplicate, never as a unique IP. The gateway's
+  "authentication service failed" answer (outcome.GATEWAY_AUTH) is never one, whatever its
+  status: it is the network's failure, a real error.
 - *other-country*: a success whose exit the local database places in another country than the
   requested one. It counts in the sample like a duplicate and is neither a unique IP nor an
   observation. An address the database does not match counts as in the country.
@@ -25,6 +27,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from .models import Outcome, RunConfig
+from .outcome import GATEWAY_AUTH
 from .stats import Counters
 
 # A gateway connection refusal counts as a rate limit only this soon after the run's latest
@@ -100,7 +103,7 @@ class Answers:
                 if code and code.upper() != self.country:
                     self.other_country += 1
                     return "other_country"
-        elif status in self.no_inventory_statuses:
+        elif status in self.no_inventory_statuses and result.error != GATEWAY_AUTH:
             self.no_inventory += 1
             return "no_inventory"
         return "answer"

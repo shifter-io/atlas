@@ -341,6 +341,8 @@ def test_the_policy_table(tmp_path: Path) -> None:
         "manager:network_paused:7:20261128T103000": ("digest", 0),
         "manager:proxy_login_refused:7:20261128T10": ("digest", 0),
         "manager:proxy_login_refused:7:daily:20261128T10": ("digest", 0),
+        # WEBSHARE-502-AUTH-1: the gateway's own auth service failing is a digest line.
+        "manager:gateway_auth_failures:7:20261128T10": ("digest", 0),
     }
     for name, (action, grace) in expect.items():
         rule = router.rule_for(rules, name)

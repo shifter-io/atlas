@@ -54,3 +54,9 @@ echo_https = "https://icanhazip.com/"
 # How the gateway refuses our account a destination: HTTP 403 with this reason. Such an answer is
 # ours to fix, not the network's failure (proxy_login.forbidden_host).
 forbidden_host = { header = "X-Webshare-Reason", contains = "forbidden_host" }
+# WEBSHARE-502-AUTH-1: a 502 whose reason is internal_error_auth_* (queue_full,
+# circuit_breaker_open, circuit_breaker_half_open, timeout) is the gateway's own authentication
+# service failing, not "no exits": the operator's spool samples of 11-15 Dec 2026 hold 291 of them
+# beside 411 no-exit 502s (target_connect_unknown_error, target_read_eof), in episodes (15 of about
+# 98 hours, every region). Recorded as gateway_auth: the network's failure, counted against it.
+gateway_auth = { header = "X-Webshare-Reason", contains = "internal_error_auth" }

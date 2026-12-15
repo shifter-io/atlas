@@ -22,6 +22,10 @@ manager:network_pause_ask* | now | 0 | 1 | Read the evidence, then decide on the
 manager:proxy_login_refused* | digest | 0 | 6 |
 manager:network_paused* | digest | 0 | 6 |
 manager:network_kept* | digest | 0 | 6 |
+# A network's gateway answering that its own authentication service failed (WEBSHARE-502-AUTH-1, an
+# info row): the network's failure, counted against it and published through its outages; a digest
+# line naming the network, the hour, the share and the count. Nothing to do, never a pause.
+manager:gateway_auth_failures* | digest | 0 | 6 |
 # A network partly paused (PAUSE-PARTS-1, #1538): its fleet entry, daily formula and browser entry
 # disagree with no open pause, or a part is still live under one, or the browser settings path is
 # unset; the login_pause tick closes it once the parts agree.

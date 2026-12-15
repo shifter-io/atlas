@@ -15,7 +15,9 @@ never an outage (16 Nov 2026: Evomi Malawi answered 409 and IPRoyal Central Afri
   errors, so they never make a pulse_down.
 
 The safeguards of the classifier stay. Timeouts and refused connections or logins are never "no
-exit" answers, so a run mixing them with the network's code under SHARE is judged as before. The
+exit" answers, so a run mixing them with the network's code under SHARE is judged as before; so
+is the gateway's "authentication service failed" answer (outcome.GATEWAY_AUTH,
+WEBSHARE-502-AUTH-1), whatever its status: _AUTH takes it out of its status's count. The
 network guard (guard()): when more than half of the countries the network was pulsed in (at
 least country_status.GUARD_MIN) answered "no exit", the network is down, not out of exits, and
 every pulse is judged as before. Both read only the pulses finished by the judged one's finish,
@@ -36,6 +38,7 @@ from datetime import timedelta
 from . import no_exit_answers
 from .availability import no_exit
 from .country_status import GUARD_MIN
+from .outcome import GATEWAY_AUTH, GATEWAY_AUTH_STATUS
 from .providers.grammar import grammar_ids
 from .verdicts import BIG, RECENT
 
@@ -45,7 +48,7 @@ LOOK = HOLD + timedelta(hours=1)  # the streak is read this far back from the pu
 GUARD = timedelta(hours=1)  # the network guard reads the network's pulses of this last hour
 RECORD = "no_exits"  # the pulse_finished data reason of the first hidden pulse of a streak
 # The evaluator's counts per network and region.
-KEYS = ("requests", "errors", "refused", "payment", "forbidden", "logins")
+KEYS = ("requests", "errors", "refused", "payment", "forbidden", "logins", GATEWAY_AUTH)
 
 
 def _codes_sql(product: str) -> str:
@@ -59,11 +62,19 @@ def _codes_sql(product: str) -> str:
     return f"CASE {found} " + "".join(cases) + "ELSE '{}'::text[] END"
 
 
+_CODES = _codes_sql("br.product_id")
+# A run's (r) answers of the gateway's "authentication service failed" (outcome.GATEWAY_AUTH,
+# WEBSHARE-502-AUTH-1), taken from its status's count when that status is a "no exit" one: the
+# network's failure, never a "no exit" answer.
+_AUTH = (
+    f"CASE WHEN '{GATEWAY_AUTH_STATUS}'=ANY({_CODES}) "
+    f"THEN coalesce((r.summary->'errors'->>'{GATEWAY_AUTH}')::bigint,0) ELSE 0 END"
+)
 # Whether a run (r: its test_runs row, br: its batch_runs row, b: its batch) answered mostly "no
 # exit", of its answers that are tries (a gateway's 404 is none: no_exit_answers.py).
 EMPTY_SQL = (
     "coalesce((SELECT sum(s.value::bigint) FROM jsonb_each_text(r.summary->'status_codes') s "
-    f"WHERE s.key=ANY({_codes_sql('br.product_id')}))"
+    f"WHERE s.key=ANY({_CODES}))-{_AUTH}"
     f">={SHARE}*nullif((r.summary->>'completed')::bigint-{no_exit_answers.run_sql()},0),false)"
 )
 NO_EXIT_SQL = f"{EMPTY_SQL} AS no_exit"

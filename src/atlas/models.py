@@ -26,6 +26,8 @@ ErrorCode = Literal[
     # An echo target's 404: the gateway's "no exit in the country", or any other (outcome.echo_404).
     "no_exit",
     "target_404",
+    # The gateway's 502 saying its authentication service failed (outcome.GATEWAY_AUTH).
+    "gateway_auth",
     # Browser tries (K-BP2), all under the error verdict (see browser.contracts.OUTCOMES).
     "login_wall",
     "no_content",

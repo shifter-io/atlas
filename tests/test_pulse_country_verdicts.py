@@ -223,6 +223,7 @@ async def test_the_network_window_and_latency_pairs_count_only_the_countries_tha
         "payment": 0,
         "forbidden": 0,
         "logins": 0,
+        "gateway_auth": 0,
         "login": [],
     }
     assert (await evaluated(db, 0))["opened"] == 0

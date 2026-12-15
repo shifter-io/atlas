@@ -86,6 +86,12 @@ class GrammarProxy:
         forbidden_host: header name and text), or None."""
         return load_grammar(self.provider).forbidden_host
 
+    @property
+    def gateway_auth(self) -> tuple[str, str] | None:
+        """The gateway's "authentication service failed" 502 ([testing] gateway_auth: header name
+        and text), or None."""
+        return load_grammar(self.provider).gateway_auth
+
     def __post_init__(self) -> None:
         g = load_grammar(self.provider)
         name = g.id.capitalize()
