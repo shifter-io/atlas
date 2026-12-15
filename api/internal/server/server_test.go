@@ -41,12 +41,15 @@ type fakeSource struct {
 	// lateCut marks the late rows (store.Inputs.Late) as truncated.
 	lateCut   bool
 	dbQueries atomic.Int64
-	slowLoad  time.Duration
+	// calls counts every call to the source, whatever its method.
+	calls    atomic.Int64
+	slowLoad time.Duration
 	// loaded, when set, receives each revision Load returns.
 	loaded chan int64
 }
 
 func (f *fakeSource) Fingerprint(context.Context) (store.Fingerprint, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return store.Fingerprint{SiteRevision: f.rev}, nil
@@ -59,6 +62,7 @@ func (f *fakeSource) set(rev int64, fail error) {
 }
 
 func (f *fakeSource) Load(context.Context) (*store.Inputs, error) {
+	f.calls.Add(1)
 	f.loads.Add(1)
 	if f.slowLoad > 0 {
 		time.Sleep(f.slowLoad)
@@ -79,6 +83,7 @@ func (f *fakeSource) Load(context.Context) (*store.Inputs, error) {
 
 // LoadEvents is the events part of Load (store.LoadEvents), without counting a load.
 func (f *fakeSource) LoadEvents(context.Context) (*store.Inputs, error) {
+	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -88,6 +93,7 @@ func (f *fakeSource) LoadEvents(context.Context) (*store.Inputs, error) {
 }
 
 func (f *fakeSource) Events(_ context.Context, filter store.EventFilter) ([]store.Event, error) {
+	f.calls.Add(1)
 	f.dbQueries.Add(1)
 	rows := append(append([]store.Event{}, f.events...), f.notable...)
 	if filter.Before != nil && !slices.ContainsFunc(rows, func(e store.Event) bool { return e.ID == *filter.Before }) {
