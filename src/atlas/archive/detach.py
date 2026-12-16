@@ -106,7 +106,7 @@ def _detach_all(database, table: str, names: list[str], until: float) -> list[st
     with _session(database, until) as conn:
         for name in names:
             since = datetime.now(UTC).strftime("%H:%M:%SZ")
-            log.info("archive: detach of %s pending since %s (waits for older readers)", name, since)
+            log.info("archive: detach of %s pending since %s (waits for readers)", name, since)
             conn.execute(
                 sql.SQL("ALTER TABLE {} DETACH PARTITION {} CONCURRENTLY").format(
                     sql.Identifier(table), sql.Identifier(name)
@@ -150,8 +150,12 @@ def drop_shells(conn) -> dict[str, list[str]]:
                 conn.execute(sql.SQL("DROP TABLE {}").format(ident))
                 dropped.append(name)
     except psycopg.errors.LockNotAvailable:
-        log.warning("archive: empty detached tables not dropped (a lock stayed held over %s; "
-                    "the next gap tries again): %s", SHELL_LOCK_TIMEOUT, ", ".join(names))
+        log.warning(
+            "archive: empty detached tables not dropped (a lock stayed held over %s; "
+            "the next gap tries again): %s",
+            SHELL_LOCK_TIMEOUT,
+            ", ".join(names),
+        )
         return {"shells_missed": names}
     if kept:
         log.warning("archive: detached tables that hold rows are kept: %s", ", ".join(kept))

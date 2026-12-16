@@ -2,6 +2,7 @@
 the parents (a build) neither blocks it nor is blocked by it; the empty detached tables are
 dropped in the gap between two builds; a run stopped part-way is completed by the next."""
 
+import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,7 @@ import pytest
 from archive_job_cases import census_day, fake_bucket
 from calculated_cases import lenient_policy
 from psycopg.rows import dict_row
-from test_archive import DAY
+from test_archive import DAY, batch
 from test_archive_job import LATER
 from test_storage import measurement
 
@@ -20,7 +21,7 @@ from atlas.archive.export import export_day, file_digests
 from atlas.archive.job import run_due, store
 from atlas.archive.purge import purge_day
 from atlas.archive.spaces import Spaces
-from atlas.calculated import incremental
+from atlas.calculated import fingerprints, incremental
 from atlas.calculated.policy import load
 from atlas.calculated.run_lock import KEY as CALCULATION_KEY
 from atlas.orchestrator import partitions_ahead
@@ -30,7 +31,7 @@ from atlas.storage import INGEST_LOCK, connect, ingest
 pytest_plugins = ["test_storage"]
 
 OWN = sorted(f"{table}_{DAY:%Y_%m_%d}" for table in DAILY)
-BUCKETS = f"run_buckets_{DAY:%Y_%m_%d}"
+GEO = f"run_geo_buckets_{DAY:%Y_%m_%d}"
 READ = (
     "SELECT (SELECT count(*) FROM run_buckets),(SELECT count(*) FROM ip_observations),"
     "(SELECT count(*) FROM run_geo_buckets),(SELECT count(*) FROM test_runs)"
@@ -82,11 +83,21 @@ def gap(database, now=None):
 
 
 def inputs(database, config, method_id, as_of):
-    """A build's full-mode inputs, read in a new snapshot: their fingerprint."""
+    """A build's full-mode inputs, read in a new snapshot: the digest of all but the latest
+    censuses (as read() hashes them), and those censuses."""
     with connect(database) as conn:
         conn.row_factory = dict_row
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        return incremental.read(conn, config, method_id, as_of, "full").fingerprint
+        read = incremental.read(conn, config, method_id, as_of, "full")
+    scheduled = dict(read.scheduled)
+    census = scheduled.pop("census")
+    scheduled["geo"] = [g.plain() for g in scheduled["geo"]]
+    hashed = {"runs": read.runs, "observations": read.source.observations}
+    hashed |= {"buckets": read.buckets, "release": read.release, "evidence": read.evidence}
+    return fingerprints.of(hashed | {"scheduled": scheduled}), census
+
+
+STALE = ("cities", "asns")  # a census's counts from its geo buckets, which a pending one hides
 
 
 async def test_a_long_reader_neither_blocks_nor_is_blocked_by_the_purge(database, tmp_path):
@@ -102,13 +113,23 @@ async def test_a_long_reader_neither_blocks_nor_is_blocked_by_the_purge(database
     referenced, _ = reader(database, REFERENCED)
     with ThreadPoolExecutor(1) as pool:
         purge = pool.submit(purge_day, database, DAY, manifest, LATER, lock_timeout="2s")
-        until(lambda: all(s and s[0] == "pending" for s in state(database).values()))
-        assert parents.execute(READ).fetchone() == seen  # the reader goes on, not blocked
-        assert inputs(database, config, method_id, as_of) == build  # a new snapshot: the same
-        ingest(await measurement(tmp_path / "during"), database)  # an import commits
-        time.sleep(1)
-        assert not purge.done()  # the detach waits for the reader
-        parents.commit()
+        try:
+            until(lambda: all(s and s[0] == "pending" for s in state(database).values()))
+            assert parents.execute(READ).fetchone() == seen  # the reader goes on, not blocked
+            # A new snapshot (a build started now) reads the same inputs: the day is past
+            # RAW_DAYS. Only the latest census of a product and country, read at any age,
+            # loses the counts of its geo rows while they are pending: DAY's census here.
+            digest, census = inputs(database, config, method_id, as_of)
+            assert digest == build[0]
+            assert [{k: v for k, v in c.items() if k not in STALE} for c in census] == [
+                {k: v for k, v in c.items() if k not in STALE} for c in build[1]
+            ]
+            assert all(not c[k] for c in census for k in STALE)
+            ingest(await measurement(tmp_path / "during"), database)  # an import commits
+            await asyncio.sleep(1)
+            assert not purge.done()  # the detach waits for the reader
+        finally:  # the reader's transaction ends: the detach goes on (also after a failure)
+            parents.rollback()
         purged = purge.result(timeout=60)
     assert sorted(purged["detached"]) == OWN and purged["finalized"] == []
     assert all(purged["deleted"].get(name, 0) == rows for name, rows in expected.items())
@@ -126,28 +147,49 @@ async def test_a_long_reader_neither_blocks_nor_is_blocked_by_the_purge(database
     referenced.close()
 
 
+def newer_census(database, as_of):
+    """A census of DAY's network and country finished just before as_of: the latest one."""
+    with connect(database) as conn:
+        at = as_of - timedelta(hours=2)
+        batch_id = batch(conn, at)
+        conn.execute(
+            "INSERT INTO batch_runs(batch_id,product_id,node_id,status,started_at,finished_at) "
+            "SELECT %s,product_id,node_id,'done',%s,%s FROM batch_runs LIMIT 1",
+            (batch_id, at, at + timedelta(minutes=20)),
+        )
+
+
 async def test_an_interrupted_detach_is_finalized_and_the_export_is_unchanged(database, tmp_path):
     await census_day(database, tmp_path)
     attached, manifest = export_day(database, DAY, tmp_path / "attached")
+    config, method_id = load(lenient_policy(tmp_path))
+    as_of = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    newer_census(database, as_of)
+    build = inputs(database, config, method_id, as_of)
     held, _ = reader(database, READ)
     with connect(database) as conn:
         conn.autocommit = True
         conn.execute("SET statement_timeout='1s'")
         with pytest.raises(psycopg.errors.QueryCanceled):
-            conn.execute(f"ALTER TABLE run_buckets DETACH PARTITION {BUCKETS} CONCURRENTLY")
+            conn.execute(f"ALTER TABLE run_geo_buckets DETACH PARTITION {GEO} CONCURRENTLY")
     held.rollback()
     held.close()
-    assert state(database)[BUCKETS][0] == "pending"
+    assert state(database)[GEO][0] == "pending"
+    # With a newer census, a build's inputs are the same in full while DAY is pending.
+    assert inputs(database, config, method_id, as_of) == build
     pending, _ = export_day(database, DAY, tmp_path / "pending")
     assert file_digests(pending) == file_digests(attached)
     purged = purge_day(database, DAY, manifest, LATER)
-    assert purged["finalized"] == [BUCKETS]
-    assert sorted(purged["detached"]) == [name for name in OWN if name != BUCKETS]
+    assert purged["finalized"] == [GEO]
+    assert sorted(purged["detached"]) == [name for name in OWN if name != GEO]
     assert state(database) == {name: ("detached", 0) for name in OWN}
 
 
 async def test_a_run_stopped_after_the_detach_is_completed_by_the_next(database, tmp_path):
     key = await census_day(database, tmp_path)
+    # Oldest first, as the job: DAY's batch retries the day before's, whose purge unlinks it.
+    _, before = export_day(database, DAY - timedelta(days=1), tmp_path / "before")
+    purge_day(database, DAY - timedelta(days=1), before, LATER)
     attached, manifest = export_day(database, DAY, tmp_path / "attached")
     with fake_bucket(tmp_path) as (bucket, settings):
         spaces = Spaces.from_file(settings)
@@ -163,10 +205,7 @@ async def test_a_run_stopped_after_the_detach_is_completed_by_the_next(database,
         # The next export reads the detached rows: the same bytes, so the same facts.
         again, _ = export_day(database, DAY, tmp_path / "detached")
         assert file_digests(again) == file_digests(attached)
-        assert run_due(database, spaces, tmp_path / "work", LATER)["archived"] == [
-            "2026-09-30",
-            "2026-10-01",
-        ]
+        assert run_due(database, spaces, tmp_path / "work", LATER)["archived"] == ["2026-10-01"]
     assert state(database) == {name: ("detached", 0) for name in OWN}
     with connect(database) as conn:
         assert not conn.execute("SELECT 1 FROM test_runs WHERE run_key=%s", (key,)).fetchone()
