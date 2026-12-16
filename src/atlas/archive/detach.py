@@ -76,6 +76,13 @@ def pending(conn, table: str, day: date) -> list[str]:
     return [name for (name,) in rows if (first_day(table, name) or day.max) <= day]
 
 
+def dropped(conn, name: str) -> bool:
+    """ARCHIVE-PURGE-LOCK-2: whether the table no longer exists, because drop_shells dropped it in
+    a build gap. Every step that names a detached or detach-pending table asks first (to_regclass
+    takes no lock) and skips a table that is gone."""
+    return conn.execute("SELECT to_regclass(quote_ident(%s)) IS NULL", (name,)).fetchone()[0]
+
+
 def _session(database, until: float):
     """An autocommit session whose statements wait for no lock timeout, only until `until`."""
     left = int((until - time.monotonic()) * 1000)
@@ -95,15 +102,24 @@ def finalize(database, day: date, until: float) -> list[str]:
     with _session(database, until) as conn:
         for table in DAILY:
             for name in pending(conn, table, day):
-                log.info("archive: finalizing the pending detach of %s", name)
-                conn.execute(
-                    sql.SQL("ALTER TABLE {} DETACH PARTITION {} FINALIZE").format(
-                        sql.Identifier(table), sql.Identifier(name)
-                    )
-                )
-                log.info("archive: finalized %s", name)
-                done.append(name)
+                if _finalize_one(conn, table, name):
+                    done.append(name)
     return done
+
+
+def _finalize_one(conn, table: str, name: str) -> bool:
+    """Finalize one pending detach; False when drop_shells already dropped the table."""
+    if dropped(conn, name):
+        log.info("archive: %s already dropped, nothing to finalize", name)
+        return False
+    log.info("archive: finalizing the pending detach of %s", name)
+    conn.execute(
+        sql.SQL("ALTER TABLE {} DETACH PARTITION {} FINALIZE").format(
+            sql.Identifier(table), sql.Identifier(name)
+        )
+    )
+    log.info("archive: finalized %s", name)
+    return True
 
 
 def _detach_all(database, table: str, names: list[str], until: float) -> list[str]:

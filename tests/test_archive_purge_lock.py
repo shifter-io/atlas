@@ -276,6 +276,48 @@ async def test_a_stopped_empty_partition_detach_leaves_the_day_purged(
     assert gap(database)["shells_kept"] == [empty]
 
 
+async def test_a_shell_dropped_in_a_build_gap_before_the_check_leaves_the_job_successful(
+    database, tmp_path, monkeypatch
+):
+    """ARCHIVE-PURGE-LOCK-2: drop_shells runs between step 5's detach and its rows check."""
+    key = await census_day(database, tmp_path)
+    empty_day = datetime(2026, 9, 28, tzinfo=UTC)
+    with connect(database) as conn:
+        partition(conn, "run_buckets", empty_day)
+    empty = f"run_buckets_{empty_day:%Y_%m_%d}"
+    _, manifest = export_day(database, DAY, tmp_path / "out")
+    expected = {t["name"]: t["rows"] for t in manifest["tables"] if t["role"] == "fact"}
+    real, dropped = detach.detach, []
+
+    def gap_after(database, plan, until):  # a build gap comes right after the detach
+        names = real(database, plan, until)
+        if empty in names:
+            dropped.append(gap(database))
+        return names
+
+    monkeypatch.setattr(detach, "detach", gap_after)
+    purged = purge_day(database, DAY, manifest, LATER)
+    assert {*OWN, empty} <= set(dropped[0]["shells_dropped"])
+    assert state(database) == dict.fromkeys(OWN)
+    assert empty in purged["dropped_partitions"]
+    assert all(purged["deleted"].get(name, 0) == rows for name, rows in expected.items())
+    with connect(database) as conn:
+        assert not conn.execute("SELECT 1 FROM test_runs WHERE run_key=%s", (key,)).fetchone()
+        assert conn.execute("SELECT to_regclass(%s)", (empty,)).fetchone()[0] is None
+
+
+async def test_a_pending_detach_whose_table_is_gone_is_skipped_in_the_finalize(
+    database, tmp_path, monkeypatch, caplog
+):
+    gone = "run_buckets_2020_01_01"
+    monkeypatch.setattr(
+        detach, "pending", lambda conn, table, day: [gone] if table == "run_buckets" else []
+    )
+    with caplog.at_level("INFO"):
+        assert detach.finalize(database, DAY, detach.deadline()) == []
+    assert f"{gone} already dropped" in caplog.text
+
+
 def test_the_purge_is_retried_after_lock_errors_only_while_time_lasts(monkeypatch):
     calls = []
 

@@ -124,7 +124,10 @@ def _drop_empty(database, day: date, until: float) -> list[str]:
         log.warning("archive: empty partitions up to %s left for the next run: %s", day, error)
         return []
     with connect(database) as conn:
-        full = [name for name in names if _holds_rows(conn, name)]
+        gone = [name for name in names if detach.dropped(conn, name)]
+        full = [name for name in names if name not in gone and _holds_rows(conn, name)]
+    if gone:  # a build gap's drop_shells dropped them (empty) before this check
+        log.info("archive: already dropped, nothing to check: %s", ", ".join(gone))
     if full:  # nothing writes a day this old: never dropped, an operator re-attaches it
         raise ArchiveError(f"partitions detached as empty hold rows now, kept: {full}")
     return names
