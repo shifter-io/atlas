@@ -16,7 +16,7 @@ from test_archive import DAY, batch
 from test_archive_job import LATER
 from test_storage import measurement
 
-from atlas.archive import ArchiveError, detach, job
+from atlas.archive import ArchiveError, detach, job, purge
 from atlas.archive.export import export_day, file_digests
 from atlas.archive.job import run_due, store
 from atlas.archive.purge import purge_day
@@ -25,7 +25,7 @@ from atlas.calculated import fingerprints, incremental
 from atlas.calculated.policy import load
 from atlas.calculated.run_lock import KEY as CALCULATION_KEY
 from atlas.orchestrator import partitions_ahead
-from atlas.partitions import DAILY, children
+from atlas.partitions import DAILY, children, partition
 from atlas.storage import INGEST_LOCK, connect, ingest
 
 pytest_plugins = ["test_storage"]
@@ -232,6 +232,48 @@ async def test_no_shell_is_dropped_while_a_calculation_runs(database, tmp_path):
         assert "shells_dropped" not in gap(database)
         calculation.execute("SELECT pg_advisory_unlock(%s)", (CALCULATION_KEY,))
     assert sorted(gap(database)["shells_dropped"]) == OWN
+
+
+async def test_a_stopped_empty_partition_detach_leaves_the_day_purged(
+    database, tmp_path, monkeypatch
+):
+    key = await census_day(database, tmp_path)
+    empty_day = datetime(2026, 9, 28, tzinfo=UTC)
+    with connect(database) as conn:
+        partition(conn, "run_buckets", empty_day)
+        other = conn.execute("SELECT run_key FROM test_runs WHERE batch_id IS NULL").fetchone()[0]
+    empty = f"run_buckets_{empty_day:%Y_%m_%d}"
+    _, manifest = export_day(database, DAY, tmp_path / "out")
+    real, plans = detach.detach, []
+
+    def stopped(database, plan, until):  # step 5's detach times out
+        plans.append(plan)
+        if len(plans) == 2:
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+        return real(database, plan, until)
+
+    monkeypatch.setattr(detach, "detach", stopped)
+    purged = purge_day(database, DAY, manifest, LATER)
+    assert purged["dropped_partitions"] == [] and sorted(purged["detached"]) == OWN
+    assert empty in plans[1]["run_buckets"]
+    with connect(database) as conn:  # the day is done: a retry would find its rows gone
+        assert not conn.execute("SELECT 1 FROM test_runs WHERE run_key=%s", (key,)).fetchone()
+
+    def filled(database, plan, until):  # a row appears once it is detached (never in real life)
+        names = real(database, plan, until)
+        with connect(database) as conn:
+            conn.execute(
+                f"INSERT INTO {empty}(bucket_start,run_key,completed,successes,"
+                "response_body_bytes,errors,status_codes,histogram_steps,histogram_counts) "
+                "VALUES (%s,%s,0,0,0,'{{}}','{{}}','{{}}','{{}}')",
+                (empty_day + timedelta(hours=1), other),
+            )
+        return names
+
+    monkeypatch.setattr(detach, "detach", filled)
+    with pytest.raises(ArchiveError, match="detached as empty hold rows now"):
+        purge._drop_empty(database, DAY, detach.deadline())
+    assert gap(database)["shells_kept"] == [empty]
 
 
 def test_the_purge_is_retried_after_lock_errors_only_while_time_lasts(monkeypatch):

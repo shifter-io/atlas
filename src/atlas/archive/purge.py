@@ -15,8 +15,10 @@ The empty detached tables are dropped in the gap between two builds (detach.drop
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta
 
+import psycopg
 from psycopg import sql
 
 from ..partitions import DAILY, RAW_DAYS, children
@@ -24,6 +26,7 @@ from ..storage import connect
 from . import ArchiveError, detach
 from .tables import BY_NAME, day_range, present, select_day
 
+log = logging.getLogger(__name__)
 INGEST_LOCK = 817452901  # storage.ingest's advisory lock: no import runs during a purge
 _UNLINK = (
     "UPDATE test_events SET batch_id=NULL WHERE batch_id IN (SELECT batch_id FROM day_batches)",
@@ -91,24 +94,32 @@ def _purge_partitioned(conn, table: str, day: date, params: dict) -> int:
     return deleted + (emptied or 0)
 
 
-def _empties(database, day: date) -> dict[str, list[str]]:
-    """Empty daily partitions up to the day, and empty monthly ones of months ended by then."""
-    plan: dict[str, list[str]] = {}
-    with connect(database) as conn:
-        for table in DAILY:
-            for name, first, after in children(conn, table):
-                daily = after - first == timedelta(days=1)
-                if first > day or (not daily and after > day + timedelta(days=1)):
-                    continue
-                ident = sql.Identifier(name)
-                if not conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(ident)).fetchone():
-                    plan.setdefault(table, []).append(name)
-    return plan
+def _empty_children(conn, table: str, day: date) -> list[str]:
+    """The table's empty daily partitions up to the day, and empty monthly ones of months
+    ended by then."""
+    found = []
+    for name, first, after in children(conn, table):
+        daily = after - first == timedelta(days=1)
+        if first > day or (not daily and after > day + timedelta(days=1)):
+            continue
+        ident = sql.Identifier(name)
+        if not conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(ident)).fetchone():
+            found.append(name)
+    return found
 
 
 def _drop_empty(database, day: date, until: float) -> list[str]:
-    """Step 5: detach the empty partitions; each must still be empty once detached."""
-    names = detach.detach(database, _empties(database, day), until)
+    """Step 5, after the day's rows went: detach the empty partitions; each must still be empty
+    once detached. A lock or statement timeout or a deadlock here only leaves them for the next
+    run (logged): the day itself is done, and a retry would find its rows gone."""
+    try:
+        with connect(database) as conn:
+            plan = {table: _empty_children(conn, table, day) for table in DAILY}
+        names = detach.detach(database, plan, until)
+    except (psycopg.errors.OperationalError, detach.TimeOver) as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        log.warning("archive: empty partitions up to %s left for the next run: %s", day, error)
+        return []
     with connect(database) as conn:
         full = [
             name

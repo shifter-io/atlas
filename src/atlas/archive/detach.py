@@ -47,6 +47,10 @@ DETACHED = (
 )
 
 
+class TimeOver(ArchiveError):
+    """The run's time for detaching partitions is over; nothing was started."""
+
+
 def deadline() -> float:
     """The monotonic moment a run's waits must end by."""
     return time.monotonic() + BUDGET_S
@@ -76,7 +80,7 @@ def _session(database, until: float):
     """An autocommit session whose statements wait for no lock timeout, only until `until`."""
     left = int((until - time.monotonic()) * 1000)
     if left < 1000:
-        raise ArchiveError("the run's time for detaching partitions is over")
+        raise TimeOver("the run's time for detaching partitions is over")
     conn = connect(database)
     conn.autocommit = True
     conn.execute("SET lock_timeout=0")
@@ -126,38 +130,43 @@ def detach(database, plan: dict[str, list[str]], until: float) -> list[str]:
         return [name for future in futures for name in future.result()]
 
 
+def _drop_if_empty(conn, name: str) -> bool:
+    """Lock the detached table, then drop it when it is empty; whether it was dropped."""
+    ident = sql.Identifier(name)
+    conn.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(ident))
+    if conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(ident)).fetchone():
+        return False
+    conn.execute(sql.SQL("DROP TABLE {}").format(ident))
+    return True
+
+
 def drop_shells(conn) -> dict[str, list[str]]:
     """Drop the empty detached partitions, in one transaction on `conn` (autocommit), in an
     import's lock order: the ingest lock exclusive, then each table, then what DROP takes (ACCESS
     EXCLUSIVE on the referenced tables), each lock waited for at most SHELL_LOCK_TIMEOUT. Only for
     the gap between two builds (partitions_ahead.ensure()). A table that holds rows is never
-    dropped: it is reported (shells_kept). A lock timeout drops none (shells_missed). Keys only
-    when they name something."""
+    dropped: it is reported (shells_kept). A lock timeout (or a deadlock, a cancel) drops none
+    (shells_missed). Keys only when they name something."""
     names = [name for table in DAILY for name in detached(conn, table)]
     if not names:
         return {}
-    dropped, kept = [], []
     try:
         with conn.transaction():
             conn.execute("SELECT set_config('lock_timeout', %s, true)", (SHELL_LOCK_TIMEOUT,))
             conn.execute(f"SELECT pg_advisory_xact_lock({INGEST_LOCK})")
-            for name in names:
-                ident = sql.Identifier(name)
-                conn.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(ident))
-                if conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(ident)).fetchone():
-                    kept.append(name)
-                    continue
-                conn.execute(sql.SQL("DROP TABLE {}").format(ident))
-                dropped.append(name)
-    except psycopg.errors.LockNotAvailable:
+            done = {name: _drop_if_empty(conn, name) for name in names}
+    except psycopg.errors.OperationalError as exc:  # LockNotAvailable, DeadlockDetected, ...
         log.warning(
-            "archive: empty detached tables not dropped (a lock stayed held over %s; "
-            "the next gap tries again): %s",
+            "archive: empty detached tables not dropped (%s, lock timeout %s; the next gap "
+            "tries again): %s",
+            type(exc).__name__,
             SHELL_LOCK_TIMEOUT,
             ", ".join(names),
         )
         return {"shells_missed": names}
+    kept = [name for name, dropped in done.items() if not dropped]
     if kept:
         log.warning("archive: detached tables that hold rows are kept: %s", ", ".join(kept))
-    found = {"shells_dropped": dropped, "shells_kept": kept}
+    found = {"shells_dropped": [name for name, dropped in done.items() if dropped]}
+    found["shells_kept"] = kept
     return {key: value for key, value in found.items() if value}
