@@ -22,7 +22,7 @@ from psycopg import sql
 
 from ..storage import connect
 from . import FORMAT, FORMAT_VERSION
-from .tables import SETTINGS, TABLES, Table, day_range, present, select_day
+from .tables import SETTINGS, TABLES, Table, day_range, day_sources, present, select_day
 
 CHUNK = 1 << 20
 MANIFEST = "manifest.json"
@@ -41,8 +41,9 @@ def versions(conn) -> dict[str, int | None]:
     return {"storage_schema": storage, "calculated_schema": calculated}
 
 
-def _copy_out(conn, table: Table, params: dict, directory: Path) -> dict:
-    query = sql.SQL(table.query).format(**{k: sql.Literal(v) for k, v in params.items()})
+def _copy_out(conn, table: Table, params: dict, sources: dict, directory: Path) -> dict:
+    literals = {k: sql.Literal(v) for k, v in params.items()}
+    query = sql.SQL(table.query).format(**literals, **sources)
     described = conn.execute(sql.SQL("SELECT * FROM ({}) q LIMIT 0").format(query))
     columns = [column.name for column in described.description]
     file = f"{table.name}.csv"
@@ -100,10 +101,13 @@ def export_day(database, day: date, directory: Path) -> tuple[Path, dict]:
             for statement in SETTINGS:
                 conn.execute(statement)
             params = select_day(conn, day, dimensions=True)
+            sources = day_sources(conn, day)
             manifest = {"format": FORMAT, "version": FORMAT_VERSION, "day": day.isoformat()}
             manifest |= versions(conn)
             manifest["tables"] = [
-                _copy_out(conn, table, params, parts) for table in TABLES if present(conn, table)
+                _copy_out(conn, table, params, sources, parts)
+                for table in TABLES
+                if present(conn, table)
             ]
         path = directory / f"{day.isoformat()}.tar.gz"
         _pack(parts, manifest, path)
