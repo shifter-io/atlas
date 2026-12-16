@@ -265,7 +265,7 @@ async def test_a_stopped_empty_partition_detach_leaves_the_day_purged(
             conn.execute(
                 f"INSERT INTO {empty}(bucket_start,run_key,completed,successes,"
                 "response_body_bytes,errors,status_codes,histogram_steps,histogram_counts) "
-                "VALUES (%s,%s,0,0,0,'{{}}','{{}}','{{}}','{{}}')",
+                "VALUES (%s,%s,0,0,0,'{}','{}','{}','{}')",
                 (empty_day + timedelta(hours=1), other),
             )
         return names

@@ -35,6 +35,7 @@ finally:
 # IP-RETENTION-2 rewrote the ip_addresses, product_ips, pool_ips and scope_stats rows (schema v25)
 # and said in the CALC-INC-2 paragraph that a new IP is one not seen in the previous 31 days.
 # WEBSHARE-502-AUTH-1 added the gateway_auth error category to the error categories line.
+# ARCHIVE-PURGE-LOCK-1 said in the daily archive job paragraph that a day's partition is detached.
 MOVED = {
     "docs/paragraphs/index-latency": (
         "83bfbb4aeaa876a13d694825f1ec347bf3f3032e743a50bd84132333b17496e4",
@@ -45,7 +46,7 @@ MOVED = {
         17796,
     ),
 }
-PAGE_BEFORE = "a4a2b2844b78458b5d612d494c52f3423574d0e30f8b039dda31359643eefa47"
+PAGE_BEFORE = "d4856fba2badc9b6c9da2c50dec6d90f7cdca486072d64b41c993c930e73375e"
 LATER_PART = re.compile(
     r"\n<!-- (docs/paragraphs/[a-z0-9-]+)/: [^\n]* -->\n.*?<!-- end of \1/ -->\n", re.DOTALL
 )

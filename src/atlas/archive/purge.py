@@ -63,9 +63,8 @@ def _detachable(conn, day: date, params: dict) -> dict[str, list[str]]:
     plan = {}
     for table in DAILY:
         own = _own(table, day)
-        if own in [name for name, _, _ in children(conn, table)] and not _foreign(
-            conn, own, params
-        )[1]:
+        attached = own in [name for name, _, _ in children(conn, table)]
+        if attached and not _foreign(conn, own, params)[1]:
             plan[table] = [own]
     return plan
 
@@ -94,6 +93,11 @@ def _purge_partitioned(conn, table: str, day: date, params: dict) -> int:
     return deleted + (emptied or 0)
 
 
+def _holds_rows(conn, name: str) -> bool:
+    query = sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(name))
+    return conn.execute(query).fetchone() is not None
+
+
 def _empty_children(conn, table: str, day: date) -> list[str]:
     """The table's empty daily partitions up to the day, and empty monthly ones of months
     ended by then."""
@@ -102,8 +106,7 @@ def _empty_children(conn, table: str, day: date) -> list[str]:
         daily = after - first == timedelta(days=1)
         if first > day or (not daily and after > day + timedelta(days=1)):
             continue
-        ident = sql.Identifier(name)
-        if not conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(ident)).fetchone():
+        if not _holds_rows(conn, name):
             found.append(name)
     return found
 
@@ -121,12 +124,7 @@ def _drop_empty(database, day: date, until: float) -> list[str]:
         log.warning("archive: empty partitions up to %s left for the next run: %s", day, error)
         return []
     with connect(database) as conn:
-        full = [
-            name
-            for name in names
-            if conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(sql.Identifier(name)))
-            .fetchone()
-        ]
+        full = [name for name in names if _holds_rows(conn, name)]
     if full:  # nothing writes a day this old: never dropped, an operator re-attaches it
         raise ArchiveError(f"partitions detached as empty hold rows now, kept: {full}")
     return names
