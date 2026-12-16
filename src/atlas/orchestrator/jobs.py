@@ -30,7 +30,9 @@ calculate                 every minute, due by calculate.trigger: "hourly" (defa
                           (CALC-LOCK-1, run_lock.py); first, in the gap between builds, the
                           raw tables' daily partitions of the next 2 days are created
                           (partitions_ahead.py, CALC-MIDNIGHT-2): the result's
-                          partitions_created and partitions_missed (a lock timeout)
+                          partitions_created and partitions_missed (a lock timeout), and the
+                          archive's empty detached partitions are dropped (shells_dropped,
+                          shells_missed, shells_kept; ARCHIVE-PURGE-LOCK-1)
 estimates_release         every minute: estimates.release.release_due(db) releases the estimated
                           hours that ended, with their estimate_hour_released events
 detect                    every minute: `atlas detect` (atlas.detect.detect(conn, now), its own

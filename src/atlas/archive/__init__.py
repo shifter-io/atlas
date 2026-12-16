@@ -5,8 +5,8 @@ tied to a day is older than that, the day is exported (export.py) into `YYYY-MM-
 a `manifest.json` and one COPY-format CSV per table (tables.py lists them, their roles and
 which rows belong to the day); restore.py loads a file back into a database with the same
 storage schema. job.py (the orchestrator's daily `archive` job) uploads each due day's file to
-Spaces (spaces.py), verifies it, and only then purge.py deletes the day's rows, dropping its
-daily partitions.
+Spaces (spaces.py), verifies it, and only then purge.py deletes the day's rows, detaching and
+emptying its daily partitions (detach.py drops the empty ones between two builds).
 """
 
 from .. import legacy_names

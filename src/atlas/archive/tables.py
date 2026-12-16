@@ -5,13 +5,18 @@ tests have no batch) to the UTC day of its `started_at`. Every row tied to a run
 with it. `select_day` fills the session's temporary tables `day_batches` and `day_runs` (and,
 for an export, the referenced dimension ids) that the queries below read; the bucket tables
 are read within the day's run times plus a margin (`b_lo`, `b_hi`), so only the partitions
-around the day are scanned.
+around the day are scanned. They are read through day_sources(): a day's partition the purge
+detached (ARCHIVE-PURGE-LOCK-1) but did not empty yet still counts, so a rerun's file is the same.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+
+from psycopg import sql
+
+from ..partitions import DAILY
 
 MARGIN = timedelta(hours=1)  # bucket rows of a run lie within its start and finish (5-min floor)
 # Session settings that make an export's text, and so its checksums, independent of the server.
@@ -44,8 +49,10 @@ class Table:
 
 
 def _of_runs(table: str, order: str, bounded: bool = False) -> str:
+    """The run's rows; a bounded (DAILY) table is read from its day_sources() entry."""
     where = " WHERE t.bucket_start>={b_lo} AND t.bucket_start<{b_hi}" if bounded else ""
-    return f"SELECT t.* FROM {table} t JOIN day_runs d USING(run_key){where} ORDER BY {order}"
+    source = f"{{{table}}}" if bounded else table
+    return f"SELECT t.* FROM {source} t JOIN day_runs d USING(run_key){where} ORDER BY {order}"
 
 
 _PLACE = ("country_code", "country", "region_code", "region", "city")
@@ -216,7 +223,7 @@ _DAY = (
 )
 # The dimension rows an export copies: ids referenced by the day's facts.
 _DIMENSIONS = (
-    "CREATE TEMP TABLE day_ips ON COMMIT DROP AS SELECT DISTINCT o.ip_id FROM ip_observations o "
+    "CREATE TEMP TABLE day_ips ON COMMIT DROP AS SELECT DISTINCT o.ip_id FROM {ip_observations} o "
     "JOIN day_runs USING(run_key) WHERE o.bucket_start>=%(b_lo)s AND o.bucket_start<%(b_hi)s",
     "CREATE TEMP TABLE day_releases ON COMMIT DROP AS SELECT DISTINCT release_id "
     "FROM run_enrichments JOIN day_runs USING(run_key)",
@@ -224,11 +231,11 @@ _DIMENSIONS = (
     "e.location_id,e.network_id FROM ip_enrichment e JOIN day_ips USING(ip_id) "
     "JOIN day_releases USING(release_id)",
     "CREATE TEMP TABLE day_locations ON COMMIT DROP AS SELECT g.location_id "
-    "FROM run_geo_buckets g JOIN day_runs USING(run_key) "
+    "FROM {run_geo_buckets} g JOIN day_runs USING(run_key) "
     "WHERE g.bucket_start>=%(b_lo)s AND g.bucket_start<%(b_hi)s "
     "UNION SELECT location_id FROM day_enrichment",
     "CREATE TEMP TABLE day_networks ON COMMIT DROP AS SELECT g.network_id "
-    "FROM run_geo_buckets g JOIN day_runs USING(run_key) "
+    "FROM {run_geo_buckets} g JOIN day_runs USING(run_key) "
     "WHERE g.bucket_start>=%(b_lo)s AND g.bucket_start<%(b_hi)s "
     "UNION SELECT network_id FROM day_enrichment",
 )
@@ -237,6 +244,21 @@ _DIMENSIONS = (
 def day_range(day: date) -> tuple[datetime, datetime]:
     start = datetime(day.year, day.month, day.day, tzinfo=UTC)
     return start, start + timedelta(days=1)
+
+
+def day_sources(conn, day: date) -> dict[str, sql.Composable]:
+    """How an export reads each DAILY table: the table itself, or, when the day's own partition
+    `<table>_YYYY_MM_DD` exists (attached, pending detach or detached), the table without it
+    plus it, so its rows count once whatever its state."""
+    found: dict[str, sql.Composable] = {}
+    for table in DAILY:
+        own = f"{table}_{day:%Y_%m_%d}"
+        found[table] = sql.Identifier(table)
+        if conn.execute("SELECT to_regclass(%s)", (own,)).fetchone()[0] is not None:
+            found[table] = sql.SQL(
+                "(SELECT * FROM {} WHERE tableoid<>{}::regclass UNION ALL SELECT * FROM {})"
+            ).format(sql.Identifier(table), sql.Literal(own), sql.Identifier(own))
+    return found
 
 
 def select_day(conn, day: date, *, dimensions: bool = False) -> dict[str, datetime]:
@@ -249,8 +271,9 @@ def select_day(conn, day: date, *, dimensions: bool = False) -> dict[str, dateti
     params["b_lo"] = first - MARGIN if first else lo
     params["b_hi"] = last + MARGIN if last else lo
     if dimensions:
+        sources = day_sources(conn, day)
         for statement in _DIMENSIONS:
-            conn.execute(statement, params)
+            conn.execute(sql.SQL(statement).format(**sources), params)
     return params
 
 

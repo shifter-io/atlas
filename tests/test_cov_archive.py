@@ -31,7 +31,7 @@ def fake_days(monkeypatch, days):
     monkeypatch.setattr(job, "waiting", lambda database, day, now: None)
     archived = []
 
-    def archive_day(database, spaces, day, workdir, now):
+    def archive_day(database, spaces, day, workdir, now, until):
         archived.append(day)
         return {"day": day.isoformat(), "deleted": {"test_runs": 1, "test_batches": 2}}
 

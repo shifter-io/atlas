@@ -18,6 +18,10 @@ partition (Database.ensure_partition creates the current month's):
 A lock timeout is no error: the build starts, the names are logged once and returned as missed,
 and the next gap tries again (2 days ahead: one success a day is enough). Any other database error
 is logged by type and the build starts too: the upload path still creates a missing partition.
+
+The same gap drops the archive's empty detached partitions (archive.detach.drop_shells,
+ARCHIVE-PURGE-LOCK-1): dropping one takes ACCESS EXCLUSIVE on the tables its foreign keys
+reference (test_runs), which a build reads; same lock order and LOCK_TIMEOUT, never an error.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Any
 import psycopg
 
 from .. import partitions, storage
+from ..archive import detach
 from ..calculated.run_lock import KEY as CALCULATION_KEY
 
 log = logging.getLogger(__name__)
@@ -91,7 +96,7 @@ def ensure(conn, now: datetime) -> dict[str, list[str]]:
             LOCK_TIMEOUT,
             ", ".join(missed),
         )
-    return {"partitions_created": created, "partitions_missed": missed}
+    return {"partitions_created": created, "partitions_missed": missed} | detach.drop_shells(conn)
 
 
 def ensure_file(credentials_file: str, now: datetime) -> dict[str, Any]:
