@@ -102,18 +102,24 @@ def finalize(database, day: date, until: float) -> list[str]:
     with _session(database, until) as conn:
         for table in DAILY:
             for name in pending(conn, table, day):
-                if dropped(conn, name):
-                    log.info("archive: %s already dropped, nothing to finalize", name)
-                    continue
-                log.info("archive: finalizing the pending detach of %s", name)
-                conn.execute(
-                    sql.SQL("ALTER TABLE {} DETACH PARTITION {} FINALIZE").format(
-                        sql.Identifier(table), sql.Identifier(name)
-                    )
-                )
-                log.info("archive: finalized %s", name)
-                done.append(name)
+                if _finalize_one(conn, table, name):
+                    done.append(name)
     return done
+
+
+def _finalize_one(conn, table: str, name: str) -> bool:
+    """Finalize one pending detach; False when drop_shells already dropped the table."""
+    if dropped(conn, name):
+        log.info("archive: %s already dropped, nothing to finalize", name)
+        return False
+    log.info("archive: finalizing the pending detach of %s", name)
+    conn.execute(
+        sql.SQL("ALTER TABLE {} DETACH PARTITION {} FINALIZE").format(
+            sql.Identifier(table), sql.Identifier(name)
+        )
+    )
+    log.info("archive: finalized %s", name)
+    return True
 
 
 def _detach_all(database, table: str, names: list[str], until: float) -> list[str]:
