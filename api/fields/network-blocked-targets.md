@@ -16,7 +16,7 @@ For a network, a target and a range (the window `w`):
   `error_categories.proxy_auth` (a 407: the credentials refused). A dropped connection
   (`connection`), the gateway's own name not resolving (`dns`), a timeout, a challenge, a
   block or any other status the target answered are not refusals; nor is the gateway's 502
-  saying its own authentication service failed (`gateway_auth`, WEBSHARE-502-AUTH-1, also when
+  saying its own authentication service failed (`gateway_auth`, #1589, also when
   it answers the tunnel request): it fails every target alike.
 - null under 100 tries (the HTTP targets' scoring minimum), and in a snapshot without
   error categories.
