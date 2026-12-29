@@ -173,12 +173,12 @@ def test_at_most_twice_the_workers_tasks_are_out_at_once(monkeypatch):
     """_Forks: the results in the tasks' order, each from a process of its own, never more than n
     workers at once nor 2 x n tasks started and not yet taken back, also while the first task, not
     one of the largest, holds the others' results back; and no task, no worker."""
-    started, most, fork = [], [0, 0], parallel_measure._fork
+    started, found, most, fork = [], [], [0, 0], parallel_measure._fork
 
     def counted(work, task):
         started.append(task)
         most[0] = max(most[0], len(forks.running) + 1)
-        most[1] = max(most[1], len(forks.running) + len(forks.done) + 1)
+        most[1] = max(most[1], len(started) - len(found))
         return fork(work, task)
 
     monkeypatch.setattr(parallel_measure, "_fork", counted)
@@ -186,7 +186,8 @@ def test_at_most_twice_the_workers_tasks_are_out_at_once(monkeypatch):
     order = parallel_measure._order([0, 0, 0, 0, 0, 0, 8, 9], 2)
     forks = parallel_measure._Forks(held_back, range(8), order, 2)
     try:
-        found = list(forks.results())
+        for result in forks.results():  # found: those written
+            found.append(result)
     finally:
         forks.end()
         os.close(HELD.pop("read")), os.close(HELD.pop("write"))
@@ -312,6 +313,32 @@ async def test_the_workers_end_after_the_tasks_and_after_a_failed_one():
         assert "in failed" in error.value.__notes__[0]
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+
+
+def failed_beside_a_busy_one(task):
+    if task == 0:
+        busy(task)
+    os.read(HELD["read"], 1)  # once the other works
+    raise ValueError("failed beside")
+
+
+@pytest.mark.timeout(60)
+def test_a_failed_task_kills_the_workers_left(monkeypatch):
+    workers, fork = [], parallel_measure._fork
+
+    def kept(work, task):
+        workers.append(fork(work, task))
+        return workers[-1]
+
+    monkeypatch.setattr(parallel_measure, "_fork", kept)
+    HELD["read"], HELD["write"] = BUSY["read"], BUSY["write"] = os.pipe()
+    try:
+        with pytest.raises(ValueError, match="failed beside"):
+            list(parallel_measure.Measure(None, 2)._run(failed_beside_a_busy_one, [0, 1], 2))
+    finally:
+        os.close(HELD.pop("read")), os.close(HELD.pop("write"))
+        BUSY.clear()
+    assert [process.exitcode for _, process in workers] == [-signal.SIGTERM, 0]
 
 
 def killed(task):

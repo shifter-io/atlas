@@ -207,9 +207,8 @@ class _Forks:
                 self._collect(wait(list(self.running)))
                 self._start()
             self._collect(wait(list(self.running), 0))
-            found = self.done.pop(i)
-            self._start()  # they work while the caller writes this one
-            yield pickle.loads(found)
+            self._start()  # they work while the caller writes this one, still one of the 2 x n
+            yield pickle.loads(self.done.pop(i))
 
     def _start(self):
         n = self.n
