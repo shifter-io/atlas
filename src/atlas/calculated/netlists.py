@@ -34,18 +34,22 @@ IPs or a place key and a group list's row keep NULL. Neither is part of content_
 the merged rows before they are ranked. A build merges all its network windows at once into a
 temporary table (MERGE_ALL), hashes and counts them there (HEADS), and writes each row once,
 ranked with ips_rank.sql's ranks (MERGED_RANKED; CALC-SCALE-1: writing them, then rank()'s
-UPDATE of every row, took 345 s of an 862 s production build of 5.5 M network rows). restore()
-writes a list at a time and ranks after (rank()).
+UPDATE of every row, took 345 s of an 862 s production build of 5.5 M network rows). Those two
+statements sort every row, so each runs at calculate.rank_work_mem (_rank_memory();
+DB-PERF-1) and nothing else does. restore() writes a list at a time and ranks after (rank()).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
+from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
+from .. import sizing
 from . import parts
 from .aggregate import BREAKDOWNS
 from .list_write import INSERT, LIST_ROW_COLUMNS
@@ -123,6 +127,9 @@ MERGED = (
     + ",".join(f"{k} integer" for k in LATENCY)
     + ")"
 )
+# The ordered aggregates share one sort of the member rows (PostgreSQL 16 on). One max() over
+# (successes, list id, position, percentiles) picks the same row by hashing, but measured slower at
+# 4GB, with 2.6 times the memory (DB-PERF-1).
 MERGE_ALL = (
     "INSERT INTO network_rows SELECT k.w,dimension,(row_number() OVER (PARTITION BY k.w,dimension "
     f"ORDER BY {ORDER})-1)::integer,place_id,asn_label_id,"
@@ -227,6 +234,22 @@ def write_network_lists(conn, build_id, payload, group_lists, ids=None):
     return written
 
 
+@contextmanager
+def _rank_memory(conn):
+    """Run the block's statement at work_mem calculate.rank_work_mem in conn's transaction, then
+    put the previous value back. After a failed statement the rollback does (SET LOCAL), and a lost
+    connection has none to put back: its own error stays the one raised."""
+    memory = sizing.limit(conn, "calculate.rank_work_mem")
+    cur = conn.cursor(row_factory=tuple_row)
+    prior = cur.execute("SELECT current_setting('work_mem')").fetchone()[0]
+    cur.execute("SELECT set_config('work_mem',%s,true)", (memory,))
+    try:
+        yield
+    finally:
+        if conn.info.transaction_status == TransactionStatus.INTRANS:
+            cur.execute("SELECT set_config('work_mem',%s,true)", (prior,))
+
+
 def _write_merged(conn, build_id, windows):
     """Write a new build's network windows (write_network_lists()) together: their merged rows
     into a temporary table (MERGE_ALL), their lists from its hashes and counts (HEADS) with ids
@@ -239,7 +262,8 @@ def _write_merged(conn, build_id, windows):
     own = [w for w in range(len(windows)) if w not in same]
     cur.execute(MERGED)
     pairs = [(w, list_id) for w in own for list_id in windows[w][3]]
-    cur.execute(MERGE_ALL, [list(column) for column in zip(*pairs, strict=True)])
+    with _rank_memory(conn):
+        cur.execute(MERGE_ALL, [list(column) for column in zip(*pairs, strict=True)])
     cur.execute("ANALYZE network_rows")
     heads = cur.execute(HEADS, (own,)).fetchall()
     hours = [windows[w][2] for w in own]
@@ -247,7 +271,8 @@ def _write_merged(conn, build_id, windows):
     columns += [[h[1] for h in heads], [Jsonb(h[2]) for h in heads], [Jsonb({})] * len(own)]
     ids = sorted(row[0] for row in cur.execute(INSERT, (build_id, *columns)))
     kinds = [windows[w][0][0].rsplit(":", 2)[1] for w in own]
-    cur.execute(MERGED_RANKED, {"windows": own, "kinds": kinds, "hours": hours, "ids": ids})
+    with _rank_memory(conn):
+        cur.execute(MERGED_RANKED, {"windows": own, "kinds": kinds, "hours": hours, "ids": ids})
     cur.execute("DROP TABLE network_rows")
     written = {
         windows[w][0]: (list_id, entries, places)

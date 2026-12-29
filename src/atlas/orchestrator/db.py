@@ -225,6 +225,9 @@ DEFAULTS: dict[str, Any] = {
     "calculate.heavy_parallel": None,
     "calculate.heavy_rows": 1_000_000,
     "calculate.heavy_work_mem": "1GB",
+    # The work_mem of a build's two largest single statements, the merge of its network rows and
+    # their IP ranks (calculated/netlists.py), one at a time on the calculation's own connection.
+    "calculate.rank_work_mem": "4GB",
     # The series points' distinct IPs (calculated/point_ips.py) are counted in batches of at
     # most this many estimated observation rows each.
     "calculate.point_rows": 20_000_000,

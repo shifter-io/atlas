@@ -30,7 +30,7 @@ from .. import sizing, storage
 
 # calculate.<name> (orchestrator/db.py DEFAULTS): the counts, then the memory settings.
 SETTINGS = ("parallel_reads", "heavy_parallel", "heavy_rows", "point_rows")
-MEMORY = ("work_mem", "heavy_work_mem", "max_parallel_memory")
+MEMORY = ("work_mem", "heavy_work_mem", "rank_work_mem", "max_parallel_memory")
 MEMORY_UNITS = {"kB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 EXPORT = "SELECT pg_export_snapshot(),current_setting('work_mem'),current_setting('TimeZone')"
 IMPORTED = "SELECT set_config('work_mem',%s,true),set_config('TimeZone',%s,true)"
