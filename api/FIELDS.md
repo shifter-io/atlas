@@ -486,7 +486,8 @@ With no providers, everything except the record counts is null (`na`).
 | `productMeasurements.<category>` | one per measured snapshot category (the product with the most 30d requests when a provider has several cohorts) | as below | |
 | `score.composite` / `rank` / `previousRank` | `w.scores.balanced.score` / `rank` / `previous_rank` | data (until a ready score) | ✱ |
 | `score.grade` | `w.scores.balanced.grade` | data (TS used `"—"`, now `"N/A"`) | |
-| `score.breakdown.*` | `w.scores.balanced.components.<key>.value`; all 8 keys always present. Each is a 0–100 ratio to the best network of the same proxy kind (100 × yours ÷ best, or best ÷ yours where lower is better), computed by the framework; the raw value, the leader's value and the peer count stay in the snapshot at `components.<key>.inputs` (`{value, best, peers}`; diversity per dimension; product-level reliability/speed per target). `value` is proportional to the 8-target bill `costPer1kAllTargets` instead (methodology `[value] basis = "rank_all_targets"`, VALUE-ALL-RANK-1; since VALUE-FAIL-1, the owner's choice of 2026-11-18, `50 + 50 × log(median ÷ bill) ÷ log 4` kept between 0 and 100, the median being the bills' of the N networks of its kind and range with one: the median bill scores 50, each halving of a bill adds 25 points, 4 times cheaper or dearer than the median is 100 or 0, equal bills score the same; until then 100 × (N − rank + 1) ÷ N); the network's `valueRankAllTargets` is still its place among those N; null without a price (not counted in N). A network with no success on a card target is still priced and ranked, by a lower bound ("The lower-bound bill" below). Its inputs are `{value (the cost basis $/GB), cost_per_1k_all_targets, partial_cost_per_1k_all_targets, targets_counted_all_targets, missing_targets_all_targets, cost_is_lower_bound, browser_window, carried_over_all_targets, stale, page_bytes_all_targets (each card target's standard page, VALUE-FAIL-1), rank, ranked (N), peers}`; the API serves the bill, its figures and the rank from them (a build from before VALUE-ALL-RANK-1, without `cost_is_lower_bound`, gets the API's own `billOver` bill and rank) | data | ✱ |
+| `score.scoreState` / `scoredAt` *(added)* | `w.scores.balanced.state` (a code of the `score_state` set, `/v1/codes`: `ready`, `retained`, `expired`, `historical`, `incomplete`) / `scored_at` as ISO, the time of the score's value: a `retained`, `expired` or `historical` score is its last good value, from the build of `scoredAt` (EXPIRED-LASTGOOD-1). `scoredAt` is null without a value; both are null for a network without a score. The rankings and `/v1/home` rows carry the same two fields | data | |
+| `score.breakdown.*` | `w.scores.balanced.components.<key>.value`; all 8 keys always present. Each is a 0–100 ratio to the best network of the same proxy kind (100 × yours ÷ best, or best ÷ yours where lower is better), computed by the framework; the raw value, the leader's value and the peer count stay in the snapshot at `components.<key>.inputs` (`{value, best, peers}`; diversity per dimension; product-level reliability/speed per target). `value` is proportional to the 8-target bill `costPer1kAllTargets` instead (methodology `[value] basis = "rank_all_targets"`, VALUE-ALL-RANK-1; since VALUE-FAIL-1, the owner's choice of 2026-11-18, `50 + 50 × log(median ÷ bill) ÷ log 4` kept between 0 and 100, the median being the bills' of the N networks of its kind and range with one: the median bill scores 50, each halving of a bill adds 25 points, 4 times cheaper or dearer than the median is 100 or 0, equal bills score the same; until then 100 × (N − rank + 1) ÷ N); the network's `valueRankAllTargets` is still its place among those N; null without a price (not counted in N). A network with no success on a card target is still priced and ranked, by a lower bound ("The lower-bound bill" below). Its inputs are `{value (the cost basis $/GB), cost_per_1k_all_targets, partial_cost_per_1k_all_targets, targets_counted_all_targets, missing_targets_all_targets, cost_is_lower_bound, browser_window, carried_over_all_targets, stale, filled_targets (each card target costed from a longer range, `[{target, range}]`, VALUE-FILL-1), page_bytes_all_targets (each card target's standard page, VALUE-FAIL-1), rank, ranked (N), peers}`; the API serves the bill, its figures and the rank from them (a build from before VALUE-ALL-RANK-1, without `cost_is_lower_bound`, gets the API's own `billOver` bill and rank) | data | ✱ |
 | `pool`, `performance`, `pricing`, `trust`, `targets`, `series`, `ipSamples`, `incidents`, `geo`, `asns`, `overlap` | the headline category's measurement | as below | |
 | `reviews` (summary) | computed from `site.reviews` (`summariseReviews` of the website's `scripts/generate-demo-data.ts`, in the old `proxy-index-api` repository's history before the website was removed) | `mean`, `verifiedMean` when there are no (verified) reviews (the generator wrote 0) | ✱ |
 | `framework` *(added)* | `{provider: public.providers.id, products: [public.products.name]}` | | |
@@ -530,7 +531,7 @@ and `pricing-history` follow the catalog load.
 |---|---|---|---|
 | `pool.uniqueIps24h` / `uniqueIps30d` | `day.pool.unique_ips` / `w.pool.unique_ips` | data | |
 | `pool.claimedPoolSize` | `site.trust_signals.claimed_pool_size` | catalog | (null) |
-| `pool.churnRate`, `recurringShare` | `w.pool.churn_rate`, `recurring_share` | data | ✱ |
+| `pool.churnRate`, `recurringShare` | `w.pool.churn_rate` (the window's new IPs ÷ its unique IPs; "new" means not seen by the network in the previous 31 days: "Window statistics of a measured provider" below), `recurring_share` | data | ✱ |
 | `pool.countries`, `regions`, `cities`, `asns` | `w.pool.*` | data | |
 | `pool.requestsPerIp` | none | always | ✱ |
 | `performance.successScoreDelta24h`, `successScoreDelta30d` *(added)* | the 24h and 30d windows' `success_overall.score − success_overall.previous_score` ("Success score deltas" below) | data: no ranked score in this build or the previous one, or a snapshot from before `previous_score` | |
@@ -663,6 +664,16 @@ ISO code; UNREAD-TEXT-1, #977), so the charts shade real outages.
 For a v1 snapshot `incidentCount` and `downtimeMinutes` are null and `bands` is
 empty.
 
+**Churn: new means not seen in the previous 31 days** (IP-RETENTION). `churnRate`
+(`windowStats.churnRate` of each window, and `pool.churnRate`) is the window's new IPs ÷ its
+unique IPs. An IP is new when its first sighting by the network falls in the window, and the
+database keeps a network's IPs (`product_ips`) only 31 days after their last sighting. So an IP
+that the network has not seen in the previous 31 days counts as new, also one it saw before
+that: "new" is "not seen in the previous 31 days", no longer "never seen". The value changes
+only for IPs that come back after more than 31 days, from the first daily retention sweep on;
+no other field changes. The calculator's per-IP state (unique IPs, recurring share) already
+keeps 31 days.
+
 **Capped incident lists** (CAP-INCIDENTS-1). The snapshot lists only the newest 50
 outages overlapping the 30d window (`profile.incidents[]`), so in a window that reaches
 back past the oldest listed one, older outages are missing from the list.
@@ -732,6 +743,7 @@ network without a snapshot product, and wherever the window has no value):
 | `costPer1kAllTargets` | the range's 8-target bill (VALUE-ALL-2): the plain mean over the card targets of `targetCost` on the window's `targets[id].metrics` at the row's list rate, unrounded. Since VALUE-ALL-RANK-1 the calculation publishes it with the range's value component and the API serves that figure (`/v1/home` `insights.valueAll` the same); a lower bound when a card target has no success (`costIsLowerBound`). Null with `catalog` (no list rate) or `incomplete_targets` (a card target without a cost for another reason: no run or no wire bytes; in a build from before VALUE-ALL-RANK-1, also no success) |
 | `costIsLowerBound` | `true` when `costPer1kAllTargets` is a lower bound ("The lower-bound bill"), else `false` (also in a build from before VALUE-ALL-RANK-1); null without a snapshot product |
 | `carriedOverTargetsAllTargets` | COVERAGE-ALERT-1 (#1216): with the methodology's `[value] browser_window = "7d"` the 24h bill costs its browser card targets over the last 7 days and its HTTP targets over its own 24 hours (the 7d and 30d ranges are unchanged); this object lists each browser card target that had no run in the range but one in those 7 days, with the hours since that run (`{"amazon_pdp": 72.0}`): its figure is carried over, and the website shows a small "carried over" note. `{}` when none (every target ran in the range, or a build without the key); null without a snapshot product. With no run in 7 days the target is missing (`missingTargetsAllTargets`) as before |
+| `filledTargetsAllTargets` *(added, VALUE-FILL-1)* | `[{target, range}]`: each card target with no cost of its own in the window its cost is priced from (no run, or runs without wire bytes: a gap on our side), whose tries per success and wire bytes per try the bill takes from the network's shortest longer range that has a cost (the 24h range's HTTP targets 7d then 30d, its browser targets, priced over 7 days, 30d; the 7d range 30d), in card order (`{"target": "amazon_pdp", "range": "30d"}`). The bill is then over all the card targets, comparable with every other network's, and ranked like any other; the target is not in `missingTargetsAllTargets`. It is priced at the range's list rate and standard page, and a filled target's bytes count in the standard page only where no network measured it in the window. A target without a success is the network's own result and is never filled (it stays a lower bound); one with a cost in no range stays missing. `[]` when none (also in a build from before VALUE-FILL-1); null without a snapshot product. Also `/v1/home` `insights.valueAll.rows[].filledTargets`, the same list. The target's `byTarget` detail stays the range's own (no run) |
 | `successRateAllTargets` *(added)* | SUCCESS-ALL-1 (#1338, the owner's choice of 2026-11-18): the success rate behind `costPer1kAllTargets`, a fraction from 0 to 1: the plain mean over the 8 card targets of each one's successes ÷ completed tries, the same tries the bill prices (with `[value] browser_window` the 24h range's browser targets are the last 7 days', as the bill's), so each target weighs as in the bill. Not total successes ÷ total tries, which the HTTP targets' millions of tries would decide (Proxy-Cheap, 17 Nov production: 0.47, while its plain-HTTP rate is 0.83). The website's true-cost table shows it in its Success column. It is the one success rate served since SUCCESS-RATE-REMOVE-1 (#900). The headline `successScore` reads the same tries per target but scores each by its distance from the best network before averaging them (SUCCESS-ALL-8-1), so the two orders can differ. Null with `incomplete_targets` when a card target has no try in the range, and without a snapshot product. Also `/v1/home` `insights.valueAll.rows[].successRateAllTargets`, the same figure |
 | `partialCostPer1kAllTargets` | VALUE-ALL-PARTIAL-1: when some but not all card targets have their own cost, the same mean over the ones that do (`/v1/home` `insights.valueAll.rows[].partialCostPer1k`, the same published figure); set beside a lower-bound bill too; null by contract when every target has a cost, unpriced, or no target has a cost |
 | `targetsCountedAllTargets` | how many card targets have a cost (all of them when `costPer1kAllTargets` is set); null without a snapshot product |
@@ -805,6 +817,20 @@ The API's own computation (`billOver`) stays for a build from before it and for 
 detail (`byTarget`), which shows each target's own cost only, at the published standard pages
 (`mbPerTry` stays the network's own): a target counted at the kind's highest cost in a lower-bound
 bill keeps a null cost there (`no_successes`).
+
+**A filled target (VALUE-FILL-1).** A card target with no cost of its own in the window its cost
+is priced from, for a gap on our side (no run, or runs without wire bytes), takes its tries per
+success and wire bytes per try from the network's shortest longer range that has a cost: the 24h
+range's HTTP targets from 7d, then 30d; its browser targets (priced over 7 days) and the 7d
+range's targets from 30d. The calculation prices it at the range's list rate and standard page,
+counts it in the bill over all 8 targets (so the bill stays comparable with the other networks'
+8-target bills, and is ranked like any other), and lists it in the value component's
+`inputs.filled_targets` (`[{target, range}]`), which the API serves as
+`insights.valueAll.rows[].filledTargets` and the range figures' `filledTargetsAllTargets` (`[]`
+when none). A standard page counts a filled target's bytes only when no network of the kind
+measured the target in the window, so no other network's bill moves. A target without a success
+is the network's own result and is not filled; a target with a cost in no range stays missing.
+`byTarget` shows the range's own detail for a filled target (no run).
 
 ### The cost basis (COST-BASIS-200GB-1, item 15)
 
@@ -970,7 +996,9 @@ For a network, a target and a range (the window `w`):
   tunnel, including a 402 or 403 it answers to the tunnel request) plus
   `error_categories.proxy_auth` (a 407: the credentials refused). A dropped connection
   (`connection`), the gateway's own name not resolving (`dns`), a timeout, a challenge, a
-  block or any other status the target answered are not refusals.
+  block or any other status the target answered are not refusals; nor is the gateway's 502
+  saying its own authentication service failed (`gateway_auth`, #1589, also when
+  it answers the tunnel request): it fails every target alike.
 - null under 100 tries (the HTTP targets' scoring minimum), and in a snapshot without
   error categories.
 - `true` when `refused ÷ tries` is at least 0.90 and the network's other targets in the
@@ -1225,7 +1253,33 @@ internal; the Index Score, its breakdown, Speed and the ranks do not change.
   rule (a partial network out of the targets' bests, the shift and the rank)
   is a calculation change, planned with the next full recount. The chart's
   and sparklines' points (`success_score` {score, status}) carry no target
-  count and keep the calculation's values.
+  count and keep the calculation's values. Since PARTIAL-FILL-1 (#1539) a
+  range's partial score is first filled ("A filled score" below), and a
+  range's score still partial after it ranks last instead of null; a day's
+  keeps the rule above.
+- **A filled score (PARTIAL-FILL-1).** A card target missing from a range
+  had no try in it, and that is always a gap on our side (a network's
+  failures are still tries), for example a paused browser entry. So a
+  range's score that would be partial takes each missing card target's
+  score from the network's shortest longer range that has it (24h, then 7d,
+  then 30d; a held range's kept value counts): the value the per-target
+  table shows for that range ("Last 30d"). That target score is relative to
+  its own range's best networks (the 30d best, for example), so a filled
+  score is an approximation. `targets` and `weights` then hold all the
+  targets, the score is their weighted mean with the kind's offset, as for
+  a full score, `status` is `ranked`, and it is ranked with the full scores
+  by its value, counted in `rankedOf`. It never sets the best the kind's
+  scores are shifted to (as a partial or held score does not), never reads
+  above 10, and its `successScoreDelta` keeps the measured change.
+  `filled` lists the filled targets, `[{target, range}]` sorted by target,
+  `range` where the score came from; `[]` when nothing is filled (only on
+  `successScore`, not on `challengeScore`). A target with no score in any
+  longer range (a gap over 30 days, or a target never run) leaves the score
+  `partial` with what could be filled listed in `filled`: it ranks last,
+  every such network of the kind and range on the same place (the place
+  after the ranked ones), counted in `rankedOf`. A held range is not filled
+  and keeps its kept score. Days (`days[]`) are never filled ("Days'
+  scores"). A kind and range with no partial score is served as before.
 - **A place row's score**, `successScore = {score, rank, rankedOf, status}` on
   the rows of `/v1/places/{region|city}/{key}`: computed by the API,
   as `latencyRank` is, ranking the networks of the same kind at the place on
@@ -1506,7 +1560,11 @@ before it and count there too: a sum over `days[]` counts such a test twice.
   by default) and than another network of its kind that day has `status` `partial`, `rank` and `rankedOf` null, and sets
   no best: the kind's full days that day are shifted and ranked without it
   ("A partial score" above), so the last day and the 24h `successScore`
-  agree.
+  agree. A day is never filled from a longer range, unlike a range's score
+  ("A filled score", PARTIAL-FILL-1): a day our browser runs did not cover
+  stays partial, since a filled series would show days that were not
+  measured. So the last day can stay partial while the 24h `successScore`
+  is filled and ranked.
 - *Null*: the all-networks answer's days (`not_applicable`), and a day the
   snapshot has no score for (a build from before #916).
 
@@ -1938,7 +1996,8 @@ per build (3 + 12), each under 200 KB.
 `position` is the list order: measured
 networks by the `balanced` score of their product group for that
 range (`windows[range].scores.balanced`: `score`, `grade`, `rank`,
-`previous_rank`, the component values as `breakdown`), highest first; networks
+`previous_rank`, the component values as `breakdown`, `state` as `scoreState` and `scored_at` as
+`scoredAt`), highest first; networks
 without a score follow by name. `rank` stays the framework's rank among the ready
 networks of the same kind, so two kinds can each have a `rank` 1. `standing {rank, peers}` is
 the old site's `kindStanding` number: `rank`, or 1 for a network with a score alone in
@@ -2071,6 +2130,33 @@ the `/v1/changelog` movers compare with keeps one build a day with each network'
 Score, so a build with a held network is placed again by the same rule. A kind, cohort and
 range without a held network keeps the framework's ranks unchanged.
 
+**An expired score of a measured network (EXPIRED-LASTGOOD-1).** A range whose scores are not
+ready keeps its last good Atlas Score (`scoreState` `retained`) until its validity ends (the last
+measurement + 24 hours), then the framework marks it `expired`: the value stays, but the
+framework ranks only `ready` and `retained` scores, so the rank would read N/A. For a measured
+network (`measurementState.status` `measured`, or null) a range that is not ready is a gap on
+our side, never N/A: the API ranks its expired score with the ready and retained ones by its
+value (no floor), in the same ranking and numbering as above, and serves it with that value,
+`scoreState` `expired` and `scoredAt` (the time of the value), so a client can show it as old.
+Every row carries `scoreState` (`ready`, `retained`, `expired`, `historical`, `incomplete`; the
+`score_state` set of `/v1/codes`) and `scoredAt` (ISO; null without a value). A frozen network
+whose score had already expired when it froze has no stored rank to keep it at (HELD-RANK-1's
+floor), and a network we cannot measure is a gap on our side too: it is ranked the same way, by
+its value with no floor, and its `rank`, `standing.rank` and `previousRank` follow the rules of
+this paragraph (HELD-EXPIRED-RANK-1). A frozen score with a stored rank keeps the held rule, and a
+stopped one ranks last; an expired score without a value (never ready) stays
+unranked, and so does one whose value is by an earlier methodology (its `methodology_id` is not
+the snapshot's: a retained score of an earlier methodology is `historical`, unranked, and stays
+so when it expires, though the framework then marks it `expired`); the Success x/10, challenge, browser and target score ranks are not affected.
+`previousRank`: the framework's previous ranks of the other networks come from a ranking without
+a network that was already expired in the build before, so each network below such a network
+has its `previousRank` moved one place down per such network above it, and a network that kept
+its place is not shown moving; the expired network's own `previousRank` is the stored one (null
+after its first expired build). When an expired network turns ready again, the networks below
+it can show a one-place fall for that one build: the snapshot cannot tell a returning network
+from a new one. The `/v1/changelog` movers read an expired score in the rank history too and
+place that build by the same rule. A range without an expired score keeps the framework's ranks.
+
 **The success chart of a held range.** A day's success score is filed under the date holding
 most of its 24 hours ("Day scores"); a held 30d window's days run from `valuesAsOf` to
 `valuesAsOf`, so when `valuesAsOf` is before noon UTC no day is filed under the stop date and
@@ -2165,7 +2251,7 @@ when a row is priced (`catalog` otherwise). The plain-HTTP summary beside it
  "networks":[
  {"position":1,"slug":"net00","name":"Net 00","source":"measured","kind":"residential","kinds":["residential"],
   "rank":1,"peers":18,"standing":{"rank":1,"peers":18},"previousRank":2,
-  "score":91.4,"grade":"A","breakdown":{"reliability":96,"speed":88,"uptime":null,"...":null},
+  "score":91.4,"grade":"A","scoreState":"ready","scoredAt":"2026-11-03T08:55:00.000Z","breakdown":{"reliability":96,"speed":88,"uptime":null,"...":null},
   "latencyP50":1113,"latencyP90":2210,"latencyP99":4120,"latencyDeltaPct":-2.1,
   "uniqueIps":15320,"requests":102000,"uptimePct":99.9,"downtimeMinutes":1.4,"valueRankAllTargets":1,
   "listRate":3,"pricePerGb":4,"pricePerGbAtScale":3,
@@ -2179,7 +2265,7 @@ when a row is priced (`catalog` otherwise). The plain-HTTP summary beside it
   "browserOverall":{"camoufox":{"success":{"score":7.4,"rank":2,"rankedOf":9,"status":"ranked"}}}},
  {"position":21,"slug":"net20","name":"Net 20","source":"measured","kind":"residential","kinds":["residential"],
   "rank":null,"peers":null,"standing":{"rank":null,"peers":null},"previousRank":null,"score":null,
-  "grade":null,"breakdown":{"reliability":null,"...":null},"...":null,"valueRankAllTargets":null,
+  "grade":null,"scoreState":"incomplete","scoredAt":null,"breakdown":{"reliability":null,"...":null},"...":null,"valueRankAllTargets":null,
   "listRate":null,"hasTrial":null,"trialKind":null,"trend":[],"trendT":[],
   "browserOverall":null}]}
 ```
