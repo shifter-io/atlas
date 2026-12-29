@@ -3,10 +3,11 @@
 The hourly build measured every product group (product_windows.measure()) one after another
 on the calculation's one connection: ~290 s of Python in production while the database ran
 about one of the build's queries at a time. With calculate.workers N > 1 an incremental build
-forks N workers once its inputs are read (no helper thread runs then: the prefetcher is not
-started). A product is a task, taken one at a time by the next free worker, at most 2 x N tasks
-out at once (a worker holds one network at a time, and finished results wait for at most that
-many): it opens its own connection importing the build's snapshot
+measures in forked workers, at most N at once, once its inputs are read (no helper thread runs
+then: the prefetcher is not started). A product is a task and has a worker of its own, which ends
+with it. The N products with the most bucket rows start first, the others in the build's order,
+at most 2 x N products started and not yet written (_Forks): a finished result waits, pickled, for
+the products before it. A worker opens its own connection importing the build's snapshot
 (parallel_reads.snapshot_connection()) for the product's geo rows and missed windows' inputs,
 measures its groups and writes nothing: it returns each group with its windows, its fleet members
 and its lists to write (Incremental.deferred), in one pickle, so a window's list reference is
@@ -19,8 +20,12 @@ A forked worker shares the build's memory until it writes a page, and reading an
 reference count: so the build makes each network's objects together (the runs and the pulse
 buckets are read network by network, each group's bucket rows made group by group), and a worker
 copies the pages of its own networks rather than of every one (CALC-SCALE-1: 2 GB a worker at 19 h
-of data, when they were made in time order). Each pool prints a timing line "calculate workers"
-with its workers' largest and total private memory.
+of data, when they were made in time order). The copies are given back only when the worker ends,
+so a worker measures one product (CALC-MEM-3: kept for the whole phase, each held the copies of
+every product it had measured, 6 GiB after 37 min and rising): the workers together hold at most
+N times the largest product's copies. Each product prints a timing line "calculate product" with
+its worker's seconds and private memory at its end, and each phase one, "calculate workers", with
+its workers' largest private memory and the sum of them all (one after another, not held at once).
 
 A worker's snapshot holds what was committed when the build began, not the build's own writes.
 Its reads (geo rollups, observations, enrichment, product IPs, runs) are all committed before the
@@ -29,7 +34,7 @@ what went stale since rollups.fill()); when it recounted any, the build measures
 process, where they are seen.
 
 The network summaries (network.summaries(): Python over every bucket row of each network) are
-made the same way, a network a task; they read nothing from the database. Each
+made the same way, a network a task and a worker; they read nothing from the database. Each
 window's "_lead" (its headline group's window) is put back here, to the build's own group.
 """
 
@@ -37,13 +42,16 @@ from __future__ import annotations
 
 import gc
 import multiprocessing
-import os
+import pickle
 import signal
 import sys
 import time
+import traceback
 from collections import deque
+from contextlib import closing
 from datetime import timedelta
 from functools import partial
+from multiprocessing.connection import wait
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,7 +62,6 @@ from . import browser, network, parallel_reads, product_windows
 from .aggregate import in_window
 
 MOST = 32  # calculate.workers at most
-_END = object()  # no task left (_bounded())
 _STATE = {}  # what the forked workers inherit: the build's step, groups and snapshot
 
 
@@ -99,13 +106,11 @@ class Measure:
         n = min(self.n, len(products))
         print(f"calculate: {n} workers for {len(products)} products", file=sys.stderr)
         measured = {}
+        rows = [sum(len(step.bucket_groups.get(key, ())) for key in keys) for keys in products]
         try:  # a product a task, its lists written as it comes back, in the build's order
-            for keys, part in zip(products, self._run(_measured, products, n), strict=True):
-                for key in keys:  # one process's order: the same list ids
-                    group, members, unwritten = part[key]
-                    if unwritten is not None:
-                        step.source.write_deferred(unwritten, step.build_id)
-                    measured[key] = (group, members)
+            with closing(self._run(_measured, products, n, rows)) as parts:
+                for keys, part in zip(products, parts, strict=True):
+                    measured |= _written(step, keys, part)
         finally:
             _STATE.clear()
         for keys in products:  # the workers are gone: no page of theirs is copied
@@ -134,27 +139,28 @@ class Measure:
             entries.append(entry)
         return entries
 
-    def _run(self, work, tasks, n):
-        """work(task) of each task, in order, each as it comes back from n forked workers taking
-        one task at a time (FORK); then a timing line "calculate workers" with the workers'
-        largest private memory (MB) and the total of each worker's largest."""
-        began, private = time.monotonic(), {}
-        if not self.FORK:
-            found = (_private(work, task) for task in tasks)
-        else:
+    def _run(self, work, tasks, n, rows=None):
+        """work(task) of each task, in order, each from a forked worker of its own, at most n at
+        once (FORK); then a timing line "calculate workers" with the workers' largest private
+        memory (MB) and the sum of them all. rows: the products' bucket rows (each task a
+        product's group keys): the largest start first, and each prints its own line."""
+        began, private = time.monotonic(), []
+        if self.FORK:
             gc.freeze()  # the workers leave the build's objects unscanned: fewer copied pages
-            pool = _pool(n)
-            found = _bounded(pool, partial(_private, work), tasks, 2 * n)
+            found = _Forks(partial(_private, work), tasks, _order(rows or [0] * len(tasks), n), n)
+            results = found.results()
+        else:
+            results = (_private(work, task) for task in tasks)
         try:
-            for part, (pid, mb) in found:
-                private[pid] = max(private.get(pid, 0), mb)
+            for task, (part, seconds, mb) in zip(tasks, results, strict=True):
+                private.append(mb)
+                if rows:
+                    product = task[0][0]
+                    timing.line("calculate", "product", seconds, product=product, private_mb=mb)
                 yield part
-            if self.FORK:  # each worker ends at the end of its queue: no signal needed
-                pool.close()
-                pool.join()
         finally:
             if self.FORK:  # after an error: the workers left are killed (SIGTERM)
-                pool.terminate()
+                found.end()
                 gc.unfreeze()
         timing.line(
             "calculate",
@@ -162,48 +168,140 @@ class Measure:
             time.monotonic() - began,
             step=work.__name__.strip("_"),
             workers=n,
-            private_mb=max(private.values(), default=0),
-            private_total_mb=sum(private.values()),
+            private_mb=max(private, default=0),
+            private_total_mb=sum(private),
         )
 
 
-def _pool(n):
-    """n forked workers that a SIGTERM ends whatever this process does on one (PUBLIC-CI-FORK-
-    HANG-1): a fork copies this process's handler, and terminate() holds the workers' task queue
-    and waits for each worker to end, so a worker whose inherited handler returns (asyncio's,
-    which only wakes this process's loop) waited forever. SIGTERM is blocked over the fork,
-    so a worker is forked with it blocked and takes it only once _started() has made it fatal."""
+def _order(rows, n):
+    """The order the tasks start in: the n with the most rows, largest first, then the others in
+    their own order. Largest first throughout would hold every result until a small first task,
+    started last, is done."""
+    first = sorted(range(len(rows)), key=lambda i: -rows[i])[:n]
+    return [*first, *(i for i in range(len(rows)) if i not in first)]
+
+
+class _Forks:
+    """work(task) of each task in a worker of its own, forked from this thread, so with the
+    build's pages as they are now, and gone, its copies with it, once its result is read: at most
+    n at once, started in `order` (_order()), at most 2 x n started whose result is not yet taken.
+    The next result to take is always one of the first n or the next to start, so none waits for
+    a worker that cannot start."""
+
+    def __init__(self, work, tasks, order, n):
+        self.work, self.tasks, self.n = work, tasks, n
+        self.order = deque(order)
+        self.running = {}  # a worker's pipe -> (its task's index, its process)
+        self.done = {}  # a task's index -> its pickled result, not yet taken
+
+    def results(self):
+        """Each task's result, in the tasks' order. While one is waited for, every running
+        worker's pipe is read: none waits on a full pipe for an earlier task."""
+        for i in range(len(self.tasks)):
+            self._start()
+            while i not in self.done:
+                self._collect(wait(list(self.running)))
+                self._start()
+            self._collect(wait(list(self.running), 0))
+            self._start()  # they work while the caller writes this one, still one of the 2 x n
+            yield pickle.loads(self.done.pop(i))
+
+    def _start(self):
+        n = self.n
+        while self.order and len(self.running) < n and len(self.running) + len(self.done) < 2 * n:
+            i = self.order.popleft()
+            reader, process = _fork(self.work, self.tasks[i])
+            self.running[reader] = (i, process)
+
+    def _collect(self, readers):
+        """Read the ready workers' results and wait for each to end; a failed task's error, or a
+        worker that ended without a result (killed, out of memory), is raised here."""
+        for reader in readers:
+            i, process = self.running[reader]
+            try:
+                ok = reader.recv_bytes() == b"ok"
+                found = reader.recv_bytes()
+            except (EOFError, OSError) as e:
+                process.join()
+                text = f"calculate: a worker ended with exit code {process.exitcode}, no result"
+                raise RuntimeError(f"{text}: task {self.tasks[i]}") from e
+            process.join()
+            reader.close()
+            del self.running[reader]
+            if not ok:
+                raise pickle.loads(found)
+            self.done[i] = found
+
+    def end(self):
+        """Kill the workers left, if any."""
+        for _, process in self.running.values():
+            process.terminate()
+        for reader, (_, process) in self.running.items():
+            process.join()
+            reader.close()
+        self.running.clear()
+
+
+def _fork(work, task):
+    """(the pipe its result comes from, the process) of a forked worker doing work(task), which a
+    SIGTERM ends whatever this process does on one (PUBLIC-CI-FORK-HANG-1): a fork copies this
+    process's handler, and a worker whose inherited handler returns (asyncio's, which only wakes
+    this process's loop) outlived end()'s SIGTERM, which waited forever. SIGTERM is blocked over
+    the fork, so a worker is forked with it blocked and takes it only once _started() has made it
+    fatal."""
+    context = multiprocessing.get_context("fork")
+    reader, writer = context.Pipe(duplex=False)
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
-        return multiprocessing.get_context("fork").Pool(n, _started, (blocked,))
+        args = (work, task, (reader, writer), blocked)
+        process = context.Process(target=_worker, args=args, daemon=True)
+        process.start()
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+        writer.close()  # the worker's copy is the only one: its end is this pipe's end
+    return reader, process
+
+
+def _worker(work, task, pipe, mask):
+    """A forked worker: work(task)'s result into its pipe, or its error."""
+    _started(mask)
+    reader, writer = pipe
+    reader.close()  # else, the build killed, a worker would wait forever to write to itself
+    gc.freeze()  # also the results the build took in since _run() froze its objects
+    try:
+        ok, found = b"ok", pickle.dumps(work(task))
+    except Exception as e:
+        ok, found = b"error", _pickled_error(e)
+    writer.send_bytes(ok)
+    writer.send_bytes(found)
+
+
+def _pickled_error(e):
+    """e with the worker's traceback as a note; its text when it does not come back from pickle."""
+    text = traceback.format_exc()
+    try:
+        e.add_note(text)
+        found = pickle.dumps(e)
+        pickle.loads(found)
+    except Exception:
+        return pickle.dumps(RuntimeError(text))
+    return found
 
 
 def _started(mask):
     """A forked worker's start: SIGTERM ends it, no signal wakes the build's loop (the wakeup
-    fd it inherited), then this process's own signal mask (`mask`, from before _pool()) without
+    fd it inherited), then this process's own signal mask (`mask`, from before _fork()) without
     SIGTERM, also when the build had it blocked."""
     signal.set_wakeup_fd(-1)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_SETMASK, mask - {signal.SIGTERM})
 
 
-def _bounded(pool, work, tasks, most):
-    """work(task) of each task from pool, in order, with at most `most` tasks out at once: a
-    result waiting behind a slower earlier one holds back the next submissions."""
-    tasks, out = iter(tasks), deque()
-    while True:
-        while len(out) < most and (task := next(tasks, _END)) is not _END:
-            out.append(pool.apply_async(work, (task,)))
-        if not out:
-            return
-        yield out.popleft().get()
-
-
 def _private(work, task):
-    """(work(task), (this process, its private memory in MB once it is done))."""
-    return work(task), (os.getpid(), private_mb())
+    """(work(task), its seconds, this process's private memory in MB once it is done)."""
+    began = time.monotonic()
+    found = work(task)
+    return found, time.monotonic() - began, private_mb()
 
 
 def private_mb():
@@ -258,6 +356,18 @@ def _summarized(share):
             w["_lead"] = None
         summarized[i] = (entry, lead)
     return summarized
+
+
+def _written(step, keys, part):
+    """Write the lists of a product's groups (_measured()'s part) in one process's order, so with
+    the same list ids: {key: (group, its fleet members)}."""
+    found = {}
+    for key in keys:
+        group, members, unwritten = part[key]
+        if unwritten is not None:
+            step.source.write_deferred(unwritten, step.build_id)
+        found[key] = (group, members)
+    return found
 
 
 def _apply(step, key, p, measured):
