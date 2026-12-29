@@ -110,11 +110,7 @@ class Measure:
         try:  # a product a task, its lists written as it comes back, in the build's order
             with closing(self._run(_measured, products, n, rows)) as parts:
                 for keys, part in zip(products, parts, strict=True):
-                    for key in keys:  # one process's order: the same list ids
-                        group, members, unwritten = part[key]
-                        if unwritten is not None:
-                            step.source.write_deferred(unwritten, step.build_id)
-                        measured[key] = (group, members)
+                    measured |= _written(step, keys, part)
         finally:
             _STATE.clear()
         for keys in products:  # the workers are gone: no page of theirs is copied
@@ -360,6 +356,18 @@ def _summarized(share):
             w["_lead"] = None
         summarized[i] = (entry, lead)
     return summarized
+
+
+def _written(step, keys, part):
+    """Write the lists of a product's groups (_measured()'s part) in one process's order, so with
+    the same list ids: {key: (group, its fleet members)}."""
+    found = {}
+    for key in keys:
+        group, members, unwritten = part[key]
+        if unwritten is not None:
+            step.source.write_deferred(unwritten, step.build_id)
+        found[key] = (group, members)
+    return found
 
 
 def _apply(step, key, p, measured):
