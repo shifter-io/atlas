@@ -220,6 +220,7 @@ def test_settings_and_their_bounds(database, capsys, monkeypatch):
             "point_rows": 20_000_000,
             "work_mem": "256MB",
             "heavy_work_mem": "1GB",
+            "rank_work_mem": "4GB",
             "max_parallel_memory": "6GB",
         }
         write_settings(conn, {"calculate.parallel_reads": 16, "calculate.work_mem": "512MB"})
@@ -234,11 +235,14 @@ def test_settings_and_their_bounds(database, capsys, monkeypatch):
         write_settings(conn, {"calculate.heavy_rows": 10**12, "calculate.heavy_work_mem": "1 GB"})
         with pytest.raises(ValueError, match="Invalid memory setting '1 GB'"):
             parallel_reads.settings(conn)
+        write_settings(conn, {"calculate.heavy_work_mem": "1GB", "calculate.rank_work_mem": "4G"})
+        with pytest.raises(ValueError, match="Invalid memory setting '4G'"):
+            parallel_reads.settings(conn)
+        write_settings(conn, {"calculate.rank_work_mem": "4GB"})
         for wrong in ("256 MB", "1PB", "32kB", 256, "MB", "١MB"):
             with pytest.raises(ValueError, match="Invalid memory setting"):
                 parallel_reads.memory_bytes(wrong)
         assert parallel_reads.memory_bytes("64kB") == 2**16
-        write_settings(conn, {"calculate.heavy_work_mem": "1GB"})
         # 16 x 512MB x 2 would pass the 6GB maximum: lowered to 6 light helpers.
         with parallel_reads.Prefetcher(conn) as prefetch:
             prefetch.configure()
