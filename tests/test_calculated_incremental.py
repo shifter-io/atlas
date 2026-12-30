@@ -268,6 +268,50 @@ async def test_a_hit_window_returns_no_observation_row(database, tmp_path, monke
     assert json.dumps(a) == json.dumps(b), first_difference(a, b)
 
 
+@pytest.mark.asyncio
+async def test_a_run_without_an_observation_is_not_counted_in_a_window(
+    database, tmp_path, monkeypatch
+):
+    """WINDOW-RUNS-1: a pulse stores no observation (PULSE-COUNTERS-1), so the statement that
+    counts its group's missed windows is not given its run; a batch run that has some is. Every
+    figure equals the full calculation's, also for a group none of whose runs has any."""
+    end = floor_hour(datetime.now(UTC)) + HOUR
+    h = History(database, tmp_path, end)
+    daily = await h.daily("alpha", "us", 22 * HOUR)
+    census = await h.scheduled("census", "alpha", 30 * HOUR)
+    pulses = [await h.scheduled("pulse", "alpha", 5 * HOUR)]
+    pulses.append(await h.scheduled("pulse", "beta", 4 * HOUR))
+    with connect(database) as conn:
+        conn.execute("DELETE FROM ip_observations WHERE run_key=ANY(%s)", (pulses,))
+    given, original = {}, incremental.window_inputs
+
+    def counted(conn, specs, **mode):
+        given.update({spec.key: (set(spec.runs), set(spec.asked)) for spec in specs})
+        return original(conn, specs, **mode)
+
+    monkeypatch.setattr(incremental, "window_inputs", counted)
+    payload = assert_equal(database, lenient_policy(tmp_path), end)
+    scheduled = {
+        (p["product_id"], p["cohort"]): p
+        for p in payload["products"]
+        if p["criteria"].get("schedule") == "census_pulse"
+    }
+    assert len(scheduled) == 2  # alpha's and beta's
+    runs = {hours: [] for hours in (24, 168, 720)}
+    for (group, hours), (keys, asked) in given.items():
+        assert keys == asked
+        if group in scheduled:
+            runs[hours].append(keys)
+        else:
+            assert keys == {daily}
+    assert all(sorted(found, key=len) == [set(), {census}] for found in runs.values())
+    beta = next(p for p in scheduled.values() if p["provider"] == "beta")  # only its pulse
+    assert set(beta["windows"]) == {"24h", "7d", "30d"}
+    for window in beta["windows"].values():
+        assert window["pool"]["unique_ips"] == window["pool"]["observations"] == 0
+        assert window["metrics"]["completed"] > 0  # its requests are still counted
+
+
 def test_the_run_filter_is_the_outer_querys():
     """releases.RUN_OBSERVATIONS filters the observations themselves, not the release CTE."""
     query = releases.RUN_OBSERVATIONS
