@@ -49,7 +49,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 
-from .. import sizing
+from .. import sizing, timing
 from . import parts
 from .aggregate import BREAKDOWNS
 from .list_write import INSERT, LIST_ROW_COLUMNS
@@ -257,15 +257,17 @@ def _write_merged(conn, build_id, windows):
     would be an earlier window's (_same()) names that list instead."""
     if not windows:
         return {}
-    cur = conn.cursor(row_factory=tuple_row)
+    cur, lap = conn.cursor(row_factory=tuple_row), timing.laps("calculate")
     same = _same(cur, windows)
     own = [w for w in range(len(windows)) if w not in same]
     cur.execute(MERGED)
     pairs = [(w, list_id) for w in own for list_id in windows[w][3]]
     with _rank_memory(conn):
         cur.execute(MERGE_ALL, [list(column) for column in zip(*pairs, strict=True)])
+    lap("store_merge")
     cur.execute("ANALYZE network_rows")
     heads = cur.execute(HEADS, (own,)).fetchall()
+    lap("store_heads")
     hours = [windows[w][2] for w in own]
     columns = [[windows[w][1] for w in own], [COHORT] * len(own), hours, [None] * len(own)]
     columns += [[h[1] for h in heads], [Jsonb(h[2]) for h in heads], [Jsonb({})] * len(own)]
@@ -274,6 +276,7 @@ def _write_merged(conn, build_id, windows):
     with _rank_memory(conn):
         cur.execute(MERGED_RANKED, {"windows": own, "kinds": kinds, "hours": hours, "ids": ids})
     cur.execute("DROP TABLE network_rows")
+    lap("store_ranks")
     written = {
         windows[w][0]: (list_id, entries, places)
         for w, list_id, (_, _, entries, places) in zip(own, ids, heads, strict=True)
@@ -358,5 +361,7 @@ def restore(conn):
 
 def collect(conn):
     """Delete the lists retention no longer keeps, their rows first; return how many lists."""
-    conn.execute(f"DELETE FROM calculated_list_rows WHERE list_id IN ({ORPHANS})")
+    lap = timing.laps("calculate")
+    rows = conn.execute(f"DELETE FROM calculated_list_rows WHERE list_id IN ({ORPHANS})").rowcount
+    lap("prune_lists", rows=rows)
     return conn.execute(f"DELETE FROM calculated_lists WHERE list_id IN ({ORPHANS})").rowcount

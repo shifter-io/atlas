@@ -34,6 +34,15 @@ TABLES = (
 # run ranges' created_at (hourly.py); the snapshots (store.read()) hold generated_at.
 CLOCK = ("created_at", "last_used", "updated_at", "computed_at", "digest")
 
+# A build's timing lines in order: each step's parts, then the step (CALC-TIME-1).
+STAGES = """rollups
+read_scheduled read_runs read_buckets read_releases read_signatures read_hits read_stale
+read_slices read_points read_carried windows read_fingerprint read
+build_group build_measure build_lists build_fleet build_targets ip_state build_kinds
+build_cohorts build_networks build
+store_estimates store_groups store_merge store_heads store_ranks store_attach store_parts
+store_fill store prune""".split()
+
 
 def rows(database):
     """Every calculated_* row (but the snapshots, read with store.read()), without the clock's
@@ -87,7 +96,7 @@ async def test_parallel_reads_equal_the_serial_reads(
         assert re.search(r"calculate: temp written \d+ MB", out.err)
         # Each stage's timing line (a build passing midnight also moves the IP state there).
         stages = [row.split()[2] for row in timing.lines(out.err) if " day=" not in row]
-        assert stages == ["rollups", "read", "ip_state", "build", "store", "prune"]
+        assert stages == STAGES
         assert len(opened) == before + 1 + k and all(c.closed for c in opened)
         parallel = json.loads(out.out)
         a = without(store.read(database, serial["snapshot_id"]))
