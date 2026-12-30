@@ -102,19 +102,36 @@ unless it is told the branch: `--release vN`, only together with `--ref <the exa
 (RELEASE-V24-1). With it the script fetches `release/vN` every time and refuses a commit not on
 that branch (a commit only on main too) and one whose `SCHEMA_VERSION` is not N; the full run,
 `--migrate-only` and `--api-only` all check it. Without it nothing changes: a commit off main is
-refused. A release never migrates:
+refused. A release never migrates the storage layer; its calculated layer (derived data, which the
+builds make again) it migrates with `--migrate-only` (RELEASE-MIGRATE-1). Both modes compare each
+layer's version and checksum in the database, read-only with the live venv, with the commit's,
+read from git, and print them; each table must hold exactly one row. They stop, with nothing
+changed, on any storage difference, on a calculated layer ahead of the commit's (naming the down
+steps) and on one the commit does not know. The order:
 
 1. `bash scripts/server-setup.sh <env> --ref <commit> --release vN --migrate-only` comes first.
-   It compares the database's storage schema and calculated layer, read-only with the live venv,
-   with the commit's (version and checksum, read from git: no code of the commit runs, no
-   temporary venv). Each table must hold exactly the commit's one row: then it prints `nothing to
-   migrate (schema N)` and exits 0. Anything else stops it, naming the layer and both values,
-   with nothing changed; it never runs `db-migrate`, and needs no stopped orchestrator.
-2. `bash scripts/server-setup.sh <env> --ref <commit> --release vN`: the full deploy. Any schema
-   difference stops it (`database 25 against 24`), never with the migrate-first order.
+   Both layers equal: it prints `nothing to migrate (schema N, calculated M)` and exits 0, and
+   needs no stopped orchestrator. The storage layers equal and the calculated layer behind by
+   steps the commit knows: it migrates that layer as "A release with a schema migration" above
+   describes (the orchestrator stopped and the calculation finished first, the commit's own code
+   in a temporary venv, `lock_timeout=3s`, 3 tries), then checks and prints both layers again.
+2. `bash scripts/server-setup.sh <env> --ref <commit> --release vN`: the full deploy. A calculated
+   layer still behind stops it: run `--migrate-only --release vN` first. If step 1 stopped the
+   orchestrator, start it after this step and check that the next calculation passes.
+   `--dry-run` with either command prints both layers and what a real run would do, a stop
+   included; it needs no stopped orchestrator, and it does not fetch, so the commit must already
+   be known there.
 3. The operator checks that the tag dereferences to the commit passed (`git rev-parse
-   vN-rK^{commit}`). The rollback is a plain run at production's previous commit (no schema
-   change either way). The down steps stay those on main.
+   vN-rK^{commit}`).
+
+The rollback is a full run at production's previous commit (with `--release vN` when that commit is
+on the release branch). When the release migrated the calculated layer, its down steps come first:
+stop the orchestrator, check that no calculation runs, run each step (for calculated v25
+`scripts/db/down-calc-v25-to-v24.sql`), its dry run and then `-v apply=1`, run the full
+`server-setup.sh` at the previous commit, start. The down steps are always taken from main, never
+from the commit going back to, which is older than they are: with `--release vN`, a run at that
+commit before them stops and names each file, in order, at main's exact commit (`git show
+<sha>:<file>` prints the text to run), or says that no down step exists.
 
 ## Before asking for a production deploy
 
