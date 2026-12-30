@@ -232,6 +232,9 @@ DEFAULTS: dict[str, Any] = {
     # most this many estimated observation rows each.
     "calculate.point_rows": 20_000_000,
     "calculate.max_parallel_memory": "6GB",
+    # The closed hours' batch-run totals (calculated/hour_totals.py, HOUR-TOTALS-1): "off", or
+    # "shadow": each hourly build keeps them and compares them once a UTC day; no figure reads them.
+    "calculate.hour_totals": "off",
     # The hourly ingest (INGEST-SCALE-1): daily tests per transaction, transactions at once, the
     # worker processes they go over and the bytes in flight. None: sized to the machine.
     "ingest.batch": 20,

@@ -248,6 +248,34 @@ CREATE INDEX IF NOT EXISTS calculated_pulse_buckets_hour ON calculated_pulse_buc
 CREATE TABLE IF NOT EXISTS calculated_pulse_rollups (
  hour timestamptz PRIMARY KEY, through_run bigint NOT NULL, loose bigint[] NOT NULL
 );
+-- The closed hours' batch-run buckets added up once (HOUR-TOTALS-1, calculated v25,
+-- hour_totals.py), a shadow no figure reads yet: per hour, network product and what else a reader tells rows apart
+-- by, their counters, errors and latency bins (ms ascending, n their counts), the hour's 5-minute
+-- buckets that hold one (mask) and the newest last_observed; the latency target's bins also per
+-- country; and per hour its runs with their buckets and answers left out, and the digests of its
+-- rows and of what decided the sums. Hours over a day older than the window are deleted.
+CREATE TABLE IF NOT EXISTS calculated_hour_cells (
+ hour timestamptz NOT NULL, product_id integer NOT NULL, slot timestamptz NOT NULL,
+ target text NOT NULL, test text NOT NULL, role text NOT NULL, light boolean NOT NULL,
+ loaded boolean NOT NULL, outcome boolean NOT NULL, census bigint[] NOT NULL,
+ mask smallint NOT NULL, last_observed timestamptz NOT NULL, completed bigint NOT NULL,
+ successes bigint NOT NULL, response_body_bytes bigint NOT NULL, challenges bigint NOT NULL,
+ blocks bigint NOT NULL, timeouts bigint NOT NULL, proxy_errors bigint NOT NULL,
+ bytes_up bigint NOT NULL, bytes_down bigint NOT NULL, errors jsonb NOT NULL,
+ ms integer[] NOT NULL, n bigint[] NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calculated_hour_cells_hour ON calculated_hour_cells(hour);
+CREATE TABLE IF NOT EXISTS calculated_hour_countries (
+ hour timestamptz NOT NULL, product_id integer NOT NULL, slot timestamptz NOT NULL,
+ country text, region text, concurrency integer, test text NOT NULL, light boolean NOT NULL,
+ loaded boolean NOT NULL, during_census boolean NOT NULL, successes bigint NOT NULL,
+ ms integer[] NOT NULL, n integer[] NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calculated_hour_countries_hour ON calculated_hour_countries(hour);
+CREATE TABLE IF NOT EXISTS calculated_hour_marks (
+ hour timestamptz PRIMARY KEY, state text NOT NULL, digest text NOT NULL, runs bigint[] NOT NULL,
+ masks smallint[] NOT NULL, left_out integer[] NOT NULL
+);
 CREATE TABLE IF NOT EXISTS calculated_series (
  result_id bigint NOT NULL REFERENCES calculated_windows(result_id),
  bucket_start timestamptz NOT NULL,

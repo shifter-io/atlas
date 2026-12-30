@@ -72,6 +72,7 @@ FACTS = (
     ("calculated_geo_hours", f"{HOUR} OR {ROLLED.format('calculated_geo_rollups')}"),
     ("calculated_pulse_buckets", f"{HOUR} OR {ROLLED.format('calculated_pulse_rollups')}"),
     ("calculated_geo_rollups", f"{HOUR} OR through_run>%(run)s"),
+    *((f"calculated_hour_{t}", HOUR) for t in ("cells", "countries", "marks")),
     ("calculated_pulse_rollups", f"{HOUR} OR through_run>%(run)s"),
     ("calculated_bucket_ips", HOURS.format("bucket_start")),
     ("calculated_ip_last_seen", HOURS.format("last_seen")),

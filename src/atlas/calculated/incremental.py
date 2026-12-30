@@ -208,7 +208,7 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
     rule = policy.country_verdicts(config)
     scheduled = reader(conn, as_of, latency_target(config), rule=rule)
     lap("read_scheduled")
-    common = {"evidence": evidence, "scheduled": scheduled}
+    common = {"evidence": evidence, "scheduled": scheduled, "left_out": {}}  # _measured()
     margin = start - timedelta(days=1)
     counting = verdicts.bounds(margin, as_of, rule)
     if mode == "full":
@@ -234,7 +234,8 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         lap("read_runs")
         buckets = counted_only(runs, _buckets(conn, start, as_of, mode == "recount"))
         buckets = browser.horizon(config, runs, buckets, start)
-        buckets = _measured(config, runs, browser.excluded(config, runs, buckets), scheduled)
+        buckets = browser.excluded(config, runs, buckets)
+        buckets = _measured(config, runs, buckets, scheduled, common["left_out"])
         lap("read_buckets")
         active = sorted({b["run_key"] for b in buckets})
         release = used_releases(
@@ -270,11 +271,12 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
     return Inputs(source=source, fingerprint=fingerprint, as_of=as_of, **common, **fields)
 
 
-def _measured(config, runs, buckets, scheduled):
+def _measured(config, runs, buckets, scheduled, left=None):
     """The bucket rows and, in place, the pulse slots without the gateway's "no exit" 404s of
     the methodology's [no_exit_answers] (no_exit_answers.py), in both modes; the rows' timeouts
-    in their latency histograms at their runs' limit (timeout_latency.py)."""
-    buckets, gone = no_exit_answers.exclude(config, runs, buckets)
+    in their latency histograms at their runs' limit (timeout_latency.py). left gets the 404s
+    left out per run and bucket (hour_totals.py)."""
+    buckets, gone = no_exit_answers.exclude(config, runs, buckets, left)
     scheduled["pulses"] = no_exit_answers.slots(scheduled["pulses"], gone)
     return timeout_latency.counted(config, runs, buckets)
 
