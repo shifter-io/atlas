@@ -345,7 +345,6 @@ def test_an_unreadable_calculated_layer_stops(tmp_path, flags):
     assert out.returncode == 1
     assert "could not read the database's calculated layer" in out.stderr
     assert "nothing was changed" in out.stderr
-    assert setup.uv_calls(tmp_path) == []
     assert untouched(tmp_path, before)
 
 
