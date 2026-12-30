@@ -18,10 +18,10 @@ from types import SimpleNamespace
 import psycopg
 import pytest
 from psycopg import sql
-from test_refused_runs_correction import psql
 
 from atlas import dbserver
 from atlas.calculated import hour_totals
+from atlas.calculated.store import V24_CHECKSUM
 from atlas.calculated.store import initialize as initialize_calculated
 from atlas.cli import main
 from atlas.dbserver import Roles
@@ -40,7 +40,6 @@ FUNCTIONS |= {"stored_run_summary", "test_event_buckets_add"}
 API_TABLES = api_tables()
 MIGRATIONS = Path(__file__).resolve().parents[1] / "api" / "internal" / "store" / "migrations"
 SITE_SCHEMA = MIGRATIONS / "0001_site_schema.sql"
-DOWN_CALC = Path(__file__).resolve().parents[1] / "scripts/db/down-calc-v25-to-v24.sql"
 JAN, FEB = datetime(2026, 1, 15, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
 
 
@@ -220,10 +219,11 @@ def test_only_the_calculations_role_uses_the_hour_totals(server):
     and the ingest role get nothing."""
     roles, files = server.roles, server.files
     apply(server, check(files["superuser"], roles)["gaps"])
-    done = psql(files[roles.admin], ["-v", "apply=1", "-f", str(DOWN_CALC)])
-    assert done.returncode == 0, done.stderr
-    assert migrate(files[roles.admin])["from_calculated_schema_version"] == 24
     tables = (*hour_totals.TABLES, hour_totals.MARKS)
+    with dbserver.connect(files[roles.admin], autocommit=True) as conn:  # a v24 layer again
+        conn.execute(f"DROP TABLE {','.join(tables)}")
+        conn.execute("UPDATE calculation_schema SET version=24,checksum=%s", (V24_CHECKSUM,))
+    assert migrate(files[roles.admin])["from_calculated_schema_version"] == 24
     held = (
         "SELECT ARRAY(SELECT p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE',"
         "'REFERENCES','TRIGGER','MAINTAIN']) p WHERE has_table_privilege(%s::name,%s,p))"
