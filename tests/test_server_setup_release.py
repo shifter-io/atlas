@@ -23,6 +23,7 @@ from test_server_setup_migrate import SYSTEMCTL, migrations, no_install, snapsho
 SCHEMA, CALCULATED = "CREATE TABLE s();\n", "CREATE TABLE c();\n"
 S, C, C2 = (hashlib.sha256(t.encode()).hexdigest() for t in (SCHEMA, CALCULATED, "v2"))
 DOWN = ["scripts/db/down-calc-v5-to-v4.sql", "scripts/db/down-calc-v4-to-v3.sql"]
+LAYERS_FILE = setup.TEMPLATES / "release-layers.sh"
 RELEASE = ("--release", "v7")
 MIGRATE = ("--migrate-only", *RELEASE)
 UNITS = ["atlas-staging-orchestrator.service", "atlas-staging-calculate.scope"]
@@ -266,6 +267,22 @@ def test_a_calculated_layer_ahead_stops_both_modes(tmp_path, version, flags):
     assert untouched(tmp_path, before)
 
 
+@pytest.mark.parametrize("flags", [MIGRATE, RELEASE])
+def test_a_missing_release_file_stops_both_modes(tmp_path, monkeypatch, flags):
+    """The script alone, without its folder, and a server checkout that lacks the file too."""
+    commits = server(tmp_path, calc=f"2 {C2}")
+    alone = tmp_path / "alone" / "server-setup.sh"
+    alone.parent.mkdir()
+    alone.write_text(setup.SCRIPT.read_text())
+    monkeypatch.setattr(setup, "SCRIPT", alone)
+    before = snapshot(tmp_path)
+    out = run(tmp_path, commits["R"], *flags)
+    assert out.returncode == 1
+    assert "no release-layers.sh beside this script or in " in out.stderr
+    assert "needs release-layers.sh (above); nothing was changed" in out.stderr
+    assert untouched(tmp_path, before)
+
+
 @pytest.mark.parametrize("missing", ["main", "release/v7"])
 @pytest.mark.parametrize("flags", [MIGRATE, RELEASE])
 def test_a_failed_fetch_stops_both_modes(tmp_path, missing, flags):
@@ -438,7 +455,7 @@ def test_the_dry_run_of_a_full_run_prints_the_stop(tmp_path):
 
 def test_a_release_compares_before_it_asks_quiet_or_migrates():
     text = setup.SCRIPT.read_text()
-    body = setup.block(text, "release_layers()")
+    body = setup.block(LAYERS_FILE.read_text(), "release_layers()")
     assert "migrate_db" not in body and "quiet" not in body and "uv sync" not in body
     main = setup.block(text, "migrate_main()")
     assert main.index("release_layers") < main.index("else quiet") < main.index("\tmigrate_db\n")
@@ -515,4 +532,4 @@ def test_the_git_read_checksums_and_versions_are_the_code_s():
     lines = blob("src/atlas/calculated/store_steps.py").decode().splitlines()
     for n in range(2, store_steps.SCHEMA_VERSION):
         assert f'V{n}_CHECKSUM = "{getattr(store_steps, f"V{n}_CHECKSUM")}"' in lines, n
-    assert '"V${BASH_REMATCH[1]}_CHECKSUM = \\"${BASH_REMATCH[2]}\\""' in setup.SCRIPT.read_text()
+    assert '"V${BASH_REMATCH[1]}_CHECKSUM = \\"${BASH_REMATCH[2]}\\""' in LAYERS_FILE.read_text()
