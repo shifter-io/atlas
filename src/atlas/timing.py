@@ -29,6 +29,20 @@ def stage(part: str, name: str, **detail):
         line(part, name, time.monotonic() - began, **detail, **({"failed": 1} if failed else {}))
 
 
+def laps(part: str):
+    """A function lap(name, **detail) that prints the line of each of a stage's consecutive parts
+    once it is done: the seconds since the lap before it (the first one: since laps())."""
+    last = time.monotonic()
+
+    def lap(name: str, **detail) -> None:
+        nonlocal last
+        now = time.monotonic()
+        line(part, name, now - last, **detail)
+        last = now
+
+    return lap
+
+
 def lines(text: str) -> list[str]:
     """The timing lines of a process's stderr text."""
     return [row for row in text.splitlines() if row.startswith(PREFIX)]
