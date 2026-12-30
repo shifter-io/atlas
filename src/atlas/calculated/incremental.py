@@ -199,7 +199,7 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
     rule = policy.country_verdicts(config)
     scheduled = reader(conn, as_of, latency_target(config), rule=rule)
     common = {"evidence": evidence, "scheduled": scheduled}
-    margin = start - timedelta(days=1)
+    margin, left = start - timedelta(days=1), {}  # left: the answers that are no try (_measured())
     counting = verdicts.bounds(margin, as_of, rule)
     if mode == "full":
         query = RUNS.format(summary="r.summary", roles=roles, where="")
@@ -207,7 +207,8 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         runs = _reached(conn, runs, as_of, rule)
         buckets = _compacted(conn.execute(BUCKETS.format(join="", daily=""), (start, as_of)))
         buckets = browser.horizon(config, runs, counted_only(runs, buckets), start)
-        buckets = _measured(config, runs, browser.excluded(config, runs, buckets), scheduled)
+        buckets = browser.excluded(config, runs, buckets)
+        buckets = _measured(config, runs, buckets, scheduled, left)
         # The releases of the observations kept: the counted runs' (as incremental's OBSERVED).
         observations = counted_only(runs, enriched_observations(conn, start, as_of)[1])
         release = used_releases(conn, {o["run_key"] for o in observations})
@@ -222,7 +223,8 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         runs = _reached(conn, runs, as_of, rule)
         buckets = counted_only(runs, _buckets(conn, start, as_of, mode == "recount"))
         buckets = browser.horizon(config, runs, buckets, start)
-        buckets = _measured(config, runs, browser.excluded(config, runs, buckets), scheduled)
+        buckets = browser.excluded(config, runs, buckets)
+        buckets = _measured(config, runs, buckets, scheduled, left)
         active = sorted({b["run_key"] for b in buckets})
         release = used_releases(
             conn, [r["run_key"] for r in conn.execute(OBSERVED, (active, start, as_of))]
@@ -248,14 +250,16 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
     hashed["scheduled"] = {k: v for k, v in scheduled.items() if k != "geo"} | {"geo": geo}
     fingerprint = fingerprints.of(hashed | {"implementation_id": calculator.IMPLEMENTATION_ID})
     fields = {"runs": runs, "buckets": buckets, "release": release, "signed": signed}
+    fields["left_out"] = left
     return Inputs(source=source, fingerprint=fingerprint, as_of=as_of, **common, **fields)
 
 
-def _measured(config, runs, buckets, scheduled):
+def _measured(config, runs, buckets, scheduled, left=None):
     """The bucket rows and, in place, the pulse slots without the gateway's "no exit" 404s of
     the methodology's [no_exit_answers] (no_exit_answers.py), in both modes; the rows' timeouts
-    in their latency histograms at their runs' limit (timeout_latency.py)."""
-    buckets, gone = no_exit_answers.exclude(config, runs, buckets)
+    in their latency histograms at their runs' limit (timeout_latency.py). left gets the 404s
+    left out per run and bucket (hour_totals.py)."""
+    buckets, gone = no_exit_answers.exclude(config, runs, buckets, left)
     scheduled["pulses"] = no_exit_answers.slots(scheduled["pulses"], gone)
     return timeout_latency.counted(config, runs, buckets)
 

@@ -17,6 +17,7 @@ from ..storage import connect
 from ..targets import registry
 from . import (
     browser,
+    hour_totals,
     implementation,
     incremental,
     netlists,
@@ -220,6 +221,8 @@ def _calculate(
                 payload = build(inputs, config, method_id, build_id, previous, measure)
             with timing.stage("calculate", "store"):
                 payload = inputs.store(conn, build_id, payload, config)
+        if publish is True and mode == "incremental":
+            hour_totals.shadow(conn, inputs, config)
         if callable(publish):
             publish(conn, payload)
         elif publish:

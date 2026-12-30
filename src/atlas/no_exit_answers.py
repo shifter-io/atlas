@@ -109,9 +109,10 @@ def strip(counters: dict, parts: dict[str, int]) -> dict:
     return counters | found
 
 
-def exclude(config, runs, buckets):
+def exclude(config, runs, buckets, left=None):
     """The calculation's bucket rows without the gateway's 404s of the rule's targets, and the
-    answers left out per run key. A row left with no try is dropped."""
+    answers left out per run key. A row left with no try is dropped. left, when given, gets the
+    answers left out per (run key, bucket_start)."""
     wanted, scope = rule(config)
     keys = {r["run_key"] for r in runs if r["scope"]["target"]["id"] in wanted}
     kept, gone = [], {}
@@ -120,6 +121,8 @@ def exclude(config, runs, buckets):
         n = sum(parts.values())
         if n:
             gone[b["run_key"]] = gone.get(b["run_key"], 0) + n
+            if left is not None:
+                left[b["run_key"], b["bucket_start"]] = n
             b = b | {"counters": strip(b["counters"], parts)}
         if b["counters"]["completed"] > 0 or not n:
             kept.append(b)

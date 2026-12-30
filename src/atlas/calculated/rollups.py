@@ -261,6 +261,7 @@ def refresh_buckets(conn, hours, recopy=False):
     stale = list(hours) if recopy else [row["hour"] for row in _rows(conn, BUCKETS_STALE, window)]
     if stale:
         conn.execute("DELETE FROM calculated_pulse_buckets WHERE hour=ANY(%s)", (stale,))
+        conn.execute("DELETE FROM calculated_hour_marks WHERE hour=ANY(%s)", (stale,))  # its totals
     for lo, hi in _ranges(stale):
         for statement in (WRITE_BUCKETS, LOOSE):
             conn.execute(statement, {"lo": lo, "hi": hi, "newest": window["newest"]})
