@@ -237,9 +237,10 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         buckets = _measured(config, runs, browser.excluded(config, runs, buckets), scheduled)
         lap("read_buckets")
         active = sorted({b["run_key"] for b in buckets})
-        release = used_releases(
-            conn, [r["run_key"] for r in conn.execute(OBSERVED, (active, start, as_of))]
-        )
+        observed = {r["run_key"] for r in conn.execute(OBSERVED, (active, start, as_of))}
+        for r in (r for r in runs if r["run_key"] in observed):
+            r["observed"] = True  # what Incremental._specs() counts a missed window over
+        release = used_releases(conn, observed)
         lap("read_releases")
         group_runs(runs, config, scheduled["overlaps"])
         head = {"lists_id": calculator.LISTS_ID, "periods": periods(as_of)}
@@ -377,6 +378,7 @@ class Incremental(Full):
         self.conn, self.as_of, self.limits = conn, as_of, payload_limits(config)
         self.signed, self.counted = signed, {}
         self.reach = reached(runs)
+        self.observed = frozenset(r["run_key"] for r in runs if r.get("observed"))
         # group -> (prepared list, its reference, None) per missed window, or (None, its
         # reference, the reference of the earlier window whose list it shares: _same())
         self.unwritten = defaultdict(list)
@@ -578,7 +580,9 @@ class Incremental(Full):
         return self.counted.pop((key, hours))
 
     def _specs(self, key):
-        asked, end = self.runs[key], self.as_of
+        """The group's missed windows, over its runs with an observation (WINDOW-RUNS-1: a pulse
+        has none, and to count none over 30 days' pulses every network's were read)."""
+        end, asked = self.as_of, {k: c for k, c in self.runs[key].items() if k in self.observed}
         early = {k: verdicts.reach_start(end) for k in asked if k in self.reach}
         return [
             WindowSpec(
