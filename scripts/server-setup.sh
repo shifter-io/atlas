@@ -21,9 +21,10 @@
 #
 # --release vN (RELEASE-V24-1; it needs --ref) takes the commit from the branch release/vN in place
 # of main: it fetches that branch, refuses a commit not on it and one whose SCHEMA_VERSION is not N.
-# A release never migrates: a full run stops on any schema difference, and --migrate-only only
-# compares both layers' (version, checksum) with the commit's, read from git, and stops unless they
-# are equal ("nothing to migrate"), never running db-migrate. The down steps stay those on main.
+# A release never migrates the storage layer (RELEASE-MIGRATE-1): both modes compare both layers'
+# (version, checksum) with the commit's, read from git, and stop on any storage difference. A
+# calculated layer behind by known steps is migrated by --migrate-only, as above; a full run stops
+# on any calculated difference. The down steps are main's, named at main's fetched commit.
 #
 # The code comes from a git repository on the server (ATLAS_REPO_URL, default
 # ~/atlas/repo.git), which the caller fills first with `git push`.
@@ -220,10 +221,12 @@ tool_psql() {
 
 # fetch_line fetches main into $SRC's repository when --ref is missing or names a commit it lacks
 # (only refs/remotes/origin/main moves); with --release it always fetches release/<name>, whose
-# remote-tracking branch may be stale or missing even when the commit is known.
+# remote-tracking branch may be stale or missing even when the commit is known, and main, where the
+# down steps are (calculated_down); neither moves a checkout, and a failed fetch stops the run.
 fetch_line() {
 	if [ -n "$RELEASE" ]; then
-		run git -C "$SRC" fetch -q --no-write-fetch-head origin "+refs/heads/$LINE_NAME:refs/remotes/$LINE"
+		run git -C "$SRC" fetch -q --no-write-fetch-head origin "+refs/heads/$LINE_NAME:refs/remotes/$LINE" '+refs/heads/main:refs/remotes/origin/main' ||
+			die "--release $RELEASE: could not fetch $LINE_NAME and main (above); nothing was changed"
 	elif [ -z "$REF" ] || ! git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null; then
 		run git -C "$SRC" fetch -q --no-write-fetch-head origin '+refs/heads/main:refs/remotes/origin/main'
 	fi
@@ -446,8 +449,8 @@ A release with a migration goes to staging first, the whole sequence, then to pr
 EOF
 }
 
-# differs is the stop for any schema difference under --release ($1 the database's, $2 the code's).
-differs() { echo "--release $RELEASE: database $1 against $2 ($COMMIT); a release never migrates; nothing was changed"; }
+# differs is the stop for a storage version difference under --release ($1 the database's, $2 the code's).
+differs() { echo "--release $RELEASE: database $1 against $2 ($COMMIT); a release never migrates the storage layer; nothing was changed"; }
 
 # schema_stop stops with $1; under --dry-run it prints it as the plan's stop instead.
 schema_stop() {
@@ -457,11 +460,11 @@ schema_stop() {
 # schema_gate (SETUP-MIGRATE-1) compares $COMMIT's SCHEMA_VERSION with the database's, read-only
 # with the live venv, before uv sync touches it: the new code refuses an older database at the
 # catalog seed, so the migration comes first (--migrate-only), and a newer one needs its down step.
+# With --release it compares both layers (release_gate, server-setup/release-layers.sh).
 schema_gate() {
 	local want have reader
+	if [ -n "$RELEASE" ]; then release_gate; return 0; fi
 	if [ ! -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]; then
-		# A release must prove the schema equal: without a venv to read it with, it stops.
-		[ -z "$RELEASE" ] || die "--release $RELEASE: no installed venv to read the database's schema with; nothing was changed"
 		say "NOTICE: no installed venv to read the database's schema version with; not compared"
 		return 0
 	fi
@@ -470,7 +473,6 @@ schema_gate() {
 	want=$(target_schema) || exit 1
 	reader=$(checker db-schema.py) || exit 1
 	have=$(db_version "$reader") || exit 1
-	if [ -n "$RELEASE" ] && [ "$have" != "$want" ]; then schema_stop "$(differs "$have" "$want")"; return 0; fi
 	if [ "$have" -lt "$want" ]; then schema_stop "$(migrate_first "$have" "$want")"; return 0; fi
 	if [ "$have" -gt "$want" ]; then schema_stop "$(ahead "$have" "$want")"; return 0; fi
 	say "the database's schema v$have is $COMMIT's"
@@ -494,11 +496,12 @@ quiet() {
 # nothing), retried only while a lock wait stopped it (one transaction: a stop changes nothing),
 # then checks that the database records exactly the code's (version, checksum).
 migrate_db() {
-	local reader want have now try out
+	local reader want have now calc calc_now recorded try out
 	reader=$(checker db-schema.py) || exit 1
 	want=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" --expected) || die "could not read $COMMIT's own schema version"
 	have=$(db_version "$reader") || exit 1
 	[ "$have" -le "${want%% *}" ] || die "$(ahead "$have" "${want%% *}")"
+	calc=$(calculated_rows) || exit 1
 	for ((try = 1; ; try++)); do
 		quiet
 		if out=$(PGOPTIONS="-c lock_timeout=$MIGRATE_LOCK_TIMEOUT" "$UV_PROJECT_ENVIRONMENT/bin/atlas" db-migrate --database-file "$PRIV/database.toml" 2>&1); then
@@ -507,8 +510,11 @@ migrate_db() {
 		fi
 		printf '%s\n' "$out" >&2
 		now=$(db_version "$reader") || exit 1
-		if [ "$now" -gt "$have" ]; then # committed; only its compaction (VACUUM FULL) stopped
-			say "db-migrate recorded v$now and stopped after it (above): the rebuilt tables were not compacted"
+		calc_now=$(calculated_rows) || exit 1
+		if [ "$now" -gt "$have" ] || [ "$calc_now" != "$calc" ]; then # committed; only its compaction (VACUUM FULL) stopped
+			recorded=v$now
+			[ "$now" -gt "$have" ] || recorded="calculated v${calc_now%% *}"
+			say "db-migrate recorded $recorded and stopped after it (above): the rebuilt tables were not compacted"
 			break
 		fi
 		# The CLI names only the error's type (LockNotAvailable) for a lock_timeout.
@@ -524,18 +530,28 @@ migrate_db() {
 
 # migrate_main (--migrate-only) migrates the database to $COMMIT's schema with $COMMIT's own code:
 # its tree (git archive) and a temporary venv under $WORK, from the same lockfile and Python. It
-# never touches the live venv, $SRC, the units, the API or wheels/current.json.
+# never touches the live venv, $SRC, the units, the API or wheels/current.json. With --release it
+# goes on only when release_layers finds the storage layers equal and the calculated layer behind.
 migrate_main() {
-	if [ -n "$RELEASE" ]; then release_compare; return 0; fi
-	quiet
+	local next
+	[ -n "$RELEASE" ] || quiet
 	[ -d "$SRC/.git" ] || die "--migrate-only: no checkout in $SRC; deploy fully first"
 	resolve_ref
 	COMMIT=$TARGET
+	next="bash scripts/server-setup.sh $ENV --ref $COMMIT${RELEASE:+ --release $RELEASE}"
 	private_file "$PRIV/database.toml"
+	if [ -n "$RELEASE" ]; then
+		release_layers
+		case $LAYERS in
+		equal) say "nothing to migrate (schema ${RELEASE#v}, calculated ${CALC_WANT%% *})"; return 0 ;;
+		behind) if $DRY; then plan "stop unless $NAME-orchestrator.service and $NAME-calculate.scope are inactive (again before each try)"; else quiet; fi ;;
+		*) return 0 ;; # --dry-run: the plan names the stop
+		esac
+	fi
 	if $DRY; then
 		plan "build $COMMIT's own venv in a temporary folder (uv sync --locked, Python $PYTHON_VERSION); $UV_PROJECT_ENVIRONMENT stays as it is"
 		plan "unless the database is ahead of $COMMIT's schema: PGOPTIONS='-c lock_timeout=$MIGRATE_LOCK_TIMEOUT' <temporary venv>/bin/atlas db-migrate --database-file $PRIV/database.toml (up to $MIGRATE_TRIES tries), then check the recorded version and checksum"
-		plan "remove the temporary venv; next: bash scripts/server-setup.sh $ENV --ref $COMMIT"
+		plan "remove the temporary venv; next: $next"
 		return 0
 	fi
 	tool_uv
@@ -548,8 +564,9 @@ migrate_main() {
 		die "could not build $COMMIT's temporary venv; nothing was migrated"
 	installed
 	migrate_db
+	[ -z "$RELEASE" ] || release_migrated
 	rm -rf "$WORK/migrate"
-	say "the database is on $COMMIT's schema; next: bash scripts/server-setup.sh $ENV --ref $COMMIT, then start the orchestrator"
+	say "the database is on $COMMIT's schema; next: $next, then start the orchestrator"
 }
 
 # CALCULATED_READ prints the database's calculation_schema rows (`<version> <checksum>`, none without
@@ -561,43 +578,18 @@ with connect(sys.argv[1], "default_transaction_read_only=on", "statement_timeout
         for version, checksum in conn.execute("SELECT version, checksum FROM calculation_schema ORDER BY version"):
             print(version, checksum)'
 
+# calculated_rows prints the database's calculated-layer rows, read with the venv's Python.
+calculated_rows() {
+	"$UV_PROJECT_ENVIRONMENT/bin/python" -I -c "$CALCULATED_READ" "$PRIV/database.toml" ||
+		die "could not read the database's calculated layer with $PRIV/database.toml (above)"
+}
+
 # blob_sum prints the sha256 of $COMMIT's file $1, read from git: storage._schema() and
 # store_steps.schema() record it for their schema.sql (tests/test_server_setup_release.py).
 blob_sum() {
 	local sum
 	sum=$(git -C "$CHECKOUT" cat-file blob "$COMMIT:$1" 2>/dev/null | sha256sum) || die "no $1 in $COMMIT; nothing was changed"
 	echo "${sum%% *}"
-}
-
-# same stops unless the database's rows of one layer ($1; $2, one per line) are exactly one row,
-# the commit's ($3).
-same() { [ "$2" = "$3" ] || die "--release $RELEASE: the database's $1 layer records [${2//$'\n'/; }], $COMMIT's is [$3]; a release never migrates; nothing was changed"; }
-
-# release_compare (--migrate-only --release) never runs db-migrate, builds no venv and needs no
-# quiet(): the commit on release/<name> with <name>'s schema (resolve_ref), then the database's
-# version through the live venv's read-only reader, then both layers' (version, checksum) rows
-# against the commit's, read from git (no code of the commit runs). Equal: nothing to migrate.
-release_compare() {
-	local reader have want rows sum calc calc_sum
-	[ -d "$SRC/.git" ] || die "--migrate-only: no checkout in $SRC; deploy fully first"
-	resolve_ref
-	COMMIT=$TARGET
-	private_file "$PRIV/database.toml"
-	if $DRY; then plan "compare the database's schema and calculated layer (version, checksum), read-only with $UV_PROJECT_ENVIRONMENT, with $COMMIT's, read from git; never db-migrate"; return 0; fi
-	[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || die "--release $RELEASE: no installed venv to read the database's schema with; nothing was changed"
-	want=${RELEASE#v}
-	reader=$(checker db-schema.py) || exit 1
-	have=$(db_version "$reader") || exit 1
-	[ "$have" = "$want" ] || die "$(differs "$have" "$want")"
-	rows=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" "$PRIV/database.toml") || die "could not read the database's schema rows; nothing was changed"
-	sum=$(blob_sum src/atlas/schema.sql) || exit 1
-	same schema "$rows" "$want $sum"
-	rows=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I -c "$CALCULATED_READ" "$PRIV/database.toml") ||
-		die "could not read the database's calculated layer with $PRIV/database.toml (above); nothing was changed"
-	calc=$(target_schema "$COMMIT" src/atlas/calculated/store_steps.py) || exit 1
-	calc_sum=$(blob_sum src/atlas/calculated/schema.sql) || exit 1
-	same calculated "$rows" "$calc $calc_sum"
-	say "nothing to migrate (schema $want)"
 }
 
 # worker_wheel ships the commit's wheel to the droplets once (IMAGE-AUTO-1): `wheel` built and
@@ -861,6 +853,12 @@ retire() {
 
 main() {
 	exec </dev/null # nothing below reads the caller's stdin (the script may come over it)
+	local release_file
+	if [ -n "$RELEASE" ]; then # release_layers and release_gate, before anything runs
+		release_file=$(checker release-layers.sh) || die "--release $RELEASE needs release-layers.sh (above); nothing was changed"
+		# shellcheck source=scripts/server-setup/release-layers.sh
+		. "$release_file"
+	fi
 	ensure_dir 755 "$ROOT" "$BIN" "$API"
 	if ! $DRY; then
 		exec 9>>"$ROOT/.setup.lock"
