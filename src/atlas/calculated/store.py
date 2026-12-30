@@ -10,6 +10,7 @@ from pathlib import Path
 from psycopg import sql
 from psycopg.rows import tuple_row
 
+from .. import timing
 from ..storage import connect
 from ..storage import initialize as initialize_history
 from . import netlists, network, parts, score_history
@@ -481,6 +482,7 @@ def write(conn, build_id, payload, config, persist, overlaps=None):
     changed. Returns the slimmed payload as read() assembles it (v2 windows). overlaps: the
     incremental build's network overlap counts (incremental.Incremental.overlaps()).
     """
+    lap = timing.laps("calculate")
     head = jsonable({k: v for k, v in payload.items() if k not in (*parts.KINDS, "networks")})
     validate_payload(head, ())
     groups, rows, waiting, batch = [], [], [], Batch(conn)
@@ -494,8 +496,11 @@ def write(conn, build_id, payload, config, persist, overlaps=None):
     persist(conn, head | {"products": []}, batch=batch)
     batch.flush()
     _parts(waiting, batch.list_ids, config, (groups, rows))
+    lap("store_groups")
     written = netlists.write_network_lists(conn, build_id, payload, batch.list_ids)
+    lap = timing.laps("calculate")  # it printed the lines of its own parts
     head |= jsonable(network.attach(conn, payload, written, overlaps))  # payload v4 (K9)
+    lap("store_attach")
     validate_payload(head, ())
     runs = [jsonable(chunk) for chunk in parts.chunks(payload["runs"])]
     rows += [("runs", n, f"runs:{n}", None, None, chunk) for n, chunk in enumerate(runs)]
@@ -511,6 +516,7 @@ def write(conn, build_id, payload, config, persist, overlaps=None):
         "INSERT INTO calculated_snapshots VALUES (%s,%s,%s::jsonb)",
         (build_id, parts.content_hash(hashes), text),
     )
+    lap("store_parts")
     return parts.assemble(head, groups, [run for chunk in runs for run in chunk])
 
 

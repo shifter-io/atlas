@@ -5,6 +5,7 @@ login role's free connections; each stage prints a timing line."""
 import logging
 import re
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -143,6 +144,23 @@ def test_a_stage_prints_its_timing_line_also_when_it_fails(capsys):
     assert [re.sub(r" [0-9.]+ s", " T s", row) for row in found] == [
         "timing: calculate read T s mode=incremental",
         "timing: ingest store T s failed=1",
+    ]
+
+
+def test_laps_time_consecutive_parts_and_keep_a_stage_s_line(monkeypatch, capsys):
+    """timing.laps() (CALC-TIME-1): each lap's seconds start where the last one ended; an ingest
+    stage's line keeps its exact text."""
+    clock = iter([10.0, 12.5, 12.75, 20.0, 21.0])
+    monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    lap = timing.laps("calculate")
+    lap("read_runs")
+    lap("prune_lists", rows=3)
+    with timing.stage("ingest", "store", groups=2):
+        pass
+    assert timing.lines(capsys.readouterr().err) == [
+        "timing: calculate read_runs 2.500 s",
+        "timing: calculate prune_lists 0.250 s rows=3",
+        "timing: ingest store 1.000 s groups=2",
     ]
 
 
