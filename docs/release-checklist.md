@@ -161,6 +161,8 @@ refused. A release never migrates:
    `-v apply=1`, install the older release, start (docs/campaign.html, "Rolling back over a
    schema migration"). After the v25 one the frozen pool and scope `unique_ips` counts jump,
    as the section above says.
+   The calculated layer has versions of its own: a rollback over calculated v25 (HOUR-TOTALS-1)
+   also runs `scripts/db/down-calc-v25-to-v24.sql`, at the same point and the same way.
 4. Post the check's summary line and table with the deploy report.
 5. Read the deploy's output for `NOTICE: ... differs from this release's unit` (UNIT-DRIFT-1). A
    deploy never installs the orchestrator's unit: the notice lists the lines where the installed
