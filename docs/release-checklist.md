@@ -124,14 +124,17 @@ steps) and on one the commit does not know. The order:
 3. The operator checks that the tag dereferences to the commit passed (`git rev-parse
    vN-rK^{commit}`).
 
-The rollback is a full run at production's previous commit (with `--release vN` when that commit is
-on the release branch). When the release migrated the calculated layer, its down steps come first:
-stop the orchestrator, check that no calculation runs, run each step (for calculated v25
+The rollback is a full run at production's previous commit, with `--release vN` when that commit is
+on the release branch (003ff54e, `release/v24` before calculated v25, needs `--release v24`): a
+plain run refuses it as not on main. When the release migrated the calculated layer, its down steps
+come first: stop the orchestrator, check that no calculation runs, run each step (for calculated v25
 `scripts/db/down-calc-v25-to-v24.sql`), its dry run and then `-v apply=1`, run the full
-`server-setup.sh` at the previous commit, start. The down steps are always taken from main, never
-from the commit going back to, which is older than they are: with `--release vN`, a run at that
-commit before them stops and names each file, in order, at main's exact commit (`git show
-<sha>:<file>` prints the text to run), or says that no down step exists.
+`server-setup.sh` at the previous commit, start. A down step refuses a layer that is not at its own
+version, its dry run too: rehearse the dry run after step 1's migration, or on a migrated copy,
+never before the migration. The down steps are always taken from main, never from the commit going
+back to, which is older than they are: with `--release vN`, a run at that commit before them stops
+and names each file, in order, at main's exact commit (`git show <sha>:<file>` prints the text to
+run), or says that no down step exists.
 
 ## Before asking for a production deploy
 
