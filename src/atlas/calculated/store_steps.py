@@ -5,7 +5,7 @@ and store_retention.py checks the layer without importing store.py."""
 import hashlib
 from pathlib import Path
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 # Checksums of the unmodified v1 and v2 calculated schemas that storage.migrate() upgrades in place.
 V1_CHECKSUM = "2d4157aeadac7da566ab1edde723ad425cb068318c4a3722ca94f3c57d9f68a0"
 V2_CHECKSUM = "19bf2db0cd112b87d2de06aa0156d2693f36d8e21c2c2b1215ecc00ccb7f7699"
@@ -195,4 +195,14 @@ V23_CHECKS = {
     "calculated_latency_days n USING(provider,kind,target,day) WHERE "
     "(o.minimum,o.slots,o.ms,o.weights,o.countries,o.digest,o.as_of) IS DISTINCT FROM "
     "(n.minimum,n.slots,n.ms,n.weights,n.countries,n.digest,n.as_of)",
+}
+
+# Checksum of the unmodified calculated v24 schema (LATENCY-DELTA-1's per-country latency days).
+V24_CHECKSUM = "70829a250a316ab35aee84590ef5211b17fb76b172f9750c5510e7474f6a7595"
+# A v24 layer gains the empty hour totals (HOUR-TOTALS-1): no row changes, nothing to compare.
+V24_SNAPSHOT = "SELECT 1"
+V24_CHECKS = {
+    "empty hour totals": "SELECT count(*) FROM (SELECT hour FROM calculated_hour_cells "
+    "UNION ALL SELECT hour FROM calculated_hour_countries "
+    "UNION ALL SELECT hour FROM calculated_hour_marks) t",
 }
