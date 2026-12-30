@@ -326,7 +326,7 @@ def test_a_calculated_migration_whose_compaction_waited_is_not_retried(tmp_path)
     out = run(tmp_path, commits["R"], *MIGRATE, **extra)
     assert out.returncode == 0, out.stderr
     assert len(migrations(tmp_path)) == 1
-    assert "the rebuilt tables were not compacted" in out.stdout
+    assert "db-migrate recorded calculated v3 and stopped after it (above)" in out.stdout
 
 
 def test_a_calculated_layer_not_the_commit_s_after_db_migrate_stops(tmp_path):
@@ -421,6 +421,12 @@ def test_the_dry_run_of_migrate_only_plans_no_migration(tmp_path, db, calc, says
     assert says in out.stdout
     assert ("+ a real run stops here" in out.stdout) == ("STOP" in says)
     assert "db-migrate" not in out.stdout
+
+
+def test_the_dry_run_says_that_its_main_may_be_old(tmp_path):
+    out, _ = dry(tmp_path, f"4 {C2}", *MIGRATE)
+    assert f"the down step first: {DOWN[1]} at origin/main " in out.stdout
+    assert "(as last fetched; a real run fetches main first)" in out.stdout
 
 
 def test_the_dry_run_of_a_full_run_prints_the_stop(tmp_path):

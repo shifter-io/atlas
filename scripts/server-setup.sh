@@ -496,7 +496,7 @@ quiet() {
 # nothing), retried only while a lock wait stopped it (one transaction: a stop changes nothing),
 # then checks that the database records exactly the code's (version, checksum).
 migrate_db() {
-	local reader want have now calc calc_now try out
+	local reader want have now calc calc_now recorded try out
 	reader=$(checker db-schema.py) || exit 1
 	want=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$reader" --expected) || die "could not read $COMMIT's own schema version"
 	have=$(db_version "$reader") || exit 1
@@ -512,7 +512,9 @@ migrate_db() {
 		now=$(db_version "$reader") || exit 1
 		calc_now=$(calculated_rows) || exit 1
 		if [ "$now" -gt "$have" ] || [ "$calc_now" != "$calc" ]; then # committed; only its compaction (VACUUM FULL) stopped
-			say "db-migrate recorded v$now and stopped after it (above): the rebuilt tables were not compacted"
+			recorded=v$now
+			[ "$now" -gt "$have" ] || recorded="calculated v${calc_now%% *}"
+			say "db-migrate recorded $recorded and stopped after it (above): the rebuilt tables were not compacted"
 			break
 		fi
 		# The CLI names only the error's type (LockNotAvailable) for a lock_timeout.
@@ -622,8 +624,8 @@ release_layers() {
 	[ -z "$stop" ] || schema_stop "$stop"
 }
 
-# calculated_behind: whether the calculated rows ($1) are one version older than $COMMIT's whose
-# checksum its store_steps.py knows (V<n>_CHECKSUM), so that its db-migrate starts from it.
+# calculated_behind: whether the calculated rows ($1) are exactly one row, of an older version
+# whose checksum $COMMIT's store_steps.py knows (V<n>_CHECKSUM), so that its db-migrate starts from it.
 calculated_behind() {
 	local steps
 	[[ $1 =~ ^([0-9]+)\ ([0-9a-f]{64})$ ]] && [ "${BASH_REMATCH[1]}" -lt "${CALC_WANT%% *}" ] || return 1
@@ -635,15 +637,17 @@ calculated_behind() {
 # main's files at main's commit, never $COMMIT's (a rollback's commit is older than the step that
 # leads to it). It names none unless every one of them exists there.
 calculated_down() {
-	local v f main list=""
+	local v f main at list=""
 	main=$(git -C "$CHECKOUT" rev-parse --verify -q "origin/main^{commit}") || main="(not fetched)"
+	at="at origin/main $main"
+	if $DRY; then at="$at (as last fetched; a real run fetches main first)"; fi
 	for ((v = $1; v > $2; v--)); do
 		f=scripts/db/down-calc-v$v-to-v$((v - 1)).sql
 		if ! git -C "$CHECKOUT" cat-file -e "$main:$f" 2>/dev/null; then
-			echo "no down step exists from v$1 to v$2 at origin/main $main"
+			echo "no down step exists from v$1 to v$2 $at"
 			return 0
 		fi
-		list="$list${list:+, then }$f at origin/main $main"
+		list="$list${list:+, then }$f $at"
 	done
 	echo "a rollback needs the down step first: $list"
 }

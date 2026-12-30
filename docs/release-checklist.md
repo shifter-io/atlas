@@ -62,8 +62,9 @@ Staging first, the whole sequence; then production, the same:
 5. Start the orchestrator (`systemctl --user start atlas[-staging]-orchestrator.service`) and
    check that it runs and the next calculation passes.
 
-The check compares the base schema only. No `server-setup.sh` step and no orchestrator start
-refuses a calculated layer older than the code (`src/atlas/calculated/store_steps.py`'s
+Without `--release` the check compares the base schema only (with it, both layers: the next
+section). No other `server-setup.sh` step and no orchestrator start refuses a calculated layer older
+than the code (`src/atlas/calculated/store_steps.py`'s
 `SCHEMA_VERSION`; the catalog seed checks only `schema_versions`), but the calculation needs it:
 `atlas db-migrate` brings it up too, so a release that changes only the calculated layer runs the
 same sequence (`--migrate-only` then runs `db-migrate` with the base versions equal).
@@ -120,7 +121,7 @@ steps) and on one the commit does not know. The order:
    orchestrator, start it after this step and check that the next calculation passes.
    `--dry-run` with either command prints both layers and what a real run would do, a stop
    included; it needs no stopped orchestrator, and it does not fetch, so the commit must already
-   be known there.
+   be known there and the main it names down steps from may be an old one (it says so).
 3. The operator checks that the tag dereferences to the commit passed (`git rev-parse
    vN-rK^{commit}`).
 
