@@ -18,7 +18,7 @@ from __future__ import annotations
 import queue
 import sys
 import threading
-from collections import deque
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 
@@ -178,6 +178,15 @@ class _Lane:
             self.free.put(connection)
         self.threads = len(connections)
         self.pool = ThreadPoolExecutor(self.threads, thread_name_prefix="calc-read")
+
+
+def estimated_rows(runs, buckets):
+    """Each group's estimated observation rows: its runs' successful requests in the window
+    (each gives at most one row), from the bucket rows read already."""
+    found, group = defaultdict(int), {r["run_key"]: r["group"] for r in runs}
+    for b in buckets:
+        found[group[b["run_key"]]] += b["counters"]["successes"]
+    return found
 
 
 class Prefetcher:

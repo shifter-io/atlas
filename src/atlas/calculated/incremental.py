@@ -26,6 +26,7 @@ batch (hashed with the runs), and the edge hours' rows with the runs.
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict
 from datetime import timedelta
 from functools import partial
@@ -33,7 +34,7 @@ from types import SimpleNamespace
 
 from psycopg.rows import dict_row, tuple_row
 
-from .. import no_exit_answers, verdicts
+from .. import no_exit_answers, timing, verdicts
 from ..estimates import window as estimates
 from ..storage import RAW_DAYS
 from . import (
@@ -47,11 +48,13 @@ from . import (
     ipstate,
     list_write,
     lists,
+    parallel_reads,
     parts,
     policy,
     rollups,
     timeout_latency,
     unique_ips,
+    window_line,
 )
 from .aggregate import breakdowns, daily_pools, iso, pool, pool_lists, series_axis
 from .bins import compact
@@ -133,19 +136,24 @@ class Inputs(SimpleNamespace):
             return write(conn, build_id, payload, config, persist)
         if self.source.unwritten:
             raise ValueError("A missed window's list was not written")
+        lap = timing.laps("calculate")
         groups = {(p["product_id"], p["cohort"]): p for p in payload["products"]}
         run_group = {r["run_key"]: r["group"] for r in self.runs if r["counted"]}
         found = estimates.windows_with(groups, run_group, estimates.fetch(conn, self.as_of))
         estimates.place(found, estimates.distinct(conn, found), config)
+        lap("store_estimates")
         persist = partial(lists.persist, signed=self.signed)
         payload = write(conn, build_id, payload, config, persist, self.source.overlaps)
-        return payload | {"products": parts.fill(conn, payload["products"])}
+        with timing.stage("calculate", "store_fill"):
+            return payload | {"products": parts.fill(conn, payload["products"])}
 
 
 class Full:
     """The full calculation's source of build(): every observation of the window, aggregated in
     Python. It is the oracle the incremental calculation (Incremental, the other source) is
     compared with. build() asks its source for every value it derives from IPs."""
+
+    wrote = (0.0, 0)  # the seconds build() spent writing lists, and how many (write_deferred())
 
     def __init__(self, observations):
         self.observations, self.groups = observations, defaultdict(list)
@@ -188,6 +196,7 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
     the incremental mode reads its missed groups' window inputs ahead over its helpers."""
     if mode not in MODES:
         raise ValueError(f"calculation mode must be one of {MODES}, not {mode!r}")
+    lap = timing.laps("calculate")
     start = as_of - timedelta(days=RAW_DAYS)  # older raw rows are archived
     roles = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in calculator.BATCH_ROLES.items())
     evidence = conn.execute(EVIDENCE).fetchall()
@@ -198,8 +207,9 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         reader = partial(rollups.scheduled_inputs, geo=rollups.ProductGeo)
     rule = policy.country_verdicts(config)
     scheduled = reader(conn, as_of, latency_target(config), rule=rule)
-    common = {"evidence": evidence, "scheduled": scheduled}
-    margin, left = start - timedelta(days=1), {}  # left: the answers that are no try (_measured())
+    lap("read_scheduled")
+    common = {"evidence": evidence, "scheduled": scheduled, "left_out": {}}  # _measured()
+    margin = start - timedelta(days=1)
     counting = verdicts.bounds(margin, as_of, rule)
     if mode == "full":
         query = RUNS.format(summary="r.summary", roles=roles, where="")
@@ -207,50 +217,57 @@ def read(conn, config, method_id, as_of, mode="incremental", prefetch=None):
         runs = _reached(conn, runs, as_of, rule)
         buckets = _compacted(conn.execute(BUCKETS.format(join="", daily=""), (start, as_of)))
         buckets = browser.horizon(config, runs, counted_only(runs, buckets), start)
-        buckets = browser.excluded(config, runs, buckets)
-        buckets = _measured(config, runs, buckets, scheduled, left)
+        buckets = _measured(config, runs, browser.excluded(config, runs, buckets), scheduled)
         # The releases of the observations kept: the counted runs' (as incremental's OBSERVED).
         observations = counted_only(runs, enriched_observations(conn, start, as_of)[1])
         release = used_releases(conn, {o["run_key"] for o in observations})
         # Hash relevant inputs, including role corrections, enrichment and late evidence.
         hashed = {"runs": runs, "observations": observations}  # each hashed item by item
         source, signed = Full(observations), None
+        lap("read_observations")
     else:
         bounds = {"start": start, "end": as_of, "margin": margin} | counting
         summary = "CASE WHEN r.batch_id IS NULL THEN r.summary END"
         query = RUNS.format(summary=summary, roles=roles, where=WINDOW_RUNS)
         runs = _ruled(_interned(conn, conn.execute(query, bounds)), rule)
         runs = _reached(conn, runs, as_of, rule)
+        lap("read_runs")
         buckets = counted_only(runs, _buckets(conn, start, as_of, mode == "recount"))
         buckets = browser.horizon(config, runs, buckets, start)
         buckets = browser.excluded(config, runs, buckets)
-        buckets = _measured(config, runs, buckets, scheduled, left)
+        buckets = _measured(config, runs, buckets, scheduled, common["left_out"])
+        lap("read_buckets")
         active = sorted({b["run_key"] for b in buckets})
         release = used_releases(
             conn, [r["run_key"] for r in conn.execute(OBSERVED, (active, start, as_of))]
         )
+        lap("read_releases")
         group_runs(runs, config, scheduled["overlaps"])
         head = {"lists_id": calculator.LISTS_ID, "periods": periods(as_of)}
         signed = lists.signatures(conn, head | {"methodology": {"id": method_id}}, runs, buckets)
         hashed = {"runs": map(_hashed, runs)}
         hashed["signatures"] = sorted([*key, value] for key, value in signed.items())
         hashed["mode"] = mode  # a recount does not reuse the hourly build
+        lap("read_signatures")
         source = (Recount if mode == "recount" else Incremental)(
             conn, config, as_of, runs, buckets, signed, prefetch
         )
+        lap = timing.laps("calculate")  # it printed the lines of its own parts
         if mode == "incremental":  # the census-pulse 7d/30d lists kept between rebuilds
             scheduled_groups = {r["group"] for r in runs if r["batch_id"] is not None}
             implementation = calculator.IMPLEMENTATION_ID
             source.carried = carried_lists.carried(
                 conn, as_of, method_id, implementation, scheduled_groups
             )
+            lap("read_carried")
+        window_line.show(source, buckets, config["windows"])
     hashed |= {"release": release, "buckets": buckets, "evidence": evidence}
     # The incremental mode hashes the geo rows' rollup marks, the full mode the rows.
     geo = [g.plain() for g in scheduled["geo"]] if signed is None else rollups.marks(conn, as_of)
     hashed["scheduled"] = {k: v for k, v in scheduled.items() if k != "geo"} | {"geo": geo}
     fingerprint = fingerprints.of(hashed | {"implementation_id": calculator.IMPLEMENTATION_ID})
+    lap("read_fingerprint")
     fields = {"runs": runs, "buckets": buckets, "release": release, "signed": signed}
-    fields["left_out"] = left
     return Inputs(source=source, fingerprint=fingerprint, as_of=as_of, **common, **fields)
 
 
@@ -357,6 +374,7 @@ class Incremental(Full):
     windows counted in the database, and the extension modules for the rest."""
 
     def __init__(self, conn, config, as_of, runs, buckets, signed, prefetch=None):
+        lap = timing.laps("calculate")
         active = {b["run_key"] for b in buckets}
         self.conn, self.as_of, self.limits = conn, as_of, payload_limits(config)
         self.signed, self.counted = signed, {}
@@ -380,8 +398,10 @@ class Incremental(Full):
         windows = config["windows"]
         self.hits = self._hits(signed, windows)
         missed = {(g, h) for g in groups for h in windows if (g, h) not in self.hits}
+        lap("read_hits")
         # Runs of the missed windows (the ones that changed): lists they make stale miss too.
         stale = hourly.stale_lists(conn, sorted({k for g, _ in missed for k in self.runs[g]}))
+        lap("read_stale")
         missed |= {k for k, hit in self.hits.items() if hit["list_id"] in stale}
         self.hits = {k: hit for k, hit in self.hits.items() if k not in missed}
         # group -> hours of its missed windows, the groups in the order build() measures them
@@ -397,7 +417,7 @@ class Incremental(Full):
         if prefetch is not None:  # each group's specs, made here: the helpers only read
             specs = {g: self._specs(g) for g in self.missed}
             read = lambda c, g: self._window_inputs(c, specs[g])  # noqa: E731
-            prefetch.start(self.missed, read, self._rows(runs, buckets))
+            prefetch.start(self.missed, read, parallel_reads.estimated_rows(runs, buckets))
 
     def _hits(self, signed, windows):
         """The stored lists of the windows' signatures: {(group, hours): list row}."""
@@ -411,6 +431,7 @@ class Incremental(Full):
     def _count(self, groups, windows, days):
         """Count in the database the daily pools and series IPs of every group window, and the
         first-seen IPs of the widest hit window of each group (slice_figures(), bucket_ips())."""
+        lap = timing.laps("calculate")
         products = {g: (product, self.runs[g]) for g, product in groups.items() if self.runs[g]}
         day, slices, self.ranges = timedelta(hours=24), {}, {}
         for g in products:
@@ -420,6 +441,7 @@ class Incremental(Full):
                 self.ranges[g] = len(slices[g])
                 slices[g].append((self.as_of - timedelta(hours=widest), self.as_of, "first_seen"))
         self.figures = hourly.slice_figures(self.conn, products, slices)
+        lap("read_slices")
         buckets = {}
         for g in products:
             for h in windows:
@@ -427,6 +449,7 @@ class Incremental(Full):
                 buckets[g, h] = (first, self.as_of, step)
         keys = {(g, h): list(self.runs[g]) for g, h in buckets}
         self.points = hourly.bucket_ips(self.conn, keys, buckets)
+        lap("read_points")
 
     def days(self, key, as_of, days):
         return (self.figures.get(key) or [None] * days)[:days]
@@ -535,6 +558,7 @@ class Incremental(Full):
     def write_deferred(self, unwritten, build_id):
         """Write one group's missed windows' lists (_missed()'s) and name each in its reference,
         a window sharing an earlier window's list naming that list."""
+        began = time.monotonic()
         own = [(prepared, reference) for prepared, reference, _ in unwritten if prepared]
         ids = list_write.write_lists(self.conn, build_id, [prepared for prepared, _ in own])
         for (_, reference), list_id in zip(own, ids, strict=True):
@@ -542,6 +566,7 @@ class Incremental(Full):
         for prepared, reference, source in unwritten:
             if prepared is None:
                 reference["id"] = source["id"]
+        self.wrote = (self.wrote[0] + time.monotonic() - began, self.wrote[1] + len(own))
 
     def _inputs(self, key, hours):
         """The window's sqlwindow inputs: on its group's first miss, every missed window of the
@@ -553,15 +578,6 @@ class Incremental(Full):
             else:
                 self.counted |= self.prefetch.take(key)
         return self.counted.pop((key, hours))
-
-    @staticmethod
-    def _rows(runs, buckets):
-        """Each group's estimated observation rows: its runs' successful requests in the window
-        (each gives at most one row), from the bucket rows read already."""
-        found, group = defaultdict(int), {r["run_key"]: r["group"] for r in runs}
-        for b in buckets:
-            found[group[b["run_key"]]] += b["counters"]["successes"]
-        return found
 
     def _specs(self, key):
         asked, end = self.runs[key], self.as_of
@@ -612,7 +628,8 @@ class Incremental(Full):
             by_id[group_id]["windows"][label]["overlap"] = shares
         found = fleets[n + len(windows) :]
         self.vectors = out["vectors"]
-        kinds = self.kinds(found, fleet_groups, windows, as_of, out["vectors"])
+        with timing.stage("calculate", "build_kinds"):
+            kinds = self.kinds(found, fleet_groups, windows, as_of, out["vectors"])
         if out["vectors"] is not None:  # the latest build: its networks' unique IPs stored
             unique_ips.record(self.conn, as_of, networks)
         return out["fleet"] + kinds, out["overlap"]
