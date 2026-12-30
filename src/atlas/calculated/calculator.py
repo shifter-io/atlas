@@ -17,6 +17,7 @@ from ..storage import connect
 from ..targets import registry
 from . import (
     browser,
+    hour_totals,
     implementation,
     incremental,
     netlists,
@@ -220,6 +221,8 @@ def _calculate(
                 payload = build(inputs, config, method_id, build_id, previous, measure)
             with timing.stage("calculate", "store"):
                 payload = inputs.store(conn, build_id, payload, config)
+        if publish is True and mode == "incremental":
+            hour_totals.shadow(conn, inputs, config)
         if callable(publish):
             publish(conn, payload)
         elif publish:
@@ -256,6 +259,7 @@ def build(inputs, config, method_id, build_id, previous, measure=None):
     runs grouped by product and cohort (_group_inputs()), each group's windows measured
     (product_windows.py; measure: parallel_measure.Measure's workers) and scored with its peers
     (_fleet_rows()), the previous payload's scores kept as each window's "old"."""
+    lap = timing.laps("calculate")
     runs, as_of, scheduled = inputs.runs, inputs.as_of, SCHEDULED | inputs.scheduled
     pulse_minutes, overlaps = scheduled["pulse_minutes"], scheduled["overlaps"]
     slot_minutes = slot_length(pulse_minutes)
@@ -318,17 +322,33 @@ def build(inputs, config, method_id, build_id, previous, measure=None):
         held=(previous or {}).get("standing", {}),
         reach=incremental.reached(runs),
     )
-    _measure(step, groups, measure)
-    fleets, overlaps = _fleet_rows(step, sets)
+    lap("build_group")
+    return _calculated(step)
+
+
+def _calculated(step):
+    """build()'s payload from its grouped inputs: every group measured, scored with its peers and
+    its IPs counted across groups; each part prints its timing line."""
+    config, groups, source = step.config, step.groups, step.source
+    lap = timing.laps("calculate")
+    _measure(step, groups, step.measure)
+    lap("build_measure")
+    timing.line("calculate", "build_lists", source.wrote[0], lists=source.wrote[1])
+    fleets, overlaps = _fleet_rows(step, step.sets)
+    lap("build_fleet")
     # Browser target scores rank every product group of a window label together (K-BP6); the
     # network summaries the API reads are ranked per kind (network.summaries()).
     groups_of = config.get("target_groups", {})
     difficulty = browser_difficulty(config)
     minimum = browser_min_requests(config)
     target_scores.score(groups.values(), difficulty, groups_of, http_difficulty(config), minimum)
+    lap("build_targets")
     # Full: the counts of these IP sets; incremental: its IP counts across groups (fleetsql.py).
-    fleets, overlaps = source.cohorts(fleets, overlaps, fleet_groups, as_of)
-    return _payload(step, fleets, overlaps)
+    fleets, overlaps = source.cohorts(fleets, overlaps, step.fleet_groups, step.as_of)
+    lap("build_cohorts")
+    payload = _payload(step, fleets, overlaps)
+    lap("build_networks")
+    return payload
 
 
 def _measure(step, groups, measure=None):

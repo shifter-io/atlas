@@ -118,15 +118,17 @@ def test_v23_layer_gains_the_basket_and_keeps_every_latency_day(
     with connect(database) as conn:
         build(conn, {"p": changing()}, dec(20))
         conn.execute("DROP TABLE calculated_latency_country_days")
+        conn.execute("DROP TABLE calculated_hour_cells,calculated_hour_countries")
+        conn.execute("DROP TABLE calculated_hour_marks")
         conn.execute("ALTER TABLE calculated_latency_days DROP COLUMN basket")
         conn.execute("UPDATE calculation_schema SET version=23,checksum=%s", (store.V23_CHECKSUM,))
         before = conn.execute("SELECT * FROM calculated_latency_days ORDER BY day").fetchall()
     result = migrate(database)
     assert (result["from_calculated_schema_version"], result["calculated_schema_version"]) == (
         23,
-        24,
+        25,
     )
-    assert result["verified"] == list(store.V23_CHECKS)
+    assert result["verified"] == [*store.V23_CHECKS, *store.V24_CHECKS]
     with connect(database) as conn:
         after = conn.execute("SELECT * FROM calculated_latency_days ORDER BY day").fetchall()
         assert after == [(*r, None) for r in before] and len(after) == 30

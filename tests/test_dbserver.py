@@ -20,6 +20,8 @@ import pytest
 from psycopg import sql
 
 from atlas import dbserver
+from atlas.calculated import hour_totals
+from atlas.calculated.store import V24_CHECKSUM
 from atlas.calculated.store import initialize as initialize_calculated
 from atlas.cli import main
 from atlas.dbserver import Roles
@@ -28,7 +30,7 @@ from atlas.dbserver.check import check
 from atlas.dbserver.limits import api_tables
 from atlas.partitions import partition
 from atlas.providers.credentials import read_credentials
-from atlas.storage import initialize
+from atlas.storage import initialize, migrate
 
 pytest_plugins = ["test_storage"]
 
@@ -209,6 +211,41 @@ def test_check_reports_the_gaps_and_its_statements_close_them(server):
     refused(api_file, "SELECT lo_create(0)", "function lo_create")
     with dbserver.connect(files[roles.runtime], autocommit=True) as conn:
         conn.execute("CREATE TEMP TABLE incoming_ips (ip text)")
+
+
+def test_only_the_calculations_role_uses_the_hour_totals(server):
+    """The three tables of calculated v25 (HOUR-TOTALS-1) come by the admin role's migration, as on
+    a deploy: its default privileges give the run-time role, which calculates, their rows; the API
+    and the ingest role get nothing."""
+    roles, files = server.roles, server.files
+    apply(server, check(files["superuser"], roles)["gaps"])
+    tables = (*hour_totals.TABLES, hour_totals.MARKS)
+    with dbserver.connect(files[roles.admin], autocommit=True) as conn:  # a v24 layer again
+        conn.execute(f"DROP TABLE {','.join(tables)}")
+        conn.execute("UPDATE calculation_schema SET version=24,checksum=%s", (V24_CHECKSUM,))
+    assert migrate(files[roles.admin])["from_calculated_schema_version"] == 24
+    held = (
+        "SELECT ARRAY(SELECT p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE',"
+        "'REFERENCES','TRIGGER','MAINTAIN']) p WHERE has_table_privilege(%s::name,%s,p))"
+    )
+    rights = {roles.runtime: ["SELECT", "INSERT", "UPDATE", "DELETE"], roles.api: []}
+    rights |= {roles.ingest: []}
+    with dbserver.connect(files["superuser"]) as conn:
+        for role, expected in rights.items():
+            for table in tables:
+                assert conn.execute(held, (role, table)).fetchone() == (expected,), (role, table)
+    assert own(check(files["superuser"], roles)) == []
+    totals = hour_totals.Totals({}, {}, ("state", "digest", [1], [1], [0]))
+    with dbserver.connect(files[roles.runtime]) as conn:  # what a build does with them
+        cur = conn.cursor()
+        hour_totals.write(cur, JAN, totals)
+        assert hour_totals.read(cur, JAN) == totals
+        hour_totals.forget(cur, [JAN])
+        assert cur.execute(f"SELECT count(*) FROM {hour_totals.MARKS}").fetchone() == (0,)
+    for role in (roles.api, roles.ingest):
+        for table in tables:
+            refused(files[role], f"SELECT count(*) FROM {table}", f"table {table}")
+            refused(files[role], f"DELETE FROM {table}", f"table {table}")
 
 
 def test_check_reports_missing_function_rights_and_its_statements_close_them(server):
