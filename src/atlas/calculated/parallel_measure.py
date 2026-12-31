@@ -30,8 +30,11 @@ its workers' largest private memory and the sum of them all (one after another, 
 A worker's snapshot holds what was committed when the build began, not the build's own writes.
 Its reads (geo rollups, observations, enrichment, product IPs, runs) are all committed before the
 build, except the geo rollup hours the build recounts in its own transaction (rollups.refresh():
-what went stale since rollups.fill()); when it recounted any, the build measures in its own
-process, where they are seen.
+what went stale since rollups.fill(), when an import committed in between). The workers read
+those hours from run_geo_buckets instead (ProductGeo.committed(), CALC-PAR-2), with the same rows.
+Each raw hour adds to every product's read (48 hours about 3 s to its 12 s on the generator's
+data), so with more than RAW_HOURS of them (runs replaced over a longer span, or a late verdict
+on one) the build measures in its own process, where the rollups are seen, and says so (_alone()).
 
 The network summaries (network.summaries(): Python over every bucket row of each network) are
 made the same way, a network a task and a worker; they read nothing from the database. Each
@@ -62,6 +65,7 @@ from . import browser, network, parallel_reads, product_windows
 from .aggregate import in_window
 
 MOST = 32  # calculate.workers at most
+RAW_HOURS = 48  # recounted geo hours the workers read raw at most
 _STATE = {}  # what the forked workers inherit: the build's step, groups and snapshot
 
 
@@ -91,14 +95,12 @@ class Measure:
         self.conn, self.n = conn, workers(n)
 
     def __call__(self, step, groups, products):
-        recounted = step.geo_groups.geo.recounted
-        if recounted:  # uncommitted in the build: a worker's snapshot would read them stale
-            print(f"calculate: 1 process ({len(recounted)} geo hours recounted)", file=sys.stderr)
-            for keys in products:
-                for key in keys:
-                    product_windows.measure(step, key, groups[key])
-            return
         if not products:
+            return
+        geo = step.geo_groups.geo
+        recounted = len(geo.recounted)
+        if recounted > RAW_HOURS:
+            _alone(step, groups, products, recounted)
             return
         exported = parallel_reads.export(self.conn)
         info = SimpleNamespace(dsn=self.conn.info.dsn, password=self.conn.info.password)
@@ -106,9 +108,10 @@ class Measure:
         n = min(self.n, len(products))
         print(f"calculate: {n} workers for {len(products)} products", file=sys.stderr)
         measured = {}
+        raw = {"raw_hours": recounted, "raw_days": geo.raw_days()} if recounted else {}
         rows = [sum(len(step.bucket_groups.get(key, ())) for key in keys) for keys in products]
         try:  # a product a task, its lists written as it comes back, in the build's order
-            with closing(self._run(_measured, products, n, rows)) as parts:
+            with closing(self._run(_measured, products, n, rows, **raw)) as parts:
                 for keys, part in zip(products, parts, strict=True):
                     measured |= _written(step, keys, part)
         finally:
@@ -139,11 +142,12 @@ class Measure:
             entries.append(entry)
         return entries
 
-    def _run(self, work, tasks, n, rows=None):
+    def _run(self, work, tasks, n, rows=None, **detail):
         """work(task) of each task, in order, each from a forked worker of its own, at most n at
         once (FORK); then a timing line "calculate workers" with the workers' largest private
         memory (MB) and the sum of them all. rows: the products' bucket rows (each task a
-        product's group keys): the largest start first, and each prints its own line."""
+        product's group keys): the largest start first, and each prints its own line. detail: what
+        the workers' line says besides."""
         began, private = time.monotonic(), []
         if self.FORK:
             gc.freeze()  # the workers leave the build's objects unscanned: fewer copied pages
@@ -170,7 +174,19 @@ class Measure:
             workers=n,
             private_mb=max(private, default=0),
             private_total_mb=sum(private),
+            **detail,
         )
+
+
+def _alone(step, groups, products, recounted):
+    """Measure every product in this process, which sees the recounted geo hours' rollups: more
+    than the workers may read raw; its timing line "calculate measure_fallback" says why."""
+    reason = f"over_{RAW_HOURS}_hours"
+    print(f"calculate: 1 process ({recounted} geo hours recounted: {reason})", file=sys.stderr)
+    with timing.stage("calculate", "measure_fallback", hours=recounted, reason=reason):
+        for keys in products:
+            for key in keys:
+                product_windows.measure(step, key, groups[key])
 
 
 def _order(rows, n):
@@ -325,10 +341,10 @@ def _measured(share):
     lists to write)}."""
     step, groups = _STATE["step"], _STATE["groups"]
     source, geo = step.source, step.geo_groups.geo
-    kept = (source.conn, source.deferred, geo.conn)  # the build's: neither used nor closed here
+    kept = (source.conn, source.deferred)  # the build's: neither used nor closed here
     conn = parallel_reads.snapshot_connection(*_STATE["snapshot"])
     conn.row_factory = dict_row  # as the build's own connection reads
-    source.conn, source.deferred, geo.conn = conn, {}, conn
+    source.conn, source.deferred, step.geo_groups.geo = conn, {}, geo.committed(conn)
     try:
         found = {}
         for key in share:
@@ -341,7 +357,7 @@ def _measured(share):
             found[key] = (p, members, source.deferred.pop(key, None))
         return found
     finally:
-        source.conn, source.deferred, geo.conn = kept
+        (source.conn, source.deferred), step.geo_groups.geo = kept, geo
         conn.close()
 
 
