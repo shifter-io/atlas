@@ -55,6 +55,7 @@ async def test_workers_build_what_one_process_builds(fork, database, tmp_path, m
     for hours in (30, 0):  # the second build reuses some lists and counts the others
         payload = equal_to_full(database, policy, end - hours * HOUR)
     err = capsys.readouterr().err
+    assert "measure_fallback" not in err and "raw_hours" not in err  # no hour recounted
     assert "calculate: 3 workers for 4 products" in err
     assert "calculate: 3 workers for 4 networks" in err  # the summaries too, equal as well
     for step in ("measured", "summarized"):  # each pool's private memory, a timing line
@@ -112,8 +113,9 @@ def named(conn, build_id):
 async def test_rollups_recounted_in_the_build_are_measured_in_its_process(
     database, tmp_path, monkeypatch, capsys
 ):
-    """A worker's snapshot lacks what the build writes itself: the geo rollup hours it recounts
-    (all of them here, with nothing filled before the build) are read in its own process."""
+    """A worker's snapshot lacks the geo rollup hours the build recounts itself; with more of them
+    than the workers read raw (all 720 here, with nothing filled before the build) the build
+    measures in its own process and says why (fewer: test_calc_parallel_recount.py)."""
     end = floor_hour(datetime.now(UTC)) + HOUR
     await history(database, tmp_path, end)
     policy = lenient_policy(tmp_path)
@@ -122,7 +124,10 @@ async def test_rollups_recounted_in_the_build_are_measured_in_its_process(
     with connect(database) as conn:
         write_settings(conn, {"calculate.workers": 3})
     equal_to_full(database, policy, end)
-    assert "calculate: 1 process (" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "calculate: 1 process (720 geo hours recounted: over_48_hours)" in err
+    line = r"timing: calculate measure_fallback [\d.]+ s hours=720 reason=over_48_hours\n"
+    assert len(re.findall(line, err)) == 1 and "step=measured" not in err
 
 
 def test_the_workers_setting_is_a_whole_number_from_1_to_32():
