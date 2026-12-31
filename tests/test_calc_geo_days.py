@@ -76,7 +76,7 @@ async def test_whole_days_come_from_their_rollups_and_equal_the_full_mode(databa
     # reads that day's hours; the next fill() sums the day again from them.
     await land_late(database, h, rng)
     late = rollups._floor(end - 60 * HOUR)
-    day = rollup_days._floor(late)
+    day = rollup_days.day_of(late)
     with connect(database) as conn:
         conn.row_factory = dict_row
         cuts = tuple(bounds(end).values())

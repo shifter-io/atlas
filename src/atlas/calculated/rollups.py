@@ -33,6 +33,7 @@ runs (batch_inputs()), not three (SUM-MEM-1).
 
 from __future__ import annotations
 
+from copy import copy
 from datetime import UTC, datetime, timedelta
 from itertools import accumulate, pairwise
 
@@ -322,23 +323,47 @@ def geo_rows(conn, bounds, overlaps, timed_target):
 class ProductGeo:
     """The window's geo rows (geo_rows()), read per product (CALC-MEM-2): its rollups are
     refreshed when it is made, then product() reads one product's rows when the build measures
-    the product (inputs.GeoGroups), and rows() reads every product's."""
+    the product (inputs.GeoGroups), and rows() reads every product's. recounted: the hours that
+    refresh() counted again in the build's transaction, which only its own connection sees
+    (committed())."""
 
     def __init__(self, conn, bounds, overlaps, timed_target):
         cuts = (bounds["start"], bounds["d7"], bounds["d1"], bounds["end"])
         hours, edges = spans(cuts)
-        # In the build's transaction, not yet committed.
         self.recounted = refresh(conn, hours, bounds.get("min_ips"))
         days, rest = rollup_days.split(conn, cuts, hours)  # whole days from their rollups
         flagged = sorted(o["run_key"] for o in overlaps if o["run_key"] is not None)
-        params = verdicts.params(None) | bounds | {"hours": rest, "days": days, "rolled": hours}
-        params |= {"flagged": flagged, "latency_target": timed_target}
-        raw = []
+        self.conn, self.params = conn, verdicts.params(None) | bounds | {"days": days}
+        self.params |= {"flagged": flagged, "latency_target": timed_target}
+        self._split(rest, hours, edges)
+
+    def _split(self, hours, rolled, edges):
+        """Read `hours` from their rollups and the ranges `edges` from run_geo_buckets; rolled: the
+        hours read from rollups, their days' included, which the overlaps are subtracted in."""
+        params, raw = {"hours": hours, "rolled": rolled}, []
         for n, (lo, hi) in enumerate(edges):
             raw.append(f"g.bucket_start>=%(lo{n})s AND g.bucket_start<%(hi{n})s")
             params |= {f"lo{n}": lo, f"hi{n}": hi}
-        self.conn, self.params = conn, params
+        self.params, self.edges = self.params | params, edges
         self.raw = f"WHERE ({' OR '.join(raw) or 'false'}) AND {NOT_BROWSER}"
+
+    def committed(self, conn):
+        """This reader over conn, another connection in the build's snapshot (a worker's), which
+        sees no rollup the build wrote itself (CALC-PAR-2): the recounted hours are read from
+        run_geo_buckets, as the edges are. The runs that made them stale were committed before
+        the snapshot, so the rows are the same. Their days are not read: split() left them out."""
+        found, own = copy(self), set(self.recounted)
+        found.conn = conn
+        hours, rolled = ([h for h in self.params[k] if h not in own] for k in ("hours", "rolled"))
+        found._split(hours, rolled, [*self.edges, *_ranges(self.recounted)])
+        return found
+
+    def raw_days(self):
+        """How many UTC days (run_geo_buckets partitions) committed() reads recounted hours in,
+        besides the window's last one."""
+        last = self.params["end"] - timedelta(microseconds=1)
+        days = {rollup_days.day_of(hour) for hour in self.recounted}
+        return len(days - {rollup_days.day_of(last)})
 
     def rows(self):
         return self._read(_geo(self.raw), self.params)

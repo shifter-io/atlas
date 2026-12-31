@@ -51,7 +51,7 @@ def inside(cuts):
     """The UTC days lying wholly inside one of the ranges between consecutive cuts."""
     days = []
     for lo, hi in pairwise(cuts):
-        day = _floor(lo) if _floor(lo) == lo else _floor(lo) + DAY
+        day = day_of(lo) if day_of(lo) == lo else day_of(lo) + DAY
         while day + DAY <= hi:
             days.append(day)
             day += DAY
@@ -72,7 +72,7 @@ def write(conn, hours):
     """Write and mark each day whose 24 hours are all among `hours` (counted, ascending) and
     that has no mark; returns those days."""
     held = set(hours)
-    whole = [day for day in sorted({_floor(h) for h in hours}) if day + 23 * HOUR in held]
+    whole = [day for day in sorted({day_of(h) for h in hours}) if day + 23 * HOUR in held]
     whole = [day for day in whole if all(day + n * HOUR in held for n in range(24))]
     marked = _marked(conn, whole)
     todo = [day for day in whole if day not in marked]
@@ -105,5 +105,6 @@ def _marked(conn, days):
     return {row[0] for row in conn.cursor(row_factory=tuple_row).execute(MARKED, (days,))}
 
 
-def _floor(at):
+def day_of(at):
+    """The start of at's UTC day."""
     return datetime.fromtimestamp(int(at.timestamp() // 86400) * 86400, UTC)
