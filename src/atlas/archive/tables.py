@@ -196,13 +196,6 @@ TABLES = (
     ),
 )
 BY_NAME = {table.name: table for table in TABLES}
-# The partition column of the range-partitioned tables.
-PARTITIONED = {
-    "run_buckets": "bucket_start",
-    "ip_observations": "bucket_start",
-    "run_geo_buckets": "bucket_start",
-    "test_events": "at",
-}
 # Links that may point outside a file: (column, parent table); a restore sets them NULL then.
 OPTIONAL = {
     "test_batches": ("retry_of", "test_batches"),

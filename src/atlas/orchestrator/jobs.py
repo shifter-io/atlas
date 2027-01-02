@@ -28,8 +28,8 @@ calculate                 every minute, due by calculate.trigger: "hourly" (defa
                           set (the manager's unit; auto: sizing.scope_memory); its timing lines
                           are logged; skipped while the scope or another calculation still runs
                           (CALC-LOCK-1, run_lock.py); first, in the gap between builds, the
-                          raw tables' daily partitions of the next 2 days are created
-                          (partitions_ahead.py, CALC-MIDNIGHT-2): the result's
+                          raw tables' daily partitions of the next 7 days are created
+                          (partitions_ahead.py, PART-ATTACH-1): the result's
                           partitions_created and partitions_missed (a lock timeout), and the
                           archive's empty detached partitions are dropped (shells_dropped,
                           shells_missed, shells_kept; ARCHIVE-PURGE-LOCK-1)
