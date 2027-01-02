@@ -7,13 +7,12 @@ month the next month's test_events partition (Database.ensure_partition creates 
 month's):
 
 - each table in a transaction of its own, in an upload's lock order (partitions.creation): the
-  ingest lock exclusive, waited for at most INGEST_TIMEOUT, then the tables its foreign keys
-  reference and the parent, each at most LOCK_TIMEOUT (over deadlock_timeout, 1 s, after which a
-  plain autovacuum of test_runs gives way). None of these locks stops or waits for a reader, so a
+  ingest lock exclusive, the parent, then the tables its foreign keys reference, each waited for
+  at most partitions.LOCK_WAIT. None of these locks stops or waits for a reader, so a
   calculation that runs meanwhile (one started by hand) changes nothing;
 - only when one is missing (one lookup otherwise, no lock).
 
-A lock timeout (or a deadlock with the archive's detach) is no error: the build starts, the names
+A lock timeout (or a deadlock) is no error: the build starts, the names
 are logged once and returned as missed, and the next calculation's start tries again (7 days
 ahead: one success a week is enough). Any other database error is logged by type and the build
 starts too: the upload path still creates a missing partition.
@@ -38,9 +37,6 @@ from ..calculated.run_lock import KEY as CALCULATION_KEY
 
 log = logging.getLogger(__name__)
 AHEAD_DAYS = tuple(range(1, 8))
-INGEST_TIMEOUT = "5s"
-LOCK_TIMEOUT = "2s"
-SET_TIMEOUT = "SELECT set_config('lock_timeout', %s, true)"
 NEXT_MONTH_FROM_DAY = 25
 FOUND = "SELECT n FROM unnest(%s::text[]) n WHERE to_regclass(n) IS NOT NULL"
 # A session advisory lock on one bigint key under 2**32 shows as classid 0, objid key, objsubid 1.
@@ -71,9 +67,8 @@ def missing(conn, table: str, moments: list[datetime]) -> list[str]:
 
 def _create(conn, table: str, moments: list[datetime]) -> list[str]:
     with conn.transaction():
-        conn.execute(SET_TIMEOUT, (INGEST_TIMEOUT,))
+        conn.execute(partitions.SET_WAIT, (partitions.LOCK_WAIT,))
         conn.execute(f"SELECT pg_advisory_xact_lock({storage.INGEST_LOCK})")
-        conn.execute(SET_TIMEOUT, (LOCK_TIMEOUT,))
         made = [partitions.partition(conn, table, moment) for moment in moments]
     return [name for name in made if name]
 

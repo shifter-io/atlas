@@ -12,7 +12,10 @@ from psycopg import sql
 from storage_cases import wait_locks
 from test_storage import measurement
 
+from atlas import detect
+from atlas.daily import audits
 from atlas.orchestrator import partitions_ahead
+from atlas.orchestrator.db import Database
 from atlas.partitions import DAILY, KEYS, children, creation, holder, partition
 from atlas.storage import INGEST_LOCK, connect, ingest
 
@@ -97,20 +100,28 @@ def ensure(database):
         return partitions_ahead.ensure(conn, NOW)
 
 
-def test_a_table_lock_is_waited_for_2_s_and_the_ingest_lock_5_s(database, monkeypatch):
-    waits, execute = {}, psycopg.Connection.execute
+def test_each_lock_is_waited_for_at_most_2_s(database, monkeypatch):
+    waits, execute = set(), psycopg.Connection.execute
 
     def recorded(conn, query, *args, **kwargs):
         text = query if isinstance(query, str) else query.as_string(conn)
         for lock in ("pg_advisory_xact_lock", "ATTACH PARTITION"):
             if lock in text:
                 wait = execute(conn, "SELECT current_setting('lock_timeout')").fetchone()[0]
-                waits.setdefault(lock, wait)  # the first wait: later ones find it held
+                waits.add((lock, wait))
         return execute(conn, query, *args, **kwargs)
 
     monkeypatch.setattr(psycopg.Connection, "execute", recorded)
     ensure(database)
-    assert waits == {"pg_advisory_xact_lock": "5s", "ATTACH PARTITION": "2s"}
+    assert waits == {("pg_advisory_xact_lock", "2s"), ("ATTACH PARTITION", "2s")}
+
+
+def test_the_callers_own_lock_timeout_is_back_after_a_creation(database):
+    with connect(database) as conn:
+        conn.execute("SET lock_timeout='7s'")
+        assert partition(conn, "test_events", NOW)
+        assert partition(conn, "run_buckets", NOW, wait=None)
+        assert conn.execute("SELECT current_setting('lock_timeout')").fetchone()[0] == "7s"
 
 
 def test_a_creator_that_remembers_the_partition_as_missing_finds_it(database):
@@ -239,6 +250,8 @@ def test_a_held_lock_is_a_missed_partition_and_blocks_nobody(
                 "SELECT count(*) FROM run_buckets WHERE bucket_start<%s", (NOW - timedelta(days=1),)
             ).fetchone()
             other.execute(BUCKET, (NOW - timedelta(days=1), run_key))
+            if waits_for != "test_runs":  # it locks no referenced table before the parent
+                other.execute("LOCK TABLE test_runs IN ROW EXCLUSIVE MODE")
         result = creator.result(timeout=60)  # the lock is still held
     assert sorted(result["partitions_missed"]) == names(missed)
     created = names(table for table in DAILY if table not in missed)
@@ -252,3 +265,80 @@ def test_partitions_are_created_while_a_detach_waits_for_a_reader(database, run_
         assert sorted(ensure(database)["partitions_created"]) == names(DAILY)
     with connect(database) as conn:
         assert TODAY not in [name for name, _, _ in children(conn, "run_buckets")]
+
+
+def test_a_detach_behind_a_waiting_creator_finishes_after_it(database, run_key):
+    """The other way round: the creator holds the parent and waits for test_runs, the detach waits
+    for the parent. Both take the parent first, so both finish."""
+    _, start, end = holder("run_buckets", NOW + timedelta(days=1), ())
+    name = f"run_buckets_{AHEAD[0]}"
+
+    def create():
+        with connect(database) as conn:  # no lock timeout: it waits until the lock is free
+            for query in creation("run_buckets", name, start, end):
+                conn.execute(query)
+
+    with ThreadPoolExecutor(2) as pool:
+        with statement(database, "LOCK TABLE test_runs IN SHARE UPDATE EXCLUSIVE MODE"):
+            creator = pool.submit(create)
+            until_waiting(database, "test_runs")
+            detach = pool.submit(_detach, database)
+            until_waiting(database, "run_buckets")
+        creator.result(timeout=60)
+        detach.result(timeout=60)
+    with connect(database) as conn:
+        found = [name for name, _, _ in children(conn, "run_buckets")]
+    assert name in found and TODAY not in found
+
+
+@contextmanager
+def ingest_lock_held(database):
+    """An import that stays open: a creator of a missing partition waits for it."""
+    with statement(database, f"SELECT pg_advisory_xact_lock_shared({INGEST_LOCK})"):
+        yield
+
+
+def events_partition(database):
+    with connect(database) as conn:
+        return conn.execute("SELECT to_regclass('test_events_2031_03')").fetchone()[0]
+
+
+async def test_ensure_partition_gives_up_on_a_held_ingest_lock_and_asks_again(database):
+    db = Database(database)
+    try:
+        with ingest_lock_held(database), pytest.raises(psycopg.errors.LockNotAvailable):
+            await db.ensure_partition("test_events", NOW)
+        assert events_partition(database) is None
+        await db.ensure_partition("test_events", NOW)  # the failure is not remembered as made
+    finally:
+        await db.close()
+    assert events_partition(database)
+
+
+def test_detect_gives_up_on_a_held_ingest_lock_and_keeps_its_watermark(database):
+    mark = "SELECT count(*) FROM settings WHERE key=%s"
+    with ingest_lock_held(database), pytest.raises(psycopg.errors.LockNotAvailable):
+        with connect(database) as conn:
+            detect.detect(conn, NOW)
+    with connect(database) as conn:
+        assert conn.execute(mark, (detect.WATERMARK,)).fetchone()[0] == 0
+        assert detect.detect(conn, NOW) == 0  # the next minute's run
+        assert conn.execute(mark, (detect.WATERMARK,)).fetchone()[0] == 1
+    assert events_partition(database)
+
+
+def test_the_audits_give_up_on_a_held_ingest_lock(database, run_key, monkeypatch):
+    """daily.ingest._audit reports the error as the hour's audit_issue (test_daily_audits.py)."""
+    monkeypatch.setattr(audits.verdicts, "params", lambda rule: {"verdicts": False})
+    with connect(database) as conn:
+        (run_id,) = conn.execute(
+            "SELECT run_id::text FROM test_runs WHERE run_key=%s", (run_key,)
+        ).fetchone()
+    tested = {run_id: ("DE", "fra1")}
+    with ingest_lock_held(database), pytest.raises(psycopg.errors.LockNotAvailable):
+        with connect(database) as conn:
+            audits.audit(conn, tested, NOW, NOW)
+    assert events_partition(database) is None
+    with connect(database) as conn:
+        audits.audit(conn, tested, NOW, NOW)
+    assert events_partition(database)

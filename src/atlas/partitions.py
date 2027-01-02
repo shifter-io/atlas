@@ -19,6 +19,9 @@ from .storage_locks import INGEST_LOCK
 
 RAW_DAYS = 30  # raw rows are kept this long; the calculator reads no further back
 DAILY = ("run_buckets", "ip_observations", "run_geo_buckets")
+LOCK_WAIT = "2s"  # the longest wait for each lock: over deadlock_timeout (1 s), when a plain
+# autovacuum of a referenced table gives way
+SET_WAIT = "SELECT set_config('lock_timeout', %s, true)"  # until the transaction ends
 KEYS = {**dict.fromkeys(DAILY, "bucket_start"), "test_events": "at"}  # the partition columns
 NAME = re.compile(r"(?P<y>\d{4})_(?P<m>\d{2})(?:_(?P<d>\d{2}))?")
 
@@ -28,10 +31,12 @@ def month_bounds(moment: datetime) -> tuple[datetime, datetime]:
     return start, (start + timedelta(days=32)).replace(day=1)
 
 
-def partition(conn, table, moment):
+def partition(conn, table, moment, wait=LOCK_WAIT):
     """Create the partition of a range-partitioned table that holds this UTC moment, unless it
     exists. On an autocommit connection the creation is a transaction of its own; inside a
     transaction it is a savepoint, and the locks of creation() are held until that ends.
+    Each is waited for at most `wait` (None: the session's lock_timeout), then
+    psycopg.errors.LockNotAvailable and nothing is created.
 
     Daily for the DAILY tables unless that month has a monthly partition; monthly for the
     others (test_events, by `at`). A partition that exists costs one lookup and no lock.
@@ -46,8 +51,14 @@ def partition(conn, table, moment):
         if _exists(conn, name):
             return None
     with conn.transaction():
+        before = conn.cursor(row_factory=tuple_row).execute(
+            "SELECT current_setting('lock_timeout')"
+        )
+        (before,) = before.fetchone()
+        conn.execute(SET_WAIT, (wait or before,))
         for query in creation(table, name, start, end):
             conn.execute(query)
+        conn.execute(SET_WAIT, (before,))  # the caller's transaction goes on with its own
     return name
 
 
@@ -75,12 +86,12 @@ CREATE = """DO $$
 DECLARE target regclass;
 BEGIN
  IF to_regclass({name_text}) IS NOT NULL THEN RETURN; END IF;
+ LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE;
+ IF to_regclass({name_text}) IS NOT NULL THEN RETURN; END IF;
  FOR target IN SELECT DISTINCT confrelid FROM pg_constraint
   WHERE conrelid=to_regclass({table_text}) AND contype='f' ORDER BY confrelid LOOP
   EXECUTE 'LOCK TABLE ' || target || ' IN SHARE ROW EXCLUSIVE MODE';
  END LOOP;
- LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE;
- IF to_regclass({name_text}) IS NOT NULL THEN RETURN; END IF;
  CREATE TABLE {name} (LIKE {table} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS
   INCLUDING STORAGE INCLUDING COMPRESSION,
   CONSTRAINT {bounds} CHECK ({key} >= {start} AND {key} < {end}));
@@ -95,14 +106,15 @@ def creation(table, name, start, end):
 
     1. the ingest lock, exclusively (nothing to wait for when the transaction holds it already):
        creators go one at a time, and the later ones find the partition and skip it;
-    2. SHARE ROW EXCLUSIVE on the tables the foreign keys reference (test_runs, ...), which
-       ATTACH takes to clone the keys: it stops their writers, never a reader;
-    3. SHARE UPDATE EXCLUSIVE on the parent, all that ATTACH takes there: reads (a build's) and
-       inserts go on. It waits only for another ATTACH, a DETACH ... CONCURRENTLY or an ANALYZE.
+    2. SHARE UPDATE EXCLUSIVE on the parent, all that ATTACH takes there: reads (a build's) and
+       inserts go on. It waits only for another ATTACH, a DETACH ... CONCURRENTLY or an ANALYZE;
+    3. SHARE ROW EXCLUSIVE on the tables the foreign keys reference (test_runs, ...), which
+       ATTACH takes to clone the keys: it stops their writers, never a reader. After the parent,
+       as a DETACH ... CONCURRENTLY takes them (archive.detach), so the two never deadlock.
 
     CREATE TABLE ... PARTITION OF makes the same table under ACCESS EXCLUSIVE on the parent, which
-    waits for every open reader and stops every new one. Only a caller's lock_timeout bounds
-    the waits.
+    waits for every open reader and stops every new one. Only the lock_timeout in force
+    bounds the waits: partition()'s, or the caller's own.
     """
     texts = {"name_text": sql.Literal(name), "table_text": sql.Literal(table)}
     names = {"table": table, "name": name, "bounds": f"{name}_bounds", "key": KEYS[table]}

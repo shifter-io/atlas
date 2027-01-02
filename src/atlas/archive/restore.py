@@ -100,7 +100,8 @@ def _prepare(conn, table: Table, tmp: str) -> None:
             )
         ).fetchall()
         for (day,) in days:
-            partition(conn, table.name, datetime(day.year, day.month, day.day, tzinfo=UTC))
+            moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
+            partition(conn, table.name, moment, wait=None)  # an operator's command: it waits
 
 
 def _load(conn, table: Table, entry: dict, stream) -> int:

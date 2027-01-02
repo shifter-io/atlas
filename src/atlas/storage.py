@@ -375,8 +375,8 @@ def _locked(conn, pipeline, runs, marks):
 
 def _create_partitions(conn, pipeline, missing, owner_file=None):
     """Let the import's shared ingest lock go and queue the missing partitions' creation in a
-    transaction of their own, under the ingest lock held exclusively: creating one locks the
-    tables its foreign keys reference, then its parent (partitions.creation), so no import may
+    transaction of their own, under the ingest lock held exclusively: creating one locks its
+    parent, then the tables its foreign keys reference (partitions.creation), so no import may
     hold locks on them meanwhile (it would deadlock), and two imports needing one day would wait
     for each other's shared lock. With owner_file, over a connection of that file's login, the
     partitions' owner, for an import whose own login may only add rows (SEC-INGEST-ROLE-1); the
