@@ -12,7 +12,7 @@ Offline: the fake DigitalOcean and fake remotes only.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from campaign_fakes import (
@@ -85,7 +85,7 @@ async def test_a_restarted_collector_removes_an_unconfirmed_worker(tmp_path, pas
         assert cloud.created_ids == frozenset()
         if pass_ == "reconcile":
             collector = collector_module.Collector(
-                root, None, cloud, None, lambda: datetime.now(UTC), collector_module.Pacing()
+                root, None, cloud, None, scope.utcnow, collector_module.Pacing()
             )
             await collector.reconcile(spec, {0: record})
         else:
@@ -144,7 +144,7 @@ async def test_a_crash_between_the_mark_and_the_delete_keeps_the_mark_on_disk(
     assert FIRST in fake.droplets and not fake.deleted  # the resumed launch left it alive
     async with running(fake) as cloud:
         collector = collector_module.Collector(
-            root, None, cloud, None, lambda: datetime.now(UTC), collector_module.Pacing()
+            root, None, cloud, None, scope.utcnow, collector_module.Pacing()
         )
         await collector.reconcile(spec, {0: record})
     assert record.droplets[0].status == "destroyed" and FIRST not in fake.droplets
@@ -228,7 +228,7 @@ async def test_reconcile_leaves_a_marked_worker_alone_unless_removable(tmp_path,
     record.droplets.append(marked)
     async with running(fake) as cloud:
         collector = collector_module.Collector(
-            root, None, cloud, None, lambda: datetime.now(UTC), collector_module.Pacing()
+            root, None, cloud, None, scope.utcnow, collector_module.Pacing()
         )
         await collector.reconcile(spec, {0: record})
     assert stray in fake.droplets and marked.status == status and not fake.deleted

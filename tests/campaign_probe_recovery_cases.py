@@ -41,16 +41,17 @@ def sleeps_into(seen):
 
 async def died(fake, inputs, monkeypatch, stage):
     """A probe process that stops for good (SIGKILL, OOM, reboot) at `stage`: no cleanup."""
-    if stage == "before_assignment":
 
-        async def gone(*args, **kwargs):
-            raise RuntimeError("killed")
+    async def gone(*args, **kwargs):
+        raise RuntimeError("killed")
 
-        monkeypatch.setattr(probing.scope, "assign_and_verify_project", gone)
-    async with running(fake) as cloud:
-        run = probing.Probe(cloud, FakeProbeRemote({}).factory, inputs, NOW, no_sleep)
-        with pytest.raises(RuntimeError if stage == "before_assignment" else ProbeError):
-            await run.create()
-            raise ProbeError("killed after the assignment")
-    monkeypatch.undo()
+    # Its own context: monkeypatch.undo() would take conftest's fake_cloud_clock back too.
+    with monkeypatch.context() as patch:
+        if stage == "before_assignment":
+            patch.setattr(probing.scope, "assign_and_verify_project", gone)
+        async with running(fake) as cloud:
+            run = probing.Probe(cloud, FakeProbeRemote({}).factory, inputs, NOW, no_sleep)
+            with pytest.raises(RuntimeError if stage == "before_assignment" else ProbeError):
+                await run.create()
+                raise ProbeError("killed after the assignment")
     return inputs.output / run.probe_id

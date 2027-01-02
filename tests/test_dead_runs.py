@@ -46,6 +46,12 @@ PULSE_NODES = ("atlas-pulse-lon1-shifter", "atlas-pulse-fra1-shifter")
 ALERTS = "SELECT dedupe_key, severity, message FROM alerts WHERE kind=%s"
 
 
+def take_lock(root):
+    """The run's lock file, last touched when its run began (not at the real time)."""
+    (root / RUN_LOCK).touch()
+    os.utime(root / RUN_LOCK, (PRE_CREATE, PRE_CREATE))
+
+
 def daily_run(daily, fake, cid=CID, count=2, *, lock_file=True, requested=None):
     """A daily run's root as a reset leaves it: `count` recorded workers up (created at
     `requested`, a datetime, if given), no daily.json."""
@@ -60,7 +66,7 @@ def daily_run(daily, fake, cid=CID, count=2, *, lock_file=True, requested=None):
         worker.requested_at = requested.isoformat() if requested else None
     save_hour(root, record)
     if lock_file:
-        (root / RUN_LOCK).touch()
+        take_lock(root)
     return root, [d.droplet_id for d in record.droplets]
 
 
@@ -85,7 +91,7 @@ def pulse_hour(pulse, fake, hour="20270101T22", names=PULSE_NODES, extra_tags=()
         record = DropletRecord(network, region, 22, name, rid, status="armed", requested_at=stamp)
         records[name] = record
     pulse_fleet.save_nodes(hour_root, records)
-    (hour_root / RUN_LOCK).touch()
+    take_lock(hour_root)
     return hour_root, [r.droplet_id for r in records.values()]
 
 
@@ -181,7 +187,7 @@ async def test_a_dead_hours_unsure_create_never_takes_the_live_hours_same_name_d
         "shifter", "lon1", 22, PULSE_NODES[0], status="requested", requested_at=SCHEDULED
     )
     pulse_fleet.save_nodes(old, {PULSE_NODES[0]: pending})
-    (old / RUN_LOCK).touch()
+    take_lock(old)
     live_root, live = pulse_hour(tmp_path / "pulse", fake, "20270101T23", PULSE_NODES[:1])
     with lock(live_root / RUN_LOCK):
         assert await swept(tmp_path, fake) == []
@@ -242,7 +248,7 @@ async def test_a_run_that_ended_clean_or_left_nothing_is_not_read(tmp_path):
     (root / "daily.json").write_text(json.dumps({"leftover": []}))
     gone = tmp_path / "pulse" / "hours" / "20270101T21"
     pulse_fleet.save_nodes(gone, {})
-    (gone / RUN_LOCK).touch()
+    take_lock(gone)
     pulse_fleet.save_nodes(tmp_path / "pulse" / "hours" / "20270101T20", {})  # no lock file
     assert await swept(tmp_path, fake) == [] and not fake.deleted and not fake.requests
 
