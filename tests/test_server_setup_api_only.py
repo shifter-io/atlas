@@ -109,6 +109,7 @@ def test_dry_run_plans_only_the_api(tmp_path):
         "scripts/server-setup.sh",
         "src/atlas/migrate_v23_v24.sql",
         "src/atlas/names.py",
+        "src/atlas/partitions.py",
         "configs/targets.toml",
         "configs/prix-\u00e9t\u00e9.toml",  # git would quote it without -z
     ],
