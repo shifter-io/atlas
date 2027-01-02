@@ -329,7 +329,7 @@ def test_detect_gives_up_on_a_held_ingest_lock_and_keeps_its_watermark(database)
 
 def test_the_audits_give_up_on_a_held_ingest_lock(database, run_key, monkeypatch):
     """daily.ingest._audit reports the error as the hour's audit_issue (test_daily_audits.py)."""
-    monkeypatch.setattr(audits.verdicts, "params", lambda rule: {"verdicts": False})
+    monkeypatch.setattr(detect, "country_rule", lambda: None)  # every country counts
     with connect(database) as conn:
         (run_id,) = conn.execute(
             "SELECT run_id::text FROM test_runs WHERE run_key=%s", (run_key,)
