@@ -21,11 +21,11 @@ from pathlib import Path
 
 from psycopg import sql
 
-from ..partitions import KEYS, partition
+from ..partitions import partition
 from ..storage import connect
 from . import FORMAT_VERSION, FORMATS, ArchiveError
 from .export import CHUNK, MANIFEST
-from .tables import BY_NAME, OPTIONAL, Table
+from .tables import BY_NAME, OPTIONAL, PARTITIONED, Table
 
 MAX_MANIFEST = 1 << 20
 COLUMN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -93,15 +93,14 @@ def _prepare(conn, table: Table, tmp: str) -> None:
             query += " AND NOT EXISTS (SELECT 1 FROM {tmp} p WHERE p.batch_id=t.{col})"
         names = {"tmp": tmp, "col": column, "parent": parent}
         conn.execute(sql.SQL(query).format(**{k: sql.Identifier(v) for k, v in names.items()}))
-    if table.name in KEYS:
+    if table.name in PARTITIONED:
         days = conn.execute(
             sql.SQL("SELECT DISTINCT ({} AT TIME ZONE 'UTC')::date FROM {}").format(
-                sql.Identifier(KEYS[table.name]), sql.Identifier(tmp)
+                sql.Identifier(PARTITIONED[table.name]), sql.Identifier(tmp)
             )
         ).fetchall()
         for (day,) in days:
-            moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
-            partition(conn, table.name, moment, wait=None)  # an operator's command: it waits
+            partition(conn, table.name, datetime(day.year, day.month, day.day, tzinfo=UTC))
 
 
 def _load(conn, table: Table, entry: dict, stream) -> int:

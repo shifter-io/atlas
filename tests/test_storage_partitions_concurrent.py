@@ -51,10 +51,10 @@ def across_midnight(directory):
 
 
 async def test_imports_needing_the_same_new_day_both_commit(database, tmp_path):
-    """Each import creates the next day's partitions under the ingest lock: one creates them, the
-    other finds them. A holder of the parent makes both reach that point together: the first waits
-    for the parent, the second for the ingest lock. Other providers and targets, so no shared
-    row (providers, targets) orders them first."""
+    """Each import inserts DAY's buckets, then creates the next day's partitions. Without the
+    ingest lock both would hold ROW EXCLUSIVE on run_buckets and wait for each other's ACCESS
+    EXCLUSIVE (a deadlock); a holder of the parent makes both reach that point together. Other
+    providers and targets, so no shared row (providers, targets) orders them first."""
     runs = [
         await measurement(tmp_path / "a", provider="fixture-a", target="generic_https"),
         await measurement(tmp_path / "b", provider="fixture-b", target="generic_http"),
@@ -65,7 +65,7 @@ async def test_imports_needing_the_same_new_day_both_commit(database, tmp_path):
         for table in ("run_buckets", "ip_observations"):
             partition(conn, table, datetime(DAY.year, DAY.month, DAY.day, tzinfo=UTC))
     holder = connect(database)
-    holder.execute("LOCK TABLE ONLY run_buckets IN SHARE UPDATE EXCLUSIVE MODE")
+    holder.execute("LOCK TABLE ONLY run_buckets IN ACCESS SHARE MODE")
     with ThreadPoolExecutor(max_workers=2) as pool:
         imports = [pool.submit(ingest, directory, database) for directory in runs]
         try:

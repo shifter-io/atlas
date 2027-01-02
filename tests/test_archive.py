@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from functools import partial
 
 import pytest
+from psycopg import sql
 from test_storage import enrichment, measurement
 from test_storage_v6 import census
 
@@ -20,7 +21,7 @@ from atlas.calculated import store
 from atlas.cli import main
 from atlas.orchestrator.db import Database
 from atlas.partitions import children, partition
-from atlas.storage import INGEST_LOCK, SCHEMA_VERSION, connect, ingest, initialize, seed
+from atlas.storage import SCHEMA_VERSION, connect, ingest, initialize, seed
 
 pytest_plugins = ["test_storage", "calculated_template"]
 
@@ -324,26 +325,27 @@ def test_raw_tables_get_daily_partitions_unless_the_month_has_one(database):
         assert [name for name, _, _ in children(conn, "test_events")] == ["test_events_2026_12"]
 
 
-async def at_once(database, starters):
+async def at_once(database, table, starters):
     """Start the creators (each starter returns an awaitable) while a transaction holds the
-    ingest lock, so each queues for it after any name check it makes; release them together once
-    all of them wait."""
+    parent table, so each queues for its lock after any name check it makes; release them
+    together once all of them wait."""
     with connect(database) as holder:
-        holder.execute("SELECT pg_advisory_xact_lock(%s)", (INGEST_LOCK,))
+        holder.execute(
+            sql.SQL("LOCK TABLE ONLY {} IN ACCESS SHARE MODE").format(sql.Identifier(table))
+        )
         tasks = [asyncio.ensure_future(start()) for start in starters]
         for _ in range(500):
             with connect(database) as conn:
                 (waiting,) = conn.execute(
-                    "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted "
-                    "AND classid=0 AND objid=%s::oid AND objsubid=1 "
+                    "SELECT count(*) FROM pg_locks WHERE relation=%s::regclass AND NOT granted "
                     "AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",
-                    (INGEST_LOCK,),
+                    (table,),
                 ).fetchone()
             if waiting == len(tasks):
                 break
             await asyncio.sleep(0.01)
         else:
-            raise AssertionError("the creators never queued for the ingest lock")
+            raise AssertionError("the creators never queued for the parent table's lock")
     await asyncio.gather(*tasks)
 
 
@@ -354,7 +356,7 @@ async def test_processes_creating_one_missing_month_at_once_all_succeed(database
     moment = datetime(2026, 12, 9, tzinfo=UTC)
     try:
         starters = [partial(pool.ensure_partition, "test_events", moment) for pool in pools]
-        await at_once(database, starters)
+        await at_once(database, "test_events", starters)
     finally:
         for pool in pools:
             await pool.close()
@@ -371,7 +373,7 @@ async def test_transactions_creating_one_missing_day_at_once_all_succeed(databas
 
     loop = asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=6) as pool:  # all six at once, on any CPU count
-        await at_once(database, [partial(loop.run_in_executor, pool, create)] * 6)
+        await at_once(database, "run_buckets", [partial(loop.run_in_executor, pool, create)] * 6)
     with connect(database) as conn:
         assert children(conn, "run_buckets") == [
             ("run_buckets_2026_12_03", date(2026, 12, 3), date(2026, 12, 4))

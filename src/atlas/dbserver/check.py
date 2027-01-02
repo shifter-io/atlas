@@ -5,7 +5,7 @@ not judged (the server's owner tunes it). Gaps are judged against `Roles`:
 
 - the run-time role writes every table and creates, drops and ANALYZEs the run-time
   partitions, so it needs CREATE on the schema and ownership of every partitioned table and of
-  its partitions (ALTER TABLE ... ATTACH PARTITION needs the parent's owner);
+  its partitions (CREATE TABLE ... PARTITION OF needs the parent's owner);
 - the API role reads the tables and views of `api_tables.txt` and nothing else in the schema;
   its own limits, and TEMPORARY, large objects and CONNECT for PUBLIC, are in limits.py;
 - the ingest role, the upload path's login, adds runs and nothing else (ingest.py);

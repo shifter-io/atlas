@@ -366,19 +366,14 @@ class Database:
     async def ensure_partition(self, table: str, moment: datetime) -> None:
         """partitions.partition for a monthly table (test_events) on a connection of its own, in
         a transaction of its own (a caller's that rolls back cannot leave the cache claiming the
-        partition exists); asked once per month and process. Each lock is waited for at most
-        partitions.LOCK_WAIT, then psycopg.errors.LockNotAvailable: the caller fails as for any
-        database error, and its next call asks again."""
+        partition exists); asked once per month and process."""
         name, start, end = partitions.monthly(table, moment)
         if name in self._partitions:
             return
         async with self.connection() as conn:
             found = await conn.execute("SELECT to_regclass(%s) AS found", (name,))
             if (await found.fetchone())["found"] is None:
-                async with conn.transaction():
-                    await conn.execute(partitions.SET_WAIT, (partitions.LOCK_WAIT,))
-                    for query in partitions.creation(table, name, start, end):
-                        await conn.execute(query)
+                await _run_in_transaction(conn, partitions.creation(table, name, start, end))
         self._partitions.add(name)
 
 
@@ -411,6 +406,12 @@ async def reconnecting[T](clock, call: Callable[..., Awaitable[T]], *args: Any) 
             kind, name = type(error).__name__, getattr(call, "__name__", "step")
             log.warning("%s: connection dropped (%s), again in %g s", name, kind, delay)
         await clock.sleep(delay)
+
+
+async def _run_in_transaction(conn: psycopg.AsyncConnection, queries) -> None:
+    async with conn.transaction():
+        for query in queries:
+            await conn.execute(query)
 
 
 async def setting(conn: psycopg.AsyncConnection, key: str) -> Any:
