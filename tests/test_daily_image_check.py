@@ -109,7 +109,10 @@ def test_an_unreadable_inventory_fails_naming_no_path(tmp_path):
     assert (subject, ok) == ("record", False) and str(tmp_path) not in detail
 
 
-def test_the_command_prints_one_line_per_check_and_exits_3_on_a_failure(tmp_path, capsys):
+def test_the_command_prints_one_line_per_check_and_exits_3_on_a_failure(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr("atlas.daily.cli.utc_now", lambda: NOW)
     files = manager(tmp_path, code=requirements_fingerprint("other==1\n"))
     argv = ["daily", "image", "--template", str(files.template), "--images", str(files.images)]
     assert main([*argv, "--wheels", str(files.wheels)]) == 3
