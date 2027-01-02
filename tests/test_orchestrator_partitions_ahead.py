@@ -48,7 +48,7 @@ def test_the_next_months_test_events_from_the_25th(database):
     before = ensure(database, NOW.replace(day=24))["partitions_created"]
     assert not [name for name in before if name.startswith("test_events")]
     created = ensure(database, NOW.replace(day=25))["partitions_created"]
-    assert "test_events_2031_04" in created and "run_buckets_2031_03_27" in created
+    assert "test_events_2031_04" in created and "run_buckets_2031_04_01" in created
 
 
 def test_partitions_are_created_while_a_calculation_runs(database):

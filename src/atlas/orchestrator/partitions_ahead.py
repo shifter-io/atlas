@@ -13,10 +13,10 @@ month's):
   calculation that runs meanwhile (one started by hand) changes nothing;
 - only when one is missing (one lookup otherwise, no lock).
 
-A lock timeout (or a deadlock with the archive's detach) is no error: the build starts, the names are logged once and returned as missed,
-and the next calculation's start tries again (7 days ahead: one success a week is enough). Any
-other database error is logged by type and the build starts too: the upload path still creates a
-missing partition.
+A lock timeout (or a deadlock with the archive's detach) is no error: the build starts, the names
+are logged once and returned as missed, and the next calculation's start tries again (7 days
+ahead: one success a week is enough). Any other database error is logged by type and the build
+starts too: the upload path still creates a missing partition.
 
 The gap between two builds also drops the archive's empty detached partitions
 (archive.detach.drop_shells, ARCHIVE-PURGE-LOCK-1): dropping one takes ACCESS EXCLUSIVE on the
