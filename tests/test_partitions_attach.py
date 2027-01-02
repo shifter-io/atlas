@@ -6,13 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from psycopg import sql
+from storage_cases import wait_locks
 from test_storage import measurement
 
 from atlas.orchestrator import partitions_ahead
-from atlas.partitions import DAILY, KEYS, children, holder, partition
-from atlas.storage import connect, ingest
+from atlas.partitions import DAILY, KEYS, children, creation, holder, partition
+from atlas.storage import INGEST_LOCK, connect, ingest
 
 pytest_plugins = ["test_storage"]
 
@@ -93,6 +95,42 @@ def ensure(database):
     with connect(database) as conn:
         conn.autocommit = True
         return partitions_ahead.ensure(conn, NOW)
+
+
+def test_a_table_lock_is_waited_for_2_s_and_the_ingest_lock_5_s(database, monkeypatch):
+    waits, execute = {}, psycopg.Connection.execute
+
+    def recorded(conn, query, *args, **kwargs):
+        text = query if isinstance(query, str) else query.as_string(conn)
+        for lock in ("pg_advisory_xact_lock", "ATTACH PARTITION"):
+            if lock in text:
+                wait = execute(conn, "SELECT current_setting('lock_timeout')").fetchone()[0]
+                waits.setdefault(lock, wait)  # the first wait: later ones find it held
+        return execute(conn, query, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "execute", recorded)
+    ensure(database)
+    assert waits == {"pg_advisory_xact_lock": "5s", "ATTACH PARTITION": "2s"}
+
+
+def test_a_creator_that_remembers_the_partition_as_missing_finds_it(database):
+    """A warm session: it looked the name up, then waited while another created it."""
+    _, start, end = holder("run_buckets", NOW, ())
+    with connect(database) as first, connect(database) as second:
+        assert second.execute("SELECT to_regclass(%s)", (TODAY,)).fetchone()[0] is None
+        assert partition(first, "run_buckets", NOW) == TODAY
+        with ThreadPoolExecutor(1) as pool:
+
+            def create():
+                for query in creation("run_buckets", TODAY, start, end):
+                    second.execute(query)
+
+            creator = pool.submit(create)
+            assert wait_locks(database, INGEST_LOCK, 2) == 2  # one held, one waiting
+            first.commit()
+            creator.result(timeout=60)
+        second.commit()
+        assert [name for name, _, _ in children(second, "run_buckets")] == [TODAY]
 
 
 def names(tables):

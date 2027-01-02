@@ -13,7 +13,7 @@ month's):
   calculation that runs meanwhile (one started by hand) changes nothing;
 - only when one is missing (one lookup otherwise, no lock).
 
-A lock timeout is no error: the build starts, the names are logged once and returned as missed,
+A lock timeout (or a deadlock with the archive's detach) is no error: the build starts, the names are logged once and returned as missed,
 and the next calculation's start tries again (7 days ahead: one success a week is enough). Any
 other database error is logged by type and the build starts too: the upload path still creates a
 missing partition.
@@ -80,7 +80,7 @@ def _create(conn, table: str, moments: list[datetime]) -> list[str]:
 
 def ensure(conn, now: datetime) -> dict[str, list[str]]:
     """Create the partitions wanted(now) that are missing, over conn (autocommit):
-    {"partitions_created": names, "partitions_missed": names that hit the lock timeout}."""
+    {"partitions_created": names, "partitions_missed": names a held lock stopped}."""
     created: list[str] = []
     missed: list[str] = []
     for table, moments in wanted(now):
@@ -88,7 +88,7 @@ def ensure(conn, now: datetime) -> dict[str, list[str]]:
             continue
         try:
             created += _create(conn, table, moments)
-        except psycopg.errors.LockNotAvailable:
+        except (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected):
             missed += missing(conn, table, moments)
     if missed:
         log.warning(

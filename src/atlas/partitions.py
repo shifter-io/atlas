@@ -68,7 +68,8 @@ def holder(table, moment, existing):
 
 # One partition, made beside open reads and writes of its parent (PART-ATTACH-1). LIKE leaves out
 # what ATTACH adds itself: the indexes, the foreign keys and an identity (a table with one of its
-# own is refused). The CHECK equal to the bounds spares ATTACH its validation scan.
+# own is refused). The CHECK equal to the bounds spares ATTACH its validation scan. The name is looked up again under the
+# parent's lock: a session that missed it before may remember that until it takes a table lock.
 CREATE = """DO $$
 DECLARE target regclass;
 BEGIN
@@ -78,6 +79,7 @@ BEGIN
   EXECUTE 'LOCK TABLE ' || target || ' IN SHARE ROW EXCLUSIVE MODE';
  END LOOP;
  LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE;
+ IF to_regclass({name_text}) IS NOT NULL THEN RETURN; END IF;
  CREATE TABLE {name} (LIKE {table} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS
   INCLUDING STORAGE INCLUDING COMPRESSION,
   CONSTRAINT {bounds} CHECK ({key} >= {start} AND {key} < {end}));
@@ -98,7 +100,7 @@ def creation(table, name, start, end):
        inserts go on. It waits only for another ATTACH, a DETACH ... CONCURRENTLY or an ANALYZE.
 
     CREATE TABLE ... PARTITION OF makes the same table under ACCESS EXCLUSIVE on the parent, which
-    waits for every open reader and stops every new one. The caller's lock_timeout bounds each wait.
+    waits for every open reader and stops every new one. Only a caller's lock_timeout bounds the waits.
     """
     texts = {"name_text": sql.Literal(name), "table_text": sql.Literal(table)}
     names = {"table": table, "name": name, "bounds": f"{name}_bounds", "key": KEYS[table]}
