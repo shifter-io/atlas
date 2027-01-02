@@ -1,8 +1,8 @@
-"""CALC-MIDNIGHT-2: the calculate job creates the raw tables' next partitions before each build."""
+"""CALC-MIDNIGHT-2: the calculate job creates the raw tables' next partitions before each build;
+their locks are in test_partitions_attach.py (PART-ATTACH-1)."""
 
 import logging
 from datetime import UTC, datetime, timedelta
-from time import perf_counter
 from types import SimpleNamespace
 
 import psycopg
@@ -29,12 +29,12 @@ def ensure(database, now=NOW):
         return partitions_ahead.ensure(conn, now)
 
 
-def test_the_next_two_days_are_created_once_as_an_upload_would(database):
-    days = [NOW + timedelta(days=1), NOW + timedelta(days=2)]
+def test_the_next_seven_days_are_created_once_as_an_upload_would(database):
+    days = [NOW + timedelta(days=n) for n in range(1, 8)]
     runs = [SimpleNamespace(bucket_rows=[day], geo_rows=[(day,)]) for day in days]
     upload = storage_ingest.missing(runs, set())  # what an upload of those days would create
     names = sorted(name for _, name, _, _ in upload)
-    assert len(names) == 6 and "run_geo_buckets_2031_03_12" in names
+    assert len(names) == 21 and "run_geo_buckets_2031_03_17" in names
     result = ensure(database)
     assert sorted(result["partitions_created"]) == names
     assert result["partitions_missed"] == []
@@ -51,14 +51,12 @@ def test_the_next_months_test_events_from_the_25th(database):
     assert "test_events_2031_04" in created and "run_buckets_2031_03_27" in created
 
 
-def test_nothing_is_created_or_locked_while_a_calculation_runs(database):
+def test_partitions_are_created_while_a_calculation_runs(database):
     with connect(database) as calculation:
         calculation.execute("SELECT pg_advisory_lock(%s)", (run_lock.KEY,))
-        calculation.commit()
-        assert ensure(database) == {"partitions_created": [], "partitions_missed": []}
-    with connect(database) as conn:
-        assert conn.execute("SELECT to_regclass('run_buckets_2031_03_11')").fetchone()[0] is None
-    assert "run_buckets_2031_03_11" in ensure(database)["partitions_created"]
+        calculation.execute("SELECT count(*) FROM run_buckets")
+        result = ensure(database)
+    assert len(result["partitions_created"]) == 21 and result["partitions_missed"] == []
 
 
 async def test_a_held_parent_times_out_and_the_build_still_starts(
@@ -68,20 +66,18 @@ async def test_a_held_parent_times_out_and_the_build_still_starts(
         return {"snapshot_id": "s1", "as_of": "now"}
 
     monkeypatch.setattr(jobs, "run_calculation", fake)
-    reader = connect(database)  # an open transaction reading run_buckets, as a build does
-    reader.execute("LOCK TABLE ONLY run_buckets IN ACCESS SHARE MODE")
-    started = perf_counter()
+    holder = connect(database)  # the lock an open ANALYZE or DETACH of run_buckets holds
+    holder.execute("LOCK TABLE ONLY run_buckets IN SHARE UPDATE EXCLUSIVE MODE")
     try:
         with caplog.at_level(logging.WARNING, logger=partitions_ahead.__name__):
             result = await jobs.calculate(db, database, "m.toml")
     finally:
-        reader.close()
-    assert 4.5 <= perf_counter() - started < 10  # one lock timeout of 5 s, the other tables none
+        holder.close()
     assert result["snapshot_id"] == "s1"
     missed, created = result["partitions_missed"], result["partitions_created"]
-    assert len(missed) == 2 and all(name.startswith("run_buckets_") for name in missed)
+    assert len(missed) == 7 and all(name.startswith("run_buckets_") for name in missed)
     assert not [name for name in created if name.startswith("run_buckets_")]
-    assert len([name for name in created if not name.startswith("test_events")]) == 4
+    assert len([name for name in created if not name.startswith("test_events")]) == 14
     assert len([r for r in caplog.records if "not created ahead" in r.getMessage()]) == 1
 
 

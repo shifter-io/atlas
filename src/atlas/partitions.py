@@ -15,8 +15,11 @@ from datetime import UTC, date, datetime, timedelta
 from psycopg import sql
 from psycopg.rows import tuple_row
 
+from .storage_locks import INGEST_LOCK
+
 RAW_DAYS = 30  # raw rows are kept this long; the calculator reads no further back
 DAILY = ("run_buckets", "ip_observations", "run_geo_buckets")
+KEYS = {**dict.fromkeys(DAILY, "bucket_start"), "test_events": "at"}  # the partition columns
 NAME = re.compile(r"(?P<y>\d{4})_(?P<m>\d{2})(?:_(?P<d>\d{2}))?")
 
 
@@ -28,7 +31,7 @@ def month_bounds(moment: datetime) -> tuple[datetime, datetime]:
 def partition(conn, table, moment):
     """Create the partition of a range-partitioned table that holds this UTC moment, unless it
     exists. On an autocommit connection the creation is a transaction of its own; inside a
-    transaction it is a savepoint, and the parent's lock (creation()) is held until that ends.
+    transaction it is a savepoint, and the locks of creation() are held until that ends.
 
     Daily for the DAILY tables unless that month has a monthly partition; monthly for the
     others (test_events, by `at`). A partition that exists costs one lookup and no lock.
@@ -63,20 +66,50 @@ def holder(table, moment, existing):
     return f"{table}_{start:%Y_%m_%d}", start, start + timedelta(days=1)
 
 
-def creation(table, name, start, end):
-    """The statements that create one partition, to run in one transaction.
+# One partition, made beside open reads and writes of its parent (PART-ATTACH-1). LIKE leaves out
+# what ATTACH adds itself: the indexes, the foreign keys and an identity (a table with one of its
+# own is refused). The CHECK equal to the bounds spares ATTACH its validation scan.
+CREATE = """DO $$
+DECLARE target regclass;
+BEGIN
+ IF to_regclass({name_text}) IS NOT NULL THEN RETURN; END IF;
+ FOR target IN SELECT DISTINCT confrelid FROM pg_constraint
+  WHERE conrelid=to_regclass({table_text}) AND contype='f' ORDER BY confrelid LOOP
+  EXECUTE 'LOCK TABLE ' || target || ' IN SHARE ROW EXCLUSIVE MODE';
+ END LOOP;
+ LOCK TABLE ONLY {table} IN SHARE UPDATE EXCLUSIVE MODE;
+ CREATE TABLE {name} (LIKE {table} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS
+  INCLUDING STORAGE INCLUDING COMPRESSION,
+  CONSTRAINT {bounds} CHECK ({key} >= {start} AND {key} < {end}));
+ ALTER TABLE {table} ATTACH PARTITION {name} FOR VALUES FROM ({start}) TO ({end});
+ ALTER TABLE {name} DROP CONSTRAINT {bounds};
+END$$"""
 
-    CREATE TABLE IF NOT EXISTS ... PARTITION OF looks for the name before it locks the parent,
-    so sessions creating the same missing partition at once all find it missing, and each but
-    the first fails with DuplicateTable once the first commits. Taking the parent's ACCESS
-    EXCLUSIVE lock first (the lock the CREATE takes anyway, held until the transaction ends;
-    ONLY: not its partitions) makes them create one at a time: the later ones find it and skip.
+
+def creation(table, name, start, end):
+    """The statements that create one partition, to run in one transaction, which holds their
+    locks until it ends. In this order:
+
+    1. the ingest lock, exclusively (nothing to wait for when the transaction holds it already):
+       creators go one at a time, and the later ones find the partition and skip it;
+    2. SHARE ROW EXCLUSIVE on the tables the foreign keys reference (test_runs, ...), which
+       ATTACH takes to clone the keys: it stops their writers, never a reader;
+    3. SHARE UPDATE EXCLUSIVE on the parent, all that ATTACH takes there: reads (a build's) and
+       inserts go on. It waits only for another ATTACH, a DETACH ... CONCURRENTLY or an ANALYZE.
+
+    CREATE TABLE ... PARTITION OF makes the same table under ACCESS EXCLUSIVE on the parent, which
+    waits for every open reader and stops every new one. The caller's lock_timeout bounds each wait.
     """
+    texts = {"name_text": sql.Literal(name), "table_text": sql.Literal(table)}
+    names = {"table": table, "name": name, "bounds": f"{name}_bounds", "key": KEYS[table]}
     return (
-        sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(sql.Identifier(table)),
-        sql.SQL(
-            "CREATE TABLE IF NOT EXISTS {} PARTITION OF {} FOR VALUES FROM ({}) TO ({})"
-        ).format(sql.Identifier(name), sql.Identifier(table), sql.Literal(start), sql.Literal(end)),
+        sql.SQL("SELECT pg_advisory_xact_lock({})").format(sql.Literal(INGEST_LOCK)),
+        sql.SQL(CREATE).format(
+            **texts,
+            **{key: sql.Identifier(value) for key, value in names.items()},
+            start=sql.Literal(start),
+            end=sql.Literal(end),
+        ),
     )
 
 
