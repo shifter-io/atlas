@@ -31,6 +31,10 @@ is.** Wall-clock time and real sleeps decide nothing.
    before their slot ends, so tests that start one now set
    `run_module.DEADLINE_MARGIN_S = -600` (the `run_has_time` fixture in
    `tests/conftest.py`).
+   A fixed date in a fixture never meets the real date: code that compares the two passes
+   until that day and fails from then on. Fix its clock to the fixture's date too (the
+   `fake_cloud_clock` fixture, for the fake DigitalOcean's create time), set a file's time
+   with `os.utime`, or make the date relative to `datetime.now()`.
 6. **Measure work, not elapsed time.** A budget for how much work something does uses
    processor time (`processorTime` in `datasetfile_runa_test.go`), counts, sizes or
    allocations, not `time.Since`.

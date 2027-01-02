@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -296,6 +296,16 @@ def test_scope_for_builds_the_campaign_scope():
         },
     )
     assert scope.scope_for(spec) == SCOPE
+
+
+def test_the_guard_and_the_pulse_ledgers_read_the_real_utc_time(fake_cloud_clock):
+    """Every other test replaces both clocks (conftest.fake_cloud_clock)."""
+    utcnow, pulse_now = fake_cloud_clock
+    before = datetime.now(UTC)
+    read = [utcnow(), datetime.fromisoformat(pulse_now())]
+    after = datetime.now(UTC)
+    assert all(before <= moment <= after for moment in read)
+    assert all(moment.utcoffset() == timedelta(0) for moment in read)
 
 
 def test_scope_coverage_gate(tmp_path):

@@ -118,6 +118,9 @@ def test_the_campaign_commands(tmp_path, monkeypatch, capsys):
         )
     monkeypatch.setattr("atlas.campaign.do_api.DigitalOcean", Client)
     monkeypatch.setattr(collector_module, "ntp_synced", lambda: True)
+    # The commands pass no clock: their default is an hour before the start, not the real date.
+    for command in (tick_module.run_tick, collector_module.run_collector, run_watchdog):
+        monkeypatch.setitem(command.__kwdefaults__, "clock", Clock(START - timedelta(hours=1)))
     assert main(["campaign", "network", "pause", "geonode", "--root", str(root)]) == 0
     assert main(["campaign", "tick", "--root", str(root), "--slot", "0", "--now"]) == 0
     assert created["remote"][2] == 0 and created["closed"]
