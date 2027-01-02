@@ -313,15 +313,16 @@ installed() {
 
 # API_ONLY_BLOCKED: the paths --api-only refuses between the orchestrator's commit and the target,
 # as bash patterns (`*` crosses folders): what changes what the API reads (the schema and its
-# migrations, the calculator, every writer of a table of dbserver/api_tables.txt, the configs and
-# SQL the package ships, the target catalog's source) or how it is served (this script and its
-# templates). Everything else may differ: the API's own site-schema migrations too, which siteapi
-# applies itself and which no orchestrator process writes (only the full deploy's catalog seed).
+# migrations, the calculator, every writer of a table of dbserver/api_tables.txt and what defines
+# their partitions, the configs and SQL the package ships, the target catalog's source) or how it is
+# served (this script and its templates). Everything else may differ: the API's own site-schema
+# migrations too, which siteapi applies itself and which no orchestrator process writes (only the
+# full deploy's catalog seed).
 # tests/test_server_setup_api_only.py fails when a writer of those tables is not covered.
 API_ONLY_BLOCKED=(
 	'src/atlas/schema.sql' 'src/atlas/migrate_*' 'src/atlas/dbserver/api_tables.txt' 'scripts/migrate_*'
 	'src/atlas/calculated/*' 'src/atlas/storage.py' 'src/atlas/storage_*' 'src/atlas/archive/*'
-	'src/atlas/regions.py' 'configs/*' 'scripts/db/*'
+	'src/atlas/partitions.py' 'src/atlas/regions.py' 'configs/*' 'scripts/db/*'
 	'src/atlas/names.py' 'src/atlas/detect.py' 'src/atlas/detect_replay.py' 'src/atlas/daily/pulses.py'
 	'src/atlas/orchestrator/admin/writers.py' 'src/atlas/orchestrator/batch*.py' 'src/atlas/orchestrator/browser*.py'
 	'src/atlas/orchestrator/events.py' 'src/atlas/orchestrator/jobs.py' 'src/atlas/orchestrator/nodes.py'
