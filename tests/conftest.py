@@ -51,6 +51,7 @@ import signal
 import tempfile
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import helpers
@@ -224,6 +225,22 @@ def no_project_recheck_wait(monkeypatch):
         return None
 
     monkeypatch.setattr(scope, "sleep", instant)
+
+
+@pytest.fixture(autouse=True)
+def fake_cloud_clock(monkeypatch):
+    """The ownership guard and the pulse ledgers read the moment the fake DigitalOcean creates
+    its droplets at (campaign_fakes.CREATE_TIME, a fixed date), never the real date: a droplet
+    just created there is always fresh and never older than its request (CI-DATE-1). A test about an
+    old one sets `scope.utcnow` itself. Returns the two real clocks."""
+    from campaign_fakes import CREATE_TIME
+
+    from atlas.campaign import pulse_fleet, scope
+
+    real, created = (scope.utcnow, pulse_fleet._now), datetime.fromisoformat(CREATE_TIME)
+    monkeypatch.setattr(scope, "utcnow", lambda: created)
+    monkeypatch.setattr(pulse_fleet, "_now", created.isoformat)
+    return real
 
 
 @pytest.fixture(autouse=True)

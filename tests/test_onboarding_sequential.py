@@ -5,7 +5,7 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from test_onboarding import ROOT, START, Clock, Proxy, fake_measurement
@@ -195,6 +195,7 @@ def test_resume_rejects_wrong_regional_deadline(tmp_path):
 def test_cli_freezes_sequential_policy_and_settings(tmp_path, capsys):
     from atlas.cli import main
 
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     assert (
         main(
             [
@@ -205,7 +206,7 @@ def test_cli_freezes_sequential_policy_and_settings(tmp_path, capsys):
                 "--product",
                 "residential",
                 "--start",
-                campaign.timestamp(START),
+                campaign.timestamp(hour + timedelta(days=1)),  # the plan refuses a past start
                 "--output",
                 str(tmp_path),
                 "--execution-mode",

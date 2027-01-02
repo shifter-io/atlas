@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 from daily_cases import daily_root
@@ -42,6 +43,7 @@ async def test_ingest_stores_each_imported_countrys_hours_and_releases_them(
     import atlas.runner as runner
 
     monkeypatch.setattr(runner.time, "time", lambda: START.timestamp() + 1)
+    monkeypatch.setattr(release, "release_due", partial(release.release_due, now=START))
     seed(database)
     root = await daily_root(tmp_path)
     folder = tmp_path / "formulas"
@@ -58,7 +60,7 @@ async def test_ingest_stores_each_imported_countrys_hours_and_releases_them(
     tor1 = report["cells"]["shifter/tor1"]
     assert tor1["status"] == "done" and tor1["estimated"] == ["CA"]
     assert tor1["estimate_issues"] == ["PM: no estimates (ValueError)"]
-    # The test ran at START, in the future: none of its hours has ended yet.
+    # The test ran and released at START: none of its hours has ended yet.
     assert report["complete"] is False and report["released_hours"] == 0
     assert {r["formula_version"] for r in stored(database)} == {1}
 
